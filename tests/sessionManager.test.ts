@@ -130,3 +130,15 @@ test('pendingPermissions lists only unresolved requests', () => {
   mgr.resolvePermission(first.requestId, 'deny');
   expect(mgr.pendingPermissions().map((p) => p.toolName)).toEqual(['Write']);
 });
+
+test('a turn ended by stop() is idle, not error; the next real error still counts', async () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  await mgr.stop(s.id);
+  opened[0].opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'interrupted' });
+  expect(store.getSession(s.id)!.status).toBe('idle');
+  expect(store.listEvents(s.id).at(-1)!.event).toMatchObject({ kind: 'turn_done', isError: false, stopped: true });
+  mgr.send(s.id, 'again');
+  opened[0].opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'real' });
+  expect(store.getSession(s.id)!.status).toBe('error');
+});

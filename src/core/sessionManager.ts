@@ -17,6 +17,7 @@ interface Pending { sessionId: number; request: PermissionRequest; resolve: (d: 
 export class SessionManager extends EventEmitter {
   private live = new Map<number, Live>();
   private pending = new Map<string, Pending>();
+  private stopping = new Set<number>(); // sessions whose current turn the user stopped
   private createSession: (o: ClaudeSessionOpts) => Live;
 
   constructor(private store: Store, private opts: { charactersDir: string; createSession?: (o: ClaudeSessionOpts) => Live }) {
@@ -35,6 +36,7 @@ export class SessionManager extends EventEmitter {
 
   send(sessionId: number, text: string): void {
     const live = this.live.get(sessionId) ?? this.open(sessionId);
+    this.stopping.delete(sessionId);
     this.record(sessionId, { kind: 'user_text', text });
     this.setStatus(sessionId, 'running');
     live.send(text);
@@ -42,6 +44,7 @@ export class SessionManager extends EventEmitter {
 
   async stop(sessionId: number): Promise<void> {
     for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
+    this.stopping.add(sessionId);
     await this.live.get(sessionId)?.interrupt();
     this.setStatus(sessionId, 'idle');
   }
@@ -98,6 +101,10 @@ export class SessionManager extends EventEmitter {
   }
 
   private onEvent(sessionId: number, e: SwarmEvent): void {
+    // Claude reports a turn the user stopped as an error; record it as a clean stop instead.
+    if (e.kind === 'turn_done' && e.isError && this.stopping.has(sessionId)) {
+      e = { ...e, isError: false, stopped: true, errorText: undefined };
+    }
     this.record(sessionId, e);
     if (e.kind === 'session_started') this.emit('session', this.store.updateSession(sessionId, { nativeId: e.nativeId, model: e.model }));
     if (e.kind === 'turn_done') this.setStatus(sessionId, e.isError ? 'error' : 'idle');
