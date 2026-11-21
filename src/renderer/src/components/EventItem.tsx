@@ -1,0 +1,72 @@
+import { useState } from 'react';
+import type { StoredEvent, SwarmEvent } from '../../../shared/types';
+import { preview } from '../../../shared/preview';
+import { hueOf } from './Avatar';
+
+type ToolResult = Extract<SwarmEvent, { kind: 'tool_result' }>;
+
+/** The most telling argument of a tool call, shown on its one-line summary. */
+function mainArg(input: unknown): string {
+  const i = (input ?? {}) as Record<string, unknown>;
+  const v = i.command ?? i.file_path ?? i.pattern ?? i.url ?? i.description ?? Object.values(i).find((x) => typeof x === 'string');
+  return typeof v === 'string' ? v.split('\n')[0] : '';
+}
+
+function LongText({ text }: { text: string }) {
+  const [all, setAll] = useState(false);
+  const p = preview(text);
+  return (
+    <>
+      <pre>{all ? text : p.text}</pre>
+      {p.truncated && (
+        <button className="linkish" onClick={() => setAll(!all)}>
+          {all ? 'Show less' : `Show all (${text.length.toLocaleString()} characters)`}
+        </button>
+      )}
+    </>
+  );
+}
+
+function Tool({ e, result }: { e: Extract<SwarmEvent, { kind: 'tool_call' }>; result?: ToolResult }) {
+  const state = !result ? 'running…' : result.isError ? 'failed' : 'done';
+  return (
+    <details className="tool">
+      <summary>
+        <span className="tname">{e.name}</span>
+        <span className="targ">{mainArg(e.input)}</span>
+        <span className={`tstate ${result?.isError ? 'err' : ''}`}>{state}</span>
+      </summary>
+      <LongText text={JSON.stringify(e.input, null, 2)} />
+      {result && <LongText text={result.text || '(no output)'} />}
+    </details>
+  );
+}
+
+export function EventItem({ se, character, results }: { se: StoredEvent; character: string; results: Map<string, ToolResult> }) {
+  const e = se.event;
+  switch (e.kind) {
+    case 'user_text':
+      return <div className="msg user">{e.text}</div>;
+    case 'assistant_text':
+      return (
+        <div className="msg agent" style={{ ['--hue' as string]: hueOf(character) }}>
+          <div className="who">{character}</div>
+          {e.text}
+        </div>
+      );
+    case 'tool_call':
+      return <Tool e={e} result={results.get(e.toolUseId)} />;
+    case 'turn_done':
+      return e.isError
+        ? <div className="note err">Turn failed: {e.errorText}</div>
+        : <div className="note">{e.stopped ? 'Stopped by you' : 'Done'} · ${e.costUsd.toFixed(3)} so far this session</div>;
+    case 'permission':
+      return e.decision ? <div className="note">{e.decision === 'allow' ? 'You allowed' : 'You denied'} {e.toolName} {mainArg(e.input)}</div> : null;
+    case 'error':
+      return <div className="error-row">{e.text}</div>;
+    default:
+      return null; // session_started, rate_limit (header badge), tool_result (shown inside its tool call)
+  }
+}
+
+export { mainArg, LongText };

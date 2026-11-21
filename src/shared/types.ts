@@ -1,0 +1,80 @@
+export type SwarmEvent =
+  | { kind: 'session_started'; nativeId: string; model: string }
+  | { kind: 'user_text'; text: string }
+  | { kind: 'assistant_text'; text: string }
+  | { kind: 'tool_call'; toolUseId: string; name: string; input: unknown }
+  | { kind: 'tool_result'; toolUseId: string; isError: boolean; text: string }
+  | { kind: 'turn_done'; isError: boolean; costUsd: number; inputTokens: number; outputTokens: number; errorText?: string; stopped?: boolean }
+  | { kind: 'rate_limit'; status: 'allowed' | 'allowed_warning' | 'rejected'; limitType?: string; utilization?: number; resetsAt?: number }
+  | { kind: 'permission'; requestId: string; toolName: string; input: unknown; decision?: 'allow' | 'deny' }
+  | { kind: 'error'; text: string };
+
+export interface Project { id: number; path: string; name: string; createdAt: number }
+
+export type SessionStatus = 'running' | 'idle' | 'error' | 'stopped';
+
+export interface Session {
+  id: number;
+  projectId: number;
+  character: string;
+  provider: 'claude-code';
+  nativeId: string | null;
+  model: string | null;
+  status: SessionStatus;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StoredEvent { id: number; sessionId: number; ts: number; event: SwarmEvent }
+
+export type Tool = 'claude-code' | 'codex' | 'opencode';
+
+export interface Character {
+  name: string;
+  tool: Tool;
+  model?: string;
+  account?: string;
+  roles: string[];
+  personality: string;
+  file: string;
+  unsupported: boolean;
+}
+
+export interface CharacterError { file: string; message: string }
+
+export interface PermissionRequest { requestId: string; sessionId: number; toolName: string; input: unknown }
+
+type Unsubscribe = () => void;
+
+/** Exposed by the preload script as `window.swarm`. */
+export interface SwarmApi {
+  listProjects(): Promise<Project[]>;
+  pickAndAddProject(): Promise<Project | null>;
+  /** Asks the user to confirm, then removes the project and its history. Resolves true if removed. */
+  removeProject(projectId: number): Promise<boolean>;
+  claudeAccount(): Promise<ClaudeAccount>;
+  listCharacters(): Promise<{ characters: Character[]; errors: CharacterError[] }>;
+  openCharactersFolder(): Promise<void>;
+  listSessions(projectId: number): Promise<Session[]>;
+  listEvents(sessionId: number): Promise<StoredEvent[]>;
+  pendingPermissions(): Promise<PermissionRequest[]>;
+  startSession(i: { projectId: number; character: string; prompt: string }): Promise<Session>;
+  send(sessionId: number, text: string): Promise<void>;
+  stop(sessionId: number): Promise<void>;
+  resolvePermission(requestId: string, decision: 'allow' | 'deny'): Promise<void>;
+  onEvent(cb: (e: StoredEvent) => void): Unsubscribe;
+  onSession(cb: (s: Session) => void): Unsubscribe;
+  onPermission(cb: (r: PermissionRequest) => void): Unsubscribe;
+  onPermissionResolved(cb: (requestId: string) => void): Unsubscribe;
+  pty: {
+    spawn(cwd: string): Promise<string>;
+    write(id: string, data: string): Promise<void>;
+    resize(id: string, cols: number, rows: number): Promise<void>;
+    kill(id: string): Promise<void>;
+    onData(cb: (id: string, data: string) => void): Unsubscribe;
+    onExit(cb: (id: string, code: number) => void): Unsubscribe;
+  };
+}
+
+export type ClaudeAccount = { email?: string; subscriptionType?: string } | { error: string };
