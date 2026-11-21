@@ -1,0 +1,69 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDb } from '../src/core/db';
+import { Store } from '../src/core/store';
+import { handlers, crewServer, TOOL_NAMES, type TeamPort, type ToolCtx } from '../src/core/teamTools';
+import type { Character } from '../src/shared/types';
+
+const ch = (name: string, roles: string[]): Character => ({ name, tool: 'claude-code', roles, personality: '', file: '', unsupported: false });
+
+function setup(over: Partial<TeamPort> = {}) {
+  const store = new Store(openDb(':memory:'));
+  const p = store.addProject(fs.mkdtempSync(path.join(os.tmpdir(), 'p-')));
+  const team: TeamPort = {
+    store,
+    characters: () => [ch('Lea', ['lead']), ch('Amine', ['dev']), ch('Kai', ['qa'])],
+    proposePlan: (projectId, _lead, drafts) => store.createTickets(projectId, drafts),
+    setTicketStatus: async (id, status, notes) => store.updateTicket(id, { status, notes }),
+    rosterText: () => '- Amine: #1 (in_progress)',
+    ...over,
+  };
+  const ctx = (o: Partial<ToolCtx>): ToolCtx => ({ team, sessionId: 1, character: 'Amine', role: 'dev', projectId: p.id, ticketId: null, ...o });
+  return { store, p, team, ctx };
+}
+
+const plan = { tickets: [{ key: 'a', title: 'Search', spec: 's', acceptance: ['finds notes'], dependsOn: [], assignee: 'Amine' }] };
+
+test('only the lead can create tickets', async () => {
+  const { ctx, store, p } = setup();
+  expect(await handlers.create_tickets(ctx({ role: 'dev' }), plan)).toMatch(/^Error: only the lead/);
+  expect(await handlers.create_tickets(ctx({ role: 'lead', character: 'Lea' }), plan)).toMatch(/1 ticket/);
+  expect(store.listTickets(p.id)).toHaveLength(1);
+});
+
+test('create_tickets rejects an assignee without the dev role', async () => {
+  const { ctx } = setup();
+  const bad = { tickets: [{ ...plan.tickets[0], assignee: 'Kai' }] };
+  expect(await handlers.create_tickets(ctx({ role: 'lead', character: 'Lea' }), bad)).toMatch(/^Error: .*Kai.*Amine/);
+});
+
+test('a dev can only update its own ticket', async () => {
+  const { ctx, store, p } = setup();
+  const [t] = store.createTickets(p.id, [{ ...plan.tickets[0] }]);
+  expect(await handlers.update_ticket(ctx({ ticketId: t.id + 1 }), { id: t.id, status: 'in_review', notes: 'x' })).toMatch(/^Error: you can only update your own ticket/);
+  expect(await handlers.update_ticket(ctx({ ticketId: t.id }), { id: t.id, status: 'in_review', notes: 'done' })).toMatch(/in_review/);
+  expect(store.getTicket(t.id)!.status).toBe('in_review');
+});
+
+test('in_review requires committed work', async () => {
+  const { ctx, store, p } = setup({ setTicketStatus: async () => { throw new Error('commit your work first (uncommitted changes)'); } });
+  const [t] = store.createTickets(p.id, [{ ...plan.tickets[0] }]);
+  expect(await handlers.update_ticket(ctx({ ticketId: t.id }), { id: t.id, status: 'in_review', notes: '' })).toBe('Error: commit your work first (uncommitted changes)');
+});
+
+test('get_ticket and list_tickets read tickets; team_status gives the roster', async () => {
+  const { ctx, store, p } = setup();
+  const [t] = store.createTickets(p.id, [{ ...plan.tickets[0] }]);
+  expect(await handlers.get_ticket(ctx({}), { id: t.id })).toContain('finds notes');
+  expect(await handlers.get_ticket(ctx({}), { id: 999 })).toMatch(/^Error: no ticket #999/);
+  expect(await handlers.list_tickets(ctx({}), {})).toContain(`#${t.id} [planned] Search`);
+  expect(await handlers.team_status(ctx({}), {})).toContain('Amine');
+});
+
+test('crewServer exposes the 2a tool names', () => {
+  const { ctx } = setup();
+  const s = crewServer(ctx({}));
+  expect(s.name).toBe('crew');
+  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status']);
+});
