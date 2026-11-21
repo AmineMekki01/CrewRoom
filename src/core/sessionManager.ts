@@ -3,11 +3,24 @@ import { randomUUID } from 'node:crypto';
 import { ClaudeSession, type ClaudeSessionOpts } from './claudeSession';
 import { loadCharacters } from './characters';
 import type { Store } from './store';
-import type { Character, PermissionRequest, Session, SessionStatus, SwarmEvent } from '../shared/types';
+import type { Character, PermissionRequest, Role, Session, SessionStatus, SwarmEvent } from '../shared/types';
 
 export type { PermissionRequest };
 
 type Live = Pick<ClaudeSession, 'send' | 'interrupt' | 'close'>;
+
+/** How a session runs: where, with which prompt, tools and limits. Team provides this per role. */
+export type SessionSetup = Pick<
+  ClaudeSessionOpts,
+  'cwd' | 'systemPromptAppend' | 'env' | 'mcpServers' | 'allowedTools' | 'disallowedTools' | 'permissionMode' | 'sandbox' | 'preCheck'
+>;
+
+export interface SessionManagerOpts {
+  charactersDir: string;
+  createSession?: (o: ClaudeSessionOpts) => Live;
+  sessionSetup?: (s: Session) => SessionSetup;
+  loadCharacter?: (name: string) => Character | undefined;
+}
 interface Pending { sessionId: number; request: PermissionRequest; resolve: (d: 'allow' | 'deny') => void }
 
 /**
@@ -20,15 +33,15 @@ export class SessionManager extends EventEmitter {
   private stopping = new Set<number>(); // sessions whose current turn the user stopped
   private createSession: (o: ClaudeSessionOpts) => Live;
 
-  constructor(private store: Store, private opts: { charactersDir: string; createSession?: (o: ClaudeSessionOpts) => Live }) {
+  constructor(private store: Store, private opts: SessionManagerOpts) {
     super();
     this.createSession = opts.createSession ?? ((o) => new ClaudeSession(o));
   }
 
-  start(i: { projectId: number; character: string; prompt: string }): Session {
+  start(i: { projectId: number; character: string; prompt: string; role?: Role; ticketId?: number; cwd?: string; title?: string }): Session {
     this.character(i.character);
-    const title = i.prompt.trim().split('\n')[0].slice(0, 60);
-    const s = this.store.createSession({ projectId: i.projectId, character: i.character, title });
+    const title = i.title ?? i.prompt.trim().split('\n')[0].slice(0, 60);
+    const s = this.store.createSession({ projectId: i.projectId, character: i.character, title, role: i.role, ticketId: i.ticketId, cwd: i.cwd });
     this.emit('session', s);
     this.send(s.id, i.prompt);
     return this.store.getSession(s.id)!;
@@ -50,6 +63,31 @@ export class SessionManager extends EventEmitter {
     live.send(text);
   }
 
+  /**
+   * A message from a teammate (or the user via the team). A live session gets it at its next step; an idle one
+   * is reopened only when `wake` is set, otherwise the message is just kept in its history.
+   */
+  deliver(sessionId: number, from: string, text: string, opts: { wake: boolean }): void {
+    this.record(sessionId, { kind: 'message_in', from, text });
+    const live = this.live.get(sessionId);
+    if (!live && !opts.wake) return;
+    let target: Live;
+    try {
+      target = live ?? this.open(sessionId);
+    } catch (e) {
+      this.record(sessionId, { kind: 'error', text: `${(e as Error).message}. Check the characters folder.` });
+      this.setStatus(sessionId, 'error');
+      return;
+    }
+    this.stopping.delete(sessionId);
+    this.setStatus(sessionId, 'running');
+    target.send(`Message from ${from}: ${text}`);
+  }
+
+  isLive(sessionId: number): boolean {
+    return this.live.has(sessionId);
+  }
+
   async stop(sessionId: number): Promise<void> {
     for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
     this.stopping.add(sessionId);
@@ -64,6 +102,9 @@ export class SessionManager extends EventEmitter {
     const { toolName, input } = p.request;
     this.record(p.sessionId, { kind: 'permission', requestId, toolName, input, decision });
     this.emit('permissionResolved', requestId);
+    if (this.store.getSession(p.sessionId)?.status === 'waiting' && ![...this.pending.values()].some((x) => x.sessionId === p.sessionId)) {
+      this.setStatus(p.sessionId, 'running');
+    }
     p.resolve(decision);
   }
 
@@ -91,7 +132,9 @@ export class SessionManager extends EventEmitter {
   }
 
   private character(name: string): Character {
-    const c = loadCharacters(this.opts.charactersDir).characters.find((x) => x.name === name);
+    const c = this.opts.loadCharacter
+      ? this.opts.loadCharacter(name)
+      : loadCharacters(this.opts.charactersDir).characters.find((x) => x.name === name);
     if (!c || c.unsupported) throw new Error(`character not runnable: ${name}`);
     return c;
   }
@@ -100,10 +143,10 @@ export class SessionManager extends EventEmitter {
     const s = this.store.getSession(sessionId)!;
     const ch = this.character(s.character);
     const project = this.store.getProject(s.projectId)!;
+    const setup: SessionSetup = this.opts.sessionSetup?.(s) ?? { cwd: s.cwd ?? project.path, systemPromptAppend: ch.personality };
     const live = this.createSession({
-      cwd: project.path,
+      ...setup,
       model: ch.model,
-      personality: ch.personality,
       resumeId: s.nativeId ?? undefined,
       onEvent: (e) => this.onEvent(sessionId, e),
       onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),
@@ -134,6 +177,7 @@ export class SessionManager extends EventEmitter {
       this.pending.set(request.requestId, { sessionId, request, resolve });
       this.record(sessionId, { kind: 'permission', requestId: request.requestId, toolName, input });
       this.emit('permission', request);
+      this.setStatus(sessionId, 'waiting');
       signal.addEventListener('abort', () => this.resolvePermission(request.requestId, 'deny'), { once: true });
     });
   }

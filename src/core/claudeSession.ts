@@ -1,4 +1,4 @@
-import { query, type SDKUserMessage, type Options } from '@anthropic-ai/claude-agent-sdk';
+import { query, type SDKUserMessage, type Options, type SandboxSettings } from '@anthropic-ai/claude-agent-sdk';
 import { AsyncQueue } from './asyncQueue';
 import { normalize } from './normalize';
 import type { SwarmEvent } from '../shared/types';
@@ -9,9 +9,17 @@ export type PermissionAsk = (toolName: string, input: Record<string, unknown>, s
 export interface ClaudeSessionOpts {
   cwd: string;
   model?: string;
-  personality: string;
+  systemPromptAppend: string;
   resumeId?: string;
   configDir?: string;
+  env?: Record<string, string>;
+  mcpServers?: Options['mcpServers'];
+  allowedTools?: string[];
+  disallowedTools?: string[];
+  permissionMode?: 'default' | 'acceptEdits';
+  sandbox?: SandboxSettings;
+  /** A reason to deny this tool call outright (no question to the user), or null. */
+  preCheck?: (toolName: string, input: Record<string, unknown>) => string | null;
   onEvent: (e: SwarmEvent) => void;
   onPermission: PermissionAsk;
   onEnd: (error?: string) => void;
@@ -29,16 +37,26 @@ export class ClaudeSession {
       cwd: o.cwd,
       model: o.model,
       resume: o.resumeId,
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: o.personality },
-      permissionMode: 'acceptEdits',
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: o.systemPromptAppend },
+      permissionMode: o.permissionMode ?? 'acceptEdits',
       settingSources: ['user', 'project'],
       abortController: this.abort,
-      canUseTool: async (toolName, input, { signal }) =>
-        (await o.onPermission(toolName, input, signal)) === 'allow'
+      canUseTool: async (toolName, input, { signal }) => {
+        const reason = o.preCheck?.(toolName, input);
+        if (reason) return { behavior: 'deny', message: reason };
+        return (await o.onPermission(toolName, input, signal)) === 'allow'
           ? { behavior: 'allow', updatedInput: input }
-          : { behavior: 'deny', message: 'Denied by user' },
+          : { behavior: 'deny', message: 'Denied by user' };
+      },
     };
-    if (o.configDir) options.env = { ...process.env, CLAUDE_CONFIG_DIR: o.configDir } as Record<string, string>;
+    if (o.mcpServers) options.mcpServers = o.mcpServers;
+    const allowed = [...(o.allowedTools ?? []), ...(o.mcpServers?.crew ? ['mcp__crew'] : [])];
+    if (allowed.length) options.allowedTools = allowed;
+    if (o.disallowedTools) options.disallowedTools = o.disallowedTools;
+    if (o.sandbox) options.sandbox = o.sandbox;
+    if (o.configDir || o.env) {
+      options.env = { ...process.env, ...o.env, ...(o.configDir ? { CLAUDE_CONFIG_DIR: o.configDir } : {}) } as Record<string, string>;
+    }
     this.q = (o.queryFn ?? query)({ prompt: this.input, options });
     void this.pump();
   }
