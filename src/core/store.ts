@@ -183,7 +183,7 @@ export class Store {
   }
 
   markRunningAsIdle(): number {
-    return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status = 'running'").run().changes;
+    return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'waiting')").run().changes;
   }
 
   // Strictly increasing per session, so ordering is stable even within one millisecond.
