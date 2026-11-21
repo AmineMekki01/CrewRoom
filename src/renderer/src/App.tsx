@@ -5,6 +5,7 @@ import { Sidebar } from './components/Sidebar';
 import { SessionView } from './components/SessionView';
 import { NewSessionDialog } from './components/NewSessionDialog';
 import { TerminalPanel } from './components/TerminalPanel';
+import { useTheme } from './theme';
 import './styles.css';
 
 export function App() {
@@ -19,6 +20,7 @@ export function App() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [account, setAccount] = useState<ClaudeAccount | null>(null);
+  const { choice: themeChoice, theme, cycle: cycleTheme } = useTheme();
 
   const reloadCharacters = useCallback(() => {
     swarm.listCharacters().then((r) => { setCharacters(r.characters); setCharacterErrors(r.errors); });
@@ -111,6 +113,8 @@ export function App() {
     <div className="app">
       <div className="main">
         <Sidebar
+          themeChoice={themeChoice}
+          onCycleTheme={cycleTheme}
           projects={projects} projectId={projectId} onProject={(id) => { setProjectId(id); setSessionId(null); }} onAddProject={addProject}
           onRemoveProject={removeProject} account={account}
           characters={characters} characterErrors={characterErrors} onOpenCharacters={() => swarm.openCharactersFolder()}
@@ -121,7 +125,7 @@ export function App() {
           {body}
         </main>
       </div>
-      <TerminalPanel cwd={projects.find((p) => p.id === projectId)?.path ?? null} />
+      <TerminalPanel theme={theme} cwd={projects.find((p) => p.id === projectId)?.path ?? null} />
     </div>
   );
 }
