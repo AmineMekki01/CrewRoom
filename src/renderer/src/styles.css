@@ -79,3 +79,8 @@ button.primary { background: #3d5a80; border-color: #4d6d96; }
 .empty { margin: auto; text-align: center; color: var(--muted); max-width: 46ch; display: flex; flex-direction: column; gap: 12px; align-items: center; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.terminal { display: flex; flex-direction: column; background: #161c27; border-top: 1px solid var(--line); }
+.terminal-grip { height: 6px; cursor: row-resize; flex: none; }
+.terminal-grip:hover { background: var(--raised); }
+.terminal-host { flex: 1; min-height: 0; padding: 0 8px 6px; }

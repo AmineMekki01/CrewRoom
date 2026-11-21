@@ -5,6 +5,7 @@ import { Store } from '../core/store';
 import { SessionManager } from '../core/sessionManager';
 import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
 import { charactersDir, dbPath } from '../core/paths';
+import { spawnPty, writePty, resizePty, killPty, killAllPty } from './pty';
 
 let win: BrowserWindow | null = null;
 
@@ -59,6 +60,11 @@ function setup(): SessionManager {
     send: (sessionId: number, text: string) => mgr.send(sessionId, text),
     stop: (sessionId: number) => mgr.stop(sessionId),
     resolvePermission: (requestId: string, d: 'allow' | 'deny') => mgr.resolvePermission(requestId, d),
+    ptySpawn: (cwd: string) =>
+      spawnPty(cwd, (id, data) => win?.webContents.send('swarm:ptyData', { id, data }), (id, code) => win?.webContents.send('swarm:ptyExit', { id, code })),
+    ptyWrite: writePty,
+    ptyResize: resizePty,
+    ptyKill: killPty,
   };
   for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(`swarm:${name}`, (_e, ...args) => fn(...args));
   return mgr;
@@ -66,7 +72,7 @@ function setup(): SessionManager {
 
 app.whenReady().then(() => {
   const mgr = setup();
-  app.on('before-quit', () => mgr.closeAll());
+  app.on('before-quit', () => { mgr.closeAll(); killAllPty(); });
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());
