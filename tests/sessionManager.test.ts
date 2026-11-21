@@ -164,3 +164,13 @@ test('already-aborted permission signal resolves deny immediately', async () => 
   expect(await opened[0].opts.onPermission('Bash', {}, ac.signal)).toBe('deny');
   expect(mgr.pendingPermissions()).toEqual([]);
 });
+
+test('removeProject closes its live sessions and denies their pending requests', async () => {
+  const { store, project, mgr, opened } = setup();
+  mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const p = opened[0].opts.onPermission('Bash', {}, new AbortController().signal);
+  mgr.removeProject(project.id);
+  expect(await p).toBe('deny');
+  expect(opened[0].close).toHaveBeenCalled();
+  expect(store.listProjects()).toEqual([]);
+});

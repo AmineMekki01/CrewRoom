@@ -51,6 +51,9 @@ type Unsubscribe = () => void;
 export interface SwarmApi {
   listProjects(): Promise<Project[]>;
   pickAndAddProject(): Promise<Project | null>;
+  /** Asks the user to confirm, then removes the project and its history. Resolves true if removed. */
+  removeProject(projectId: number): Promise<boolean>;
+  claudeAccount(): Promise<ClaudeAccount>;
   listCharacters(): Promise<{ characters: Character[]; errors: CharacterError[] }>;
   openCharactersFolder(): Promise<void>;
   listSessions(projectId: number): Promise<Session[]>;
@@ -73,3 +76,5 @@ export interface SwarmApi {
     onExit(cb: (id: string, code: number) => void): Unsubscribe;
   };
 }
+
+export type ClaudeAccount = { email?: string; subscriptionType?: string } | { error: string };

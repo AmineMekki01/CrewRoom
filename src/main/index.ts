@@ -5,6 +5,7 @@ import { Store } from '../core/store';
 import { SessionManager } from '../core/sessionManager';
 import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
 import { charactersDir, dbPath } from '../core/paths';
+import { claudeAccount } from '../core/account';
 import { spawnPty, writePty, resizePty, killPty, killAllPty } from './pty';
 
 let win: BrowserWindow | null = null;
@@ -58,6 +59,22 @@ function setup(): SessionManager {
       const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
       return r.canceled ? null : store.addProject(r.filePaths[0]);
     },
+    removeProject: async (projectId: number) => {
+      const p = store.getProject(projectId);
+      if (!p) return false;
+      const r = await dialog.showMessageBox(win!, {
+        type: 'warning',
+        buttons: ['Remove', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        message: `Remove "${p.name}" from Crewroom?`,
+        detail: 'Its sessions and their history are deleted from Crewroom. The project folder and your files are not touched.',
+      });
+      if (r.response !== 0) return false;
+      mgr.removeProject(projectId);
+      return true;
+    },
+    claudeAccount: () => claudeAccount(),
     listCharacters: () => loadCharacters(dir),
     openCharactersFolder: () => shell.openPath(dir),
     listSessions: (projectId: number) => store.listSessions(projectId),

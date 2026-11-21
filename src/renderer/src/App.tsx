@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Character, CharacterError, PermissionRequest, Project, Session, StoredEvent } from '../../shared/types';
+import type { Character, CharacterError, ClaudeAccount, PermissionRequest, Project, Session, StoredEvent } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar } from './components/Sidebar';
 import { SessionView } from './components/SessionView';
@@ -18,6 +18,7 @@ export function App() {
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [account, setAccount] = useState<ClaudeAccount | null>(null);
 
   const reloadCharacters = useCallback(() => {
     swarm.listCharacters().then((r) => { setCharacters(r.characters); setCharacterErrors(r.errors); });
@@ -26,6 +27,7 @@ export function App() {
   useEffect(() => {
     swarm.listProjects().then((ps) => { setProjects(ps); if (ps[0]) setProjectId(ps[0].id); });
     reloadCharacters();
+    swarm.claudeAccount().then(setAccount);
     swarm.pendingPermissions().then(setPermissions);
     window.addEventListener('focus', reloadCharacters); // pick up edits made in the characters folder
     const offs = [
@@ -73,6 +75,16 @@ export function App() {
     setSessionId(null);
   };
 
+  const removeProject = async () => {
+    if (projectId == null || !(await swarm.removeProject(projectId))) return;
+    const ps = await swarm.listProjects();
+    setProjects(ps);
+    setProjectId(ps[0]?.id ?? null);
+    setSessions([]);
+    setSessionId(null);
+    setCreating(false);
+  };
+
   const start = async (character: string, prompt: string) => {
     try {
       const s = await swarm.startSession({ projectId: projectId!, character, prompt });
@@ -100,6 +112,7 @@ export function App() {
       <div className="main">
         <Sidebar
           projects={projects} projectId={projectId} onProject={(id) => { setProjectId(id); setSessionId(null); }} onAddProject={addProject}
+          onRemoveProject={removeProject} account={account}
           characters={characters} characterErrors={characterErrors} onOpenCharacters={() => swarm.openCharactersFolder()}
           sessions={sessions} sessionId={sessionId} onSession={(id) => { setSessionId(id); setCreating(false); }} onNewSession={() => setCreating(true)}
         />

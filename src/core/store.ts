@@ -35,6 +35,15 @@ export class Store {
     return r && toProject(r);
   }
 
+  /** Deletes the project and all its sessions and history from the app (never touches the folder). */
+  removeProject(id: number): void {
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
+      this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    })();
+  }
+
   listProjects(): Project[] {
     return (this.db.prepare('SELECT * FROM projects ORDER BY name').all() as Row[]).map(toProject);
   }
