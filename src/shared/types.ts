@@ -27,3 +27,18 @@ export interface Session {
 }
 
 export interface StoredEvent { id: number; sessionId: number; ts: number; event: SwarmEvent }
+
+export type Tool = 'claude-code' | 'codex' | 'opencode';
+
+export interface Character {
+  name: string;
+  tool: Tool;
+  model?: string;
+  account?: string;
+  roles: string[];
+  personality: string;
+  file: string;
+  unsupported: boolean;
+}
+
+export interface CharacterError { file: string; message: string }
