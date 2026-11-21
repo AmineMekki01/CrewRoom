@@ -2,7 +2,7 @@
 export function hueOf(name: string): string {
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) % 360;
-  return `hsl(${h} 55% 68%)`;
+  return `hsl(${h} var(--hue-s) var(--hue-l))`;
 }
 
 export function Avatar({ name }: { name: string }) {
