@@ -1,3 +1,4 @@
+import { Markdown } from './Markdown';
 import { useState } from 'react';
 import type { StoredEvent, SwarmEvent } from '../../../shared/types';
 import { preview } from '../../../shared/preview';
@@ -50,7 +51,7 @@ export function EventItem({ se, character, results }: { se: StoredEvent; charact
       return (
         <div className="msg agent">
           <div className="who">{character}</div>
-          {e.text}
+          <Markdown text={e.text} />
         </div>
       );
     case 'tool_call':
