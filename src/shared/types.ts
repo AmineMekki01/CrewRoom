@@ -9,7 +9,30 @@ export type SwarmEvent =
   | { kind: 'permission'; requestId: string; toolName: string; input: unknown; decision?: 'allow' | 'deny' }
   | { kind: 'error'; text: string };
 
-export interface Project { id: number; path: string; name: string; createdAt: number }
+export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number }
+
+export type TicketStatus = 'planned' | 'approved' | 'in_progress' | 'in_review' | 'merged' | 'blocked';
+export type Role = 'lead' | 'dev' | 'helper';
+
+export interface Ticket {
+  id: number;
+  projectId: number;
+  title: string;
+  spec: string;
+  acceptance: string[];
+  dependsOn: number[];
+  assignee: string;
+  status: TicketStatus;
+  notes: string;
+  branch: string | null;
+  worktree: string | null;
+  port: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
+export interface TicketDraft { key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string }
 
 export type SessionStatus = 'running' | 'idle' | 'error' | 'stopped';
 
@@ -22,6 +45,9 @@ export interface Session {
   model: string | null;
   status: SessionStatus;
   title: string;
+  role: Role;
+  ticketId: number | null;
+  cwd: string | null;
   createdAt: number;
   updatedAt: number;
 }
