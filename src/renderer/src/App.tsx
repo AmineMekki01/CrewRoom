@@ -4,6 +4,7 @@ import { swarm } from './api';
 import { Sidebar } from './components/Sidebar';
 import { SessionView } from './components/SessionView';
 import { NewSessionDialog } from './components/NewSessionDialog';
+import { TerminalPanel } from './components/TerminalPanel';
 import './styles.css';
 
 export function App() {
@@ -107,6 +108,7 @@ export function App() {
           {body}
         </main>
       </div>
+      <TerminalPanel cwd={projects.find((p) => p.id === projectId)?.path ?? null} />
     </div>
   );
 }

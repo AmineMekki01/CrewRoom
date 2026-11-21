@@ -64,4 +64,12 @@ export interface SwarmApi {
   onSession(cb: (s: Session) => void): Unsubscribe;
   onPermission(cb: (r: PermissionRequest) => void): Unsubscribe;
   onPermissionResolved(cb: (requestId: string) => void): Unsubscribe;
+  pty: {
+    spawn(cwd: string): Promise<string>;
+    write(id: string, data: string): Promise<void>;
+    resize(id: string, cols: number, rows: number): Promise<void>;
+    kill(id: string): Promise<void>;
+    onData(cb: (id: string, data: string) => void): Unsubscribe;
+    onExit(cb: (id: string, code: number) => void): Unsubscribe;
+  };
 }

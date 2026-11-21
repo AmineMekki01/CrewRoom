@@ -24,6 +24,14 @@ const api: SwarmApi = {
   onSession: on('session'),
   onPermission: on('permission'),
   onPermissionResolved: on('permissionResolved'),
+  pty: {
+    spawn: invoke('ptySpawn'),
+    write: invoke('ptyWrite'),
+    resize: invoke('ptyResize'),
+    kill: invoke('ptyKill'),
+    onData: (cb) => on('ptyData')((p: { id: string; data: string }) => cb(p.id, p.data)),
+    onExit: (cb) => on('ptyExit')((p: { id: string; code: number }) => cb(p.id, p.code)),
+  },
 } as SwarmApi;
 
 contextBridge.exposeInMainWorld('swarm', api);
