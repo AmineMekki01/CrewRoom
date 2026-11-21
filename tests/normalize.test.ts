@@ -81,3 +81,14 @@ test('preview truncates long text', () => {
   expect(p.truncated).toBe(true);
   expect(preview('short')).toEqual({ text: 'short', truncated: false });
 });
+
+test('result marked success but is_error carries the result text', () => {
+  const [e] = normalize(m({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } }));
+  expect(e).toMatchObject({ kind: 'turn_done', isError: true, errorText: 'Not logged in · Please run /login' });
+});
+
+test('assistant error keeps its readable message', () => {
+  expect(normalize(m({ type: 'assistant', error: 'authentication_failed', message: { content: [{ type: 'text', text: 'Invalid API key · Please run /login' }] } }))).toEqual([
+    { kind: 'error', text: 'Invalid API key · Please run /login (authentication_failed)' },
+  ]);
+});

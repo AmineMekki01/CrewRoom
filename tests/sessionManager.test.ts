@@ -142,3 +142,25 @@ test('a turn ended by stop() is idle, not error; the next real error still count
   opened[0].opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'real' });
   expect(store.getSession(s.id)!.status).toBe('error');
 });
+
+test('send to a session whose character is gone records an error instead of throwing', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEnd();
+  fs.rmSync(path.join((mgr as any).opts.charactersDir, 'Amine.md'));
+  expect(() => mgr.send(s.id, 'continue')).not.toThrow();
+  const last = store.listEvents(s.id).slice(-2).map((e) => e.event);
+  expect(last[0]).toEqual({ kind: 'user_text', text: 'continue' });
+  expect(last[1]).toMatchObject({ kind: 'error' });
+  expect((last[1] as any).text).toContain('Amine');
+  expect(store.getSession(s.id)!.status).toBe('error');
+});
+
+test('already-aborted permission signal resolves deny immediately', async () => {
+  const { project, mgr, opened } = setup();
+  mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const ac = new AbortController();
+  ac.abort();
+  expect(await opened[0].opts.onPermission('Bash', {}, ac.signal)).toBe('deny');
+  expect(mgr.pendingPermissions()).toEqual([]);
+});
