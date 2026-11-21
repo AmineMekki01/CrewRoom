@@ -66,3 +66,17 @@ test('reopening a file db keeps data and user_version', () => {
   expect(db2.pragma('user_version', { simple: true })).toBe(1);
   expect(new Store(db2).listProjects()[0].path).toBe('/tmp/keep');
 });
+
+test('removeProject deletes its sessions and events, leaves other projects', () => {
+  const s = mem();
+  const a = s.addProject('/tmp/a');
+  const b = s.addProject('/tmp/b');
+  const sa = s.createSession({ projectId: a.id, character: 'A', title: 'x' });
+  s.appendEvent(sa.id, { kind: 'user_text', text: 'hi' });
+  const sb = s.createSession({ projectId: b.id, character: 'A', title: 'y' });
+  s.removeProject(a.id);
+  expect(s.listProjects().map((p) => p.path)).toEqual(['/tmp/b']);
+  expect(s.getSession(sa.id)).toBeUndefined();
+  expect(s.listEvents(sa.id)).toEqual([]);
+  expect(s.getSession(sb.id)).toBeDefined();
+});

@@ -75,6 +75,15 @@ export class SessionManager extends EventEmitter {
     this.store.markRunningAsIdle();
   }
 
+  removeProject(projectId: number): void {
+    for (const s of this.store.listSessions(projectId)) {
+      for (const [rid, p] of this.pending) if (p.sessionId === s.id) this.resolvePermission(rid, 'deny');
+      this.live.get(s.id)?.close();
+      this.live.delete(s.id);
+    }
+    this.store.removeProject(projectId);
+  }
+
   closeAll(): void {
     for (const rid of [...this.pending.keys()]) this.resolvePermission(rid, 'deny');
     for (const l of this.live.values()) l.close();

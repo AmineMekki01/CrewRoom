@@ -1,4 +1,4 @@
-import type { Character, CharacterError, Project, Session } from '../../../shared/types';
+import type { Character, CharacterError, ClaudeAccount, Project, Session } from '../../../shared/types';
 import { Avatar } from './Avatar';
 
 interface Props {
@@ -6,6 +6,8 @@ interface Props {
   projectId: number | null;
   onProject: (id: number) => void;
   onAddProject: () => void;
+  onRemoveProject: () => void;
+  account: ClaudeAccount | null;
   characters: Character[];
   characterErrors: CharacterError[];
   onOpenCharacters: () => void;
@@ -21,7 +23,13 @@ export function Sidebar(p: Props) {
   return (
     <aside className="sidebar">
       <section>
-        <h2>Project <button onClick={p.onAddProject}>Add</button></h2>
+        <h2>
+          Project
+          <span style={{ display: 'flex', gap: 4 }}>
+            {p.projectId != null && <button onClick={p.onRemoveProject}>Remove</button>}
+            <button onClick={p.onAddProject}>Add</button>
+          </span>
+        </h2>
         {p.projects.length ? (
           <select value={p.projectId ?? ''} onChange={(e) => p.onProject(Number(e.target.value))} aria-label="Project">
             {p.projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
@@ -53,6 +61,13 @@ export function Sidebar(p: Props) {
             <span className="note">{s.character}</span>
           </div>
         ))}
+      </section>
+
+      <section className="account">
+        <h2>Claude Code account</h2>
+        {!p.account ? <div className="note">Checking…</div>
+          : 'error' in p.account ? <div className="char-error">Not connected: {p.account.error}. Run <code>claude</code> in the terminal below to log in.</div>
+          : <div className="note">{p.account.email ?? 'Logged in'}{p.account.subscriptionType ? ` (${p.account.subscriptionType})` : ''}<br />Uses your terminal's <code>claude</code> login. Managing several accounts comes in a later stage.</div>}
       </section>
     </aside>
   );
