@@ -42,3 +42,26 @@ export interface Character {
 }
 
 export interface CharacterError { file: string; message: string }
+
+export interface PermissionRequest { requestId: string; sessionId: number; toolName: string; input: unknown }
+
+type Unsubscribe = () => void;
+
+/** Exposed by the preload script as `window.swarm`. */
+export interface SwarmApi {
+  listProjects(): Promise<Project[]>;
+  pickAndAddProject(): Promise<Project | null>;
+  listCharacters(): Promise<{ characters: Character[]; errors: CharacterError[] }>;
+  openCharactersFolder(): Promise<void>;
+  listSessions(projectId: number): Promise<Session[]>;
+  listEvents(sessionId: number): Promise<StoredEvent[]>;
+  pendingPermissions(): Promise<PermissionRequest[]>;
+  startSession(i: { projectId: number; character: string; prompt: string }): Promise<Session>;
+  send(sessionId: number, text: string): Promise<void>;
+  stop(sessionId: number): Promise<void>;
+  resolvePermission(requestId: string, decision: 'allow' | 'deny'): Promise<void>;
+  onEvent(cb: (e: StoredEvent) => void): Unsubscribe;
+  onSession(cb: (s: Session) => void): Unsubscribe;
+  onPermission(cb: (r: PermissionRequest) => void): Unsubscribe;
+  onPermissionResolved(cb: (requestId: string) => void): Unsubscribe;
+}

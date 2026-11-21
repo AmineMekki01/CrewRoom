@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { ClaudeSession, type ClaudeSessionOpts } from './claudeSession';
 import { loadCharacters } from './characters';
 import type { Store } from './store';
-import type { Character, Session, SessionStatus, SwarmEvent } from '../shared/types';
+import type { Character, PermissionRequest, Session, SessionStatus, SwarmEvent } from '../shared/types';
 
-export interface PermissionRequest { requestId: string; sessionId: number; toolName: string; input: unknown }
+export type { PermissionRequest };
 
 type Live = Pick<ClaudeSession, 'send' | 'interrupt' | 'close'>;
 interface Pending { sessionId: number; request: PermissionRequest; resolve: (d: 'allow' | 'deny') => void }
