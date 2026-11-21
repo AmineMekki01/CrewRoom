@@ -16,7 +16,10 @@ export function normalize(msg: SDKMessage): SwarmEvent[] {
     case 'system':
       return x.subtype === 'init' ? [{ kind: 'session_started', nativeId: x.session_id, model: x.model }] : [];
     case 'assistant': {
-      if (x.error) return [{ kind: 'error', text: String(x.error) }];
+      if (x.error) {
+        const said = ((x.message?.content ?? []) as Block[]).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+        return [{ kind: 'error', text: said ? `${said} (${x.error})` : String(x.error) }];
+      }
       const out: SwarmEvent[] = [];
       for (const b of (x.message?.content ?? []) as Block[]) {
         if (b.type === 'text' && b.text) out.push({ kind: 'assistant_text', text: b.text });
@@ -39,7 +42,7 @@ export function normalize(msg: SDKMessage): SwarmEvent[] {
         inputTokens: x.usage?.input_tokens ?? 0,
         outputTokens: x.usage?.output_tokens ?? 0,
       };
-      if (x.subtype !== 'success') e.errorText = (x.errors ?? []).join('\n') || x.subtype;
+      if (e.isError || x.subtype !== 'success') e.errorText = x.result || (x.errors ?? []).join('\n') || x.subtype;
       return [e];
     }
     case 'rate_limit_event': {

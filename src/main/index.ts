@@ -20,6 +20,10 @@ function createWindow(): void {
       sandbox: false,
     },
   });
+  win.on('closed', () => (win = null));
+  // Only our own page may ever load in this window: it has access to the terminal and agents.
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL);
   else win.loadFile(path.join(import.meta.dirname, '../renderer/index.html'));
   // Smoke check: print what the window shows, then quit (used by scripts/verification only).
@@ -39,7 +43,10 @@ function setup(): SessionManager {
   const mgr = new SessionManager(store, { charactersDir: dir });
   mgr.recoverOnStartup();
 
-  const send = (channel: string) => (payload: unknown) => win?.webContents.send(channel, payload);
+  const toWindow = (channel: string, payload: unknown) => {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  };
+  const send = (channel: string) => (payload: unknown) => toWindow(channel, payload);
   mgr.on('event', send('swarm:event'));
   mgr.on('session', send('swarm:session'));
   mgr.on('permission', send('swarm:permission'));
@@ -61,7 +68,7 @@ function setup(): SessionManager {
     stop: (sessionId: number) => mgr.stop(sessionId),
     resolvePermission: (requestId: string, d: 'allow' | 'deny') => mgr.resolvePermission(requestId, d),
     ptySpawn: (cwd: string) =>
-      spawnPty(cwd, (id, data) => win?.webContents.send('swarm:ptyData', { id, data }), (id, code) => win?.webContents.send('swarm:ptyExit', { id, code })),
+      spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code })),
     ptyWrite: writePty,
     ptyResize: resizePty,
     ptyKill: killPty,
@@ -72,7 +79,14 @@ function setup(): SessionManager {
 
 app.whenReady().then(() => {
   const mgr = setup();
-  app.on('before-quit', () => { mgr.closeAll(); killAllPty(); });
+  app.on('before-quit', () => {
+    killAllPty();
+    try {
+      mgr.closeAll();
+    } catch (e) {
+      console.error('closing sessions failed', e);
+    }
+  });
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

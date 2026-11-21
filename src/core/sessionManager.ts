@@ -35,9 +35,17 @@ export class SessionManager extends EventEmitter {
   }
 
   send(sessionId: number, text: string): void {
-    const live = this.live.get(sessionId) ?? this.open(sessionId);
     this.stopping.delete(sessionId);
     this.record(sessionId, { kind: 'user_text', text });
+    let live: Live;
+    try {
+      live = this.live.get(sessionId) ?? this.open(sessionId);
+    } catch (e) {
+      // Keep the message and say why it can't run (e.g. the character file was renamed or broken).
+      this.record(sessionId, { kind: 'error', text: `${(e as Error).message}. Check the characters folder.` });
+      this.setStatus(sessionId, 'error');
+      return;
+    }
     this.setStatus(sessionId, 'running');
     live.send(text);
   }
@@ -112,6 +120,7 @@ export class SessionManager extends EventEmitter {
 
   private ask(sessionId: number, toolName: string, input: unknown, signal: AbortSignal): Promise<'allow' | 'deny'> {
     const request: PermissionRequest = { requestId: randomUUID(), sessionId, toolName, input };
+    if (signal.aborted) return Promise.resolve('deny');
     return new Promise((resolve) => {
       this.pending.set(request.requestId, { sessionId, request, resolve });
       this.record(sessionId, { kind: 'permission', requestId: request.requestId, toolName, input });

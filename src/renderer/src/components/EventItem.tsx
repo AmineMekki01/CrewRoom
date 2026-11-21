@@ -36,7 +36,7 @@ function Tool({ e, result }: { e: Extract<SwarmEvent, { kind: 'tool_call' }>; re
         <span className="targ">{mainArg(e.input)}</span>
         <span className={`tstate ${result?.isError ? 'err' : ''}`}>{state}</span>
       </summary>
-      <pre>{JSON.stringify(e.input, null, 2)}</pre>
+      <LongText text={JSON.stringify(e.input, null, 2)} />
       {result && <LongText text={result.text || '(no output)'} />}
     </details>
   );
@@ -69,4 +69,4 @@ export function EventItem({ se, character, results }: { se: StoredEvent; charact
   }
 }
 
-export { mainArg };
+export { mainArg, LongText };
