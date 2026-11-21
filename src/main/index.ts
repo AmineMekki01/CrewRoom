@@ -1,8 +1,15 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
+import { openDb } from '../core/db';
+import { Store } from '../core/store';
+import { SessionManager } from '../core/sessionManager';
+import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
+import { charactersDir, dbPath } from '../core/paths';
+
+let win: BrowserWindow | null = null;
 
 function createWindow(): void {
-  const win = new BrowserWindow({
+  win = new BrowserWindow({
     width: 1400,
     height: 900,
     title: 'Crewroom',
@@ -18,11 +25,48 @@ function createWindow(): void {
   if (process.env.CREWROOM_SMOKE) {
     win.webContents.once('did-finish-load', async () => {
       await new Promise((r) => setTimeout(r, 1500));
-      console.log('SMOKE:', await win.webContents.executeJavaScript(process.env.CREWROOM_SMOKE!));
+      console.log('SMOKE:', await win!.webContents.executeJavaScript(process.env.CREWROOM_SMOKE!));
       app.quit();
     });
   }
 }
 
-app.whenReady().then(createWindow);
+function setup(): SessionManager {
+  const store = new Store(openDb(dbPath()));
+  const dir = charactersDir();
+  ensureDefaultCharacter(dir);
+  const mgr = new SessionManager(store, { charactersDir: dir });
+  mgr.recoverOnStartup();
+
+  const send = (channel: string) => (payload: unknown) => win?.webContents.send(channel, payload);
+  mgr.on('event', send('swarm:event'));
+  mgr.on('session', send('swarm:session'));
+  mgr.on('permission', send('swarm:permission'));
+  mgr.on('permissionResolved', send('swarm:permissionResolved'));
+
+  const handlers: Record<string, (...a: any[]) => unknown> = {
+    listProjects: () => store.listProjects(),
+    pickAndAddProject: async () => {
+      const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
+      return r.canceled ? null : store.addProject(r.filePaths[0]);
+    },
+    listCharacters: () => loadCharacters(dir),
+    openCharactersFolder: () => shell.openPath(dir),
+    listSessions: (projectId: number) => store.listSessions(projectId),
+    listEvents: (sessionId: number) => store.listEvents(sessionId),
+    pendingPermissions: () => mgr.pendingPermissions(),
+    startSession: (i) => mgr.start(i),
+    send: (sessionId: number, text: string) => mgr.send(sessionId, text),
+    stop: (sessionId: number) => mgr.stop(sessionId),
+    resolvePermission: (requestId: string, d: 'allow' | 'deny') => mgr.resolvePermission(requestId, d),
+  };
+  for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(`swarm:${name}`, (_e, ...args) => fn(...args));
+  return mgr;
+}
+
+app.whenReady().then(() => {
+  const mgr = setup();
+  app.on('before-quit', () => mgr.closeAll());
+  createWindow();
+});
 app.on('window-all-closed', () => app.quit());
