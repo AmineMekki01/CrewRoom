@@ -63,7 +63,7 @@ test('reopening a file db keeps data and user_version', () => {
   new Store(db1).addProject('/tmp/keep');
   db1.close();
   const db2 = openDb(file);
-  expect(db2.pragma('user_version', { simple: true })).toBe(1);
+  expect(db2.pragma('user_version', { simple: true })).toBe(2);
   expect(new Store(db2).listProjects()[0].path).toBe('/tmp/keep');
 });
 
@@ -79,4 +79,60 @@ test('removeProject deletes its sessions and events, leaves other projects', () 
   expect(s.getSession(sa.id)).toBeUndefined();
   expect(s.listEvents(sa.id)).toEqual([]);
   expect(s.getSession(sb.id)).toBeDefined();
+});
+
+const draft = (key: string, dependsOn: string[] = []) => ({
+  key, title: `T ${key}`, spec: 'do it', acceptance: ['works'], dependsOn, assignee: 'Amine',
+});
+
+test('createTickets resolves dependency keys to ids', () => {
+  const s = mem();
+  const p = s.addProject('/tmp/p');
+  const [a, b] = s.createTickets(p.id, [draft('a'), draft('b', ['a'])]);
+  expect(b.dependsOn).toEqual([a.id]);
+  expect([a.status, b.status]).toEqual(['planned', 'planned']);
+  expect(a.acceptance).toEqual(['works']);
+});
+
+test('createTickets rejects an unknown dependency key', () => {
+  const s = mem();
+  const p = s.addProject('/tmp/p');
+  expect(() => s.createTickets(p.id, [draft('a'), draft('b', ['zz'])])).toThrow(/unknown dependency "zz"/);
+  expect(s.listTickets(p.id)).toEqual([]);
+});
+
+test('deleting a ticket removes it from dependents', () => {
+  const s = mem();
+  const p = s.addProject('/tmp/p');
+  const [a, b] = s.createTickets(p.id, [draft('a'), draft('b', ['a'])]);
+  s.deleteTicket(a.id);
+  expect(s.getTicket(b.id)!.dependsOn).toEqual([]);
+  expect(s.getTicket(a.id)).toBeUndefined();
+});
+
+test('project defaults', () => {
+  const s = mem();
+  const p = s.addProject('/tmp/p');
+  expect(p.maxConcurrent).toBe(3);
+  expect(p.defaultBranch).toBeNull();
+  expect(s.updateProject(p.id, { defaultBranch: 'main', maxConcurrent: 2 })).toMatchObject({ defaultBranch: 'main', maxConcurrent: 2 });
+});
+
+test('removeProject deletes its tickets', () => {
+  const s = mem();
+  const p = s.addProject('/tmp/p');
+  s.createTickets(p.id, [draft('a')]);
+  s.removeProject(p.id);
+  expect(s.listTickets(p.id)).toEqual([]);
+});
+
+test('sessions carry role, ticket and cwd', () => {
+  const s = mem();
+  const p = s.addProject('/tmp/p');
+  const [t] = s.createTickets(p.id, [draft('a')]);
+  const plain = s.createSession({ projectId: p.id, character: 'Amine', title: 'x' });
+  expect(plain).toMatchObject({ role: 'dev', ticketId: null, cwd: null });
+  const dev = s.createSession({ projectId: p.id, character: 'Amine', title: 'y', role: 'dev', ticketId: t.id, cwd: '/w/1' });
+  expect(s.sessionForTicket(t.id)!.id).toBe(dev.id);
+  expect(dev.cwd).toBe('/w/1');
 });
