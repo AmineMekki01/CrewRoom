@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { openDb } from '../core/db';
 import { Store } from '../core/store';
 import { SessionManager } from '../core/sessionManager';
@@ -32,6 +33,10 @@ function createWindow(): void {
     win.webContents.once('did-finish-load', async () => {
       await new Promise((r) => setTimeout(r, 1500));
       console.log('SMOKE:', await win!.webContents.executeJavaScript(process.env.CREWROOM_SMOKE!));
+      if (process.env.CREWROOM_SMOKE_SHOT) {
+        await new Promise((r) => setTimeout(r, 800));
+        writeFileSync(process.env.CREWROOM_SMOKE_SHOT, (await win!.webContents.capturePage()).toPNG());
+      }
       app.quit();
     });
   }

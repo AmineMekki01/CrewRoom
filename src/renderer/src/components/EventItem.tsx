@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import type { StoredEvent, SwarmEvent } from '../../../shared/types';
 import { preview } from '../../../shared/preview';
-import { hueOf } from './Avatar';
 
 type ToolResult = Extract<SwarmEvent, { kind: 'tool_result' }>;
 
@@ -49,7 +48,7 @@ export function EventItem({ se, character, results }: { se: StoredEvent; charact
       return <div className="msg user">{e.text}</div>;
     case 'assistant_text':
       return (
-        <div className="msg agent" style={{ ['--hue' as string]: hueOf(character) }}>
+        <div className="msg agent">
           <div className="who">{character}</div>
           {e.text}
         </div>

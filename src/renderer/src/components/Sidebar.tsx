@@ -1,4 +1,5 @@
 import type { Character, CharacterError, ClaudeAccount, Project, Session } from '../../../shared/types';
+import type { ThemeChoice } from '../theme';
 import { Avatar } from './Avatar';
 
 interface Props {
@@ -15,13 +16,21 @@ interface Props {
   sessionId: number | null;
   onSession: (id: number) => void;
   onNewSession: () => void;
+  themeChoice: ThemeChoice;
+  onCycleTheme: () => void;
 }
+
+const THEME_LABEL: Record<ThemeChoice, string> = { system: '◐ System', light: '☀ Light', night: '☾ Night' };
 
 const fileName = (p: string) => p.split(/[\\/]/).pop();
 
 export function Sidebar(p: Props) {
   return (
     <aside className="sidebar">
+      <div className="brand">
+        Crewroom
+        <button className="theme-switch" onClick={p.onCycleTheme} title="Switch theme: System, Light, Night">{THEME_LABEL[p.themeChoice]}</button>
+      </div>
       <section>
         <h2>
           Project
