@@ -84,6 +84,14 @@ export class SessionManager extends EventEmitter {
     target.send(`Message from ${from}: ${text}`);
   }
 
+  /** Ends a session for good (e.g. its ticket was merged); it can still be reopened by sending to it. */
+  close(sessionId: number): void {
+    for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
+    this.live.get(sessionId)?.close();
+    this.live.delete(sessionId);
+    if (this.store.getSession(sessionId)?.status !== 'error') this.setStatus(sessionId, 'idle');
+  }
+
   isLive(sessionId: number): boolean {
     return this.live.has(sessionId);
   }
