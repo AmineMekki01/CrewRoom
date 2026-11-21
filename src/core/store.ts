@@ -30,6 +30,11 @@ export class Store {
     return toProject(this.db.prepare('SELECT * FROM projects WHERE path = ?').get(dir) as Row);
   }
 
+  getProject(id: number): Project | undefined {
+    const r = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as Row | undefined;
+    return r && toProject(r);
+  }
+
   listProjects(): Project[] {
     return (this.db.prepare('SELECT * FROM projects ORDER BY name').all() as Row[]).map(toProject);
   }
