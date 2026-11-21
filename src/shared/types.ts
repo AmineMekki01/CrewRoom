@@ -4,7 +4,7 @@ export type SwarmEvent =
   | { kind: 'assistant_text'; text: string }
   | { kind: 'tool_call'; toolUseId: string; name: string; input: unknown }
   | { kind: 'tool_result'; toolUseId: string; isError: boolean; text: string }
-  | { kind: 'turn_done'; isError: boolean; costUsd: number; inputTokens: number; outputTokens: number; errorText?: string }
+  | { kind: 'turn_done'; isError: boolean; costUsd: number; inputTokens: number; outputTokens: number; errorText?: string; stopped?: boolean }
   | { kind: 'rate_limit'; status: 'allowed' | 'allowed_warning' | 'rejected'; limitType?: string; utilization?: number; resetsAt?: number }
   | { kind: 'permission'; requestId: string; toolName: string; input: unknown; decision?: 'allow' | 'deny' }
   | { kind: 'error'; text: string };
