@@ -3,20 +3,28 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { swarm } from '../api';
+import type { Theme } from '../theme';
+
+const TERM_THEME = {
+  light: { background: '#ffffff', foreground: '#1d2530', cursor: '#2f55d4', selectionBackground: '#2f55d433' },
+  night: { background: '#15191f', foreground: '#e4e8ee', cursor: '#7b97f7', selectionBackground: '#7b97f744' },
+};
 
 const HEIGHT_KEY = 'crewroom.terminalHeight';
 
 /** Your own shell in the selected project's folder. Respawns when the project changes. */
-export function TerminalPanel({ cwd }: { cwd: string | null }) {
+export function TerminalPanel({ cwd, theme }: { cwd: string | null; theme: Theme }) {
   const host = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
   const [height, setHeight] = useState(() => Number(localStorage.getItem(HEIGHT_KEY)) || 240);
 
   useEffect(() => {
     if (!cwd || !host.current) return;
     const term = new Terminal({
-      fontFamily: "'SF Mono', Menlo, monospace", fontSize: 12.5, cursorBlink: true,
-      theme: { background: '#161c27', foreground: '#e6e9ef' },
+      fontFamily: "'IBM Plex Mono', 'SF Mono', Menlo, monospace", fontSize: 12.5, cursorBlink: true,
+      theme: TERM_THEME[theme],
     });
+    termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current);
@@ -43,8 +51,11 @@ export function TerminalPanel({ cwd }: { cwd: string | null }) {
       offExit();
       if (id) swarm.pty.kill(id);
       term.dispose();
+      termRef.current = null;
     };
   }, [cwd]);
+
+  useEffect(() => { if (termRef.current) termRef.current.options.theme = TERM_THEME[theme]; }, [theme]);
 
   const startDrag = (e: React.MouseEvent) => {
     const y0 = e.clientY;
