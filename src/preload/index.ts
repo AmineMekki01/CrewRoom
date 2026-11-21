@@ -1,0 +1,39 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { SwarmApi } from '../shared/types';
+
+const invoke = (name: string) => (...args: unknown[]) => ipcRenderer.invoke(`swarm:${name}`, ...args);
+const on = (channel: string) => (cb: (payload: any) => void) => {
+  const listener = (_e: unknown, payload: unknown) => cb(payload);
+  ipcRenderer.on(`swarm:${channel}`, listener);
+  return () => void ipcRenderer.removeListener(`swarm:${channel}`, listener);
+};
+
+const api: SwarmApi = {
+  listProjects: invoke('listProjects'),
+  pickAndAddProject: invoke('pickAndAddProject'),
+  removeProject: invoke('removeProject'),
+  claudeAccount: invoke('claudeAccount'),
+  listCharacters: invoke('listCharacters'),
+  openCharactersFolder: invoke('openCharactersFolder'),
+  listSessions: invoke('listSessions'),
+  listEvents: invoke('listEvents'),
+  pendingPermissions: invoke('pendingPermissions'),
+  startSession: invoke('startSession'),
+  send: invoke('send'),
+  stop: invoke('stop'),
+  resolvePermission: invoke('resolvePermission'),
+  onEvent: on('event'),
+  onSession: on('session'),
+  onPermission: on('permission'),
+  onPermissionResolved: on('permissionResolved'),
+  pty: {
+    spawn: invoke('ptySpawn'),
+    write: invoke('ptyWrite'),
+    resize: invoke('ptyResize'),
+    kill: invoke('ptyKill'),
+    onData: (cb) => on('ptyData')((p: { id: string; data: string }) => cb(p.id, p.data)),
+    onExit: (cb) => on('ptyExit')((p: { id: string; code: number }) => cb(p.id, p.code)),
+  },
+} as SwarmApi;
+
+contextBridge.exposeInMainWorld('swarm', api);

@@ -1,0 +1,176 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { vi } from 'vitest';
+import { openDb } from '../src/core/db';
+import { Store } from '../src/core/store';
+import { SessionManager } from '../src/core/sessionManager';
+import type { ClaudeSessionOpts } from '../src/core/claudeSession';
+
+function setup() {
+  const chars = fs.mkdtempSync(path.join(os.tmpdir(), 'chars-'));
+  fs.writeFileSync(path.join(chars, 'Amine.md'), '---\nname: Amine\nmodel: sonnet\n---\nBe Amine.');
+  fs.writeFileSync(path.join(chars, 'Lina.md'), '---\nname: Lina\ntool: codex\n---\nBe Lina.');
+  const store = new Store(openDb(':memory:'));
+  const project = store.addProject('/tmp/proj');
+  const opened: { opts: ClaudeSessionOpts; send: any; interrupt: any; close: any }[] = [];
+  const mgr = new SessionManager(store, {
+    charactersDir: chars,
+    createSession: (opts) => {
+      const f = { opts, send: vi.fn(), interrupt: vi.fn(async () => {}), close: vi.fn() };
+      opened.push(f);
+      return f as any;
+    },
+  });
+  return { store, project, mgr, opened };
+}
+
+test('start stores session, user_text event, status running', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'Add dark mode\nplease' });
+  expect(s.title).toBe('Add dark mode');
+  expect(store.getSession(s.id)!.status).toBe('running');
+  expect(store.listEvents(s.id).map((e) => e.event)).toEqual([{ kind: 'user_text', text: 'Add dark mode\nplease' }]);
+  expect(opened[0].opts).toMatchObject({ cwd: '/tmp/proj', model: 'sonnet', personality: 'Be Amine.', resumeId: undefined });
+  expect(opened[0].send).toHaveBeenCalledWith('Add dark mode\nplease');
+});
+
+test('session_started stores nativeId; turn_done sets idle', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'session_started', nativeId: 'n1', model: 'claude-sonnet' });
+  opened[0].opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 0, outputTokens: 0 });
+  expect(store.getSession(s.id)).toMatchObject({ nativeId: 'n1', model: 'claude-sonnet', status: 'idle' });
+});
+
+test('send to a closed session reopens with resumeId = nativeId', () => {
+  const { project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'session_started', nativeId: 'n1', model: 'm' });
+  opened[0].opts.onEnd();
+  mgr.send(s.id, 'continue');
+  expect(opened).toHaveLength(2);
+  expect(opened[1].opts.resumeId).toBe('n1');
+  expect(opened[1].send).toHaveBeenCalledWith('continue');
+});
+
+test('send to a live session reuses it', () => {
+  const { project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  mgr.send(s.id, 'more');
+  expect(opened).toHaveLength(1);
+  expect(opened[0].send).toHaveBeenLastCalledWith('more');
+});
+
+test('recoverOnStartup leaves no running sessions', () => {
+  const { store, project, mgr } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  mgr.recoverOnStartup();
+  expect(store.getSession(s.id)!.status).toBe('idle');
+});
+
+test('onEnd with error sets status error and keeps error event', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'error', text: 'Not logged in' });
+  opened[0].opts.onEnd('Not logged in');
+  expect(store.getSession(s.id)!.status).toBe('error');
+  expect(store.listEvents(s.id).at(-1)!.event).toEqual({ kind: 'error', text: 'Not logged in' });
+});
+
+test('permission ask emits request; resolve records decision', async () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const asked: any[] = [];
+  mgr.on('permission', (r) => asked.push(r));
+  const p = opened[0].opts.onPermission('Bash', { command: 'curl x' }, new AbortController().signal);
+  expect(asked[0]).toMatchObject({ sessionId: s.id, toolName: 'Bash', input: { command: 'curl x' } });
+  mgr.resolvePermission(asked[0].requestId, 'allow');
+  expect(await p).toBe('allow');
+  const perms = store.listEvents(s.id).filter((e) => e.event.kind === 'permission').map((e) => (e.event as any).decision);
+  expect(perms).toEqual([undefined, 'allow']);
+});
+
+test('stop resolves pending permission as deny and emits permissionResolved', async () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const resolved: string[] = [];
+  mgr.on('permissionResolved', (id) => resolved.push(id));
+  let rid = '';
+  mgr.on('permission', (r) => (rid = r.requestId));
+  const p = opened[0].opts.onPermission('Bash', {}, new AbortController().signal);
+  await mgr.stop(s.id);
+  expect(await p).toBe('deny');
+  expect(resolved).toEqual([rid]);
+  expect(opened[0].interrupt).toHaveBeenCalled();
+  expect(store.getSession(s.id)!.status).toBe('idle');
+});
+
+test('aborted permission signal resolves deny', async () => {
+  const { project, mgr, opened } = setup();
+  mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const ac = new AbortController();
+  const p = opened[0].opts.onPermission('Bash', {}, ac.signal);
+  ac.abort();
+  expect(await p).toBe('deny');
+});
+
+test('unsupported character cannot start', () => {
+  const { project, mgr } = setup();
+  expect(() => mgr.start({ projectId: project.id, character: 'Lina', prompt: 'x' })).toThrow('character not runnable: Lina');
+  expect(() => mgr.start({ projectId: project.id, character: 'Nobody', prompt: 'x' })).toThrow('character not runnable: Nobody');
+});
+
+test('pendingPermissions lists only unresolved requests', () => {
+  const { project, mgr, opened } = setup();
+  mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  void opened[0].opts.onPermission('Bash', {}, new AbortController().signal);
+  void opened[0].opts.onPermission('Write', {}, new AbortController().signal);
+  const [first] = mgr.pendingPermissions();
+  mgr.resolvePermission(first.requestId, 'deny');
+  expect(mgr.pendingPermissions().map((p) => p.toolName)).toEqual(['Write']);
+});
+
+test('a turn ended by stop() is idle, not error; the next real error still counts', async () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  await mgr.stop(s.id);
+  opened[0].opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'interrupted' });
+  expect(store.getSession(s.id)!.status).toBe('idle');
+  expect(store.listEvents(s.id).at(-1)!.event).toMatchObject({ kind: 'turn_done', isError: false, stopped: true });
+  mgr.send(s.id, 'again');
+  opened[0].opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'real' });
+  expect(store.getSession(s.id)!.status).toBe('error');
+});
+
+test('send to a session whose character is gone records an error instead of throwing', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEnd();
+  fs.rmSync(path.join((mgr as any).opts.charactersDir, 'Amine.md'));
+  expect(() => mgr.send(s.id, 'continue')).not.toThrow();
+  const last = store.listEvents(s.id).slice(-2).map((e) => e.event);
+  expect(last[0]).toEqual({ kind: 'user_text', text: 'continue' });
+  expect(last[1]).toMatchObject({ kind: 'error' });
+  expect((last[1] as any).text).toContain('Amine');
+  expect(store.getSession(s.id)!.status).toBe('error');
+});
+
+test('already-aborted permission signal resolves deny immediately', async () => {
+  const { project, mgr, opened } = setup();
+  mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const ac = new AbortController();
+  ac.abort();
+  expect(await opened[0].opts.onPermission('Bash', {}, ac.signal)).toBe('deny');
+  expect(mgr.pendingPermissions()).toEqual([]);
+});
+
+test('removeProject closes its live sessions and denies their pending requests', async () => {
+  const { store, project, mgr, opened } = setup();
+  mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const p = opened[0].opts.onPermission('Bash', {}, new AbortController().signal);
+  mgr.removeProject(project.id);
+  expect(await p).toBe('deny');
+  expect(opened[0].close).toHaveBeenCalled();
+  expect(store.listProjects()).toEqual([]);
+});
