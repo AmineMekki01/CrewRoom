@@ -12,12 +12,12 @@ const toTicket = (r: Row): Ticket => ({
   id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
   worktree: r.worktree, port: r.port, issue: r.issue, pr: r.pr, reviewer: r.reviewer, qa: r.qa, failures: r.failures,
-  verdicts: JSON.parse(r.verdicts), createdAt: r.created_at, updatedAt: r.updated_at,
+  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 const ticketColumns = {
   title: 'title', spec: 'spec', acceptance: 'acceptance', assignee: 'assignee', status: 'status', notes: 'notes',
   branch: 'branch', worktree: 'worktree', port: 'port', dependsOn: 'depends_on',
-  issue: 'issue', pr: 'pr', reviewer: 'reviewer', qa: 'qa', failures: 'failures', verdicts: 'verdicts',
+  issue: 'issue', pr: 'pr', reviewer: 'reviewer', qa: 'qa', failures: 'failures', verdicts: 'verdicts', round: 'round', appRound: 'app_round',
 } as const;
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
 const toMessage = (r: Row): Message => ({
