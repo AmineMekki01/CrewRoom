@@ -138,6 +138,10 @@ export interface SwarmApi {
   dismiss(itemId: number): Promise<void>;
   resume(itemId: number): Promise<void>;
   listMessages(projectId: number): Promise<Message[]>;
+  /** The user messages an agent from the team chat. */
+  userMessage(i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect' }): Promise<Message>;
+  /** Interrupt the session now, then send this message. */
+  redirect(sessionId: number, text: string): Promise<void>;
   onInbox(cb: (i: InboxItem) => void): Unsubscribe;
   onMessage(cb: (m: Message) => void): Unsubscribe;
   /** A notification was clicked: show this project, ticket or session. */

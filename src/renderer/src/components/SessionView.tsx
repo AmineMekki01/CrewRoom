@@ -53,6 +53,7 @@ export function SessionView({ session, events, permissions }: { session: Session
       <Composer
         running={session.status === 'running'}
         onSend={(t) => swarm.send(session.id, t)}
+        onRedirect={(t) => swarm.redirect(session.id, t)}
         onStop={() => swarm.stop(session.id)}
       />
     </div>

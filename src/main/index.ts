@@ -164,6 +164,11 @@ function setup(): SessionManager {
     dismiss: (itemId: number) => team.dismiss(itemId),
     resume: (itemId: number) => team.resume(itemId),
     listMessages: (projectId: number) => store.listMessages(projectId),
+    userMessage: (i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect' }) => team.userMessage(i.projectId, i.to, i.text, i.mode),
+    redirect: async (sessionId: number, text: string) => {
+      await mgr.stop(sessionId);
+      mgr.send(sessionId, text);
+    },
     ptySpawn: (cwd: string) =>
       spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code })),
     ptyWrite: writePty,

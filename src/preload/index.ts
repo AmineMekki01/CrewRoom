@@ -44,6 +44,8 @@ const api: SwarmApi = {
   dismiss: invoke('dismiss'),
   resume: invoke('resume'),
   listMessages: invoke('listMessages'),
+  userMessage: invoke('userMessage'),
+  redirect: invoke('redirect'),
   onInbox: on('inbox'),
   onMessage: on('message'),
   onOpen: on('open'),

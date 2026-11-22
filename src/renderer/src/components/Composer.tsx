@@ -1,10 +1,17 @@
 import { useState } from 'react';
 
-export function Composer({ running, onSend, onStop }: { running: boolean; onSend: (t: string) => void; onStop: () => void }) {
+/** Enter sends. While the agent works, Send is a nudge (read at its next step); Stop & send interrupts first. */
+export function Composer({ running, onSend, onRedirect, onStop, placeholder }: {
+  running: boolean;
+  onSend: (t: string) => void;
+  onRedirect?: (t: string) => void;
+  onStop?: () => void;
+  placeholder?: string;
+}) {
   const [text, setText] = useState('');
-  const send = () => {
+  const submit = (fn: (t: string) => void) => {
     if (!text.trim()) return;
-    onSend(text);
+    fn(text);
     setText('');
   };
   return (
@@ -12,18 +19,19 @@ export function Composer({ running, onSend, onStop }: { running: boolean; onSend
       <textarea
         value={text}
         rows={Math.min(8, text.split('\n').length)}
-        placeholder="Message the agent (Enter to send, Shift+Enter for a new line)"
+        placeholder={placeholder ?? (running ? 'Nudge: read at its next step (Enter to send)' : 'Message the agent (Enter to send, Shift+Enter for a new line)')}
         aria-label="Message"
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            send();
+            submit(onSend);
           }
         }}
       />
-      <button className="primary" onClick={send} disabled={!text.trim()}>Send</button>
-      {running && <button onClick={onStop}>Stop</button>}
+      <button className="primary" onClick={() => submit(onSend)} disabled={!text.trim()}>{running ? 'Nudge' : 'Send'}</button>
+      {running && onRedirect && <button onClick={() => submit(onRedirect)} disabled={!text.trim()} title="Interrupt now, then send">Stop & send</button>}
+      {running && onStop && <button onClick={onStop}>Stop</button>}
     </div>
   );
 }
