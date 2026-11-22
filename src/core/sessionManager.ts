@@ -184,6 +184,8 @@ export class SessionManager extends EventEmitter {
       onEvent: (e) => this.onEvent(sessionId, e),
       onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),
       onEnd: (err) => {
+        // A closed session ends on a later tick: by then a new one may already be live for this id. Leave that one alone.
+        if (this.live.get(sessionId) !== live) return;
         this.live.delete(sessionId);
         if (err) this.setStatus(sessionId, 'error');
         else if (this.store.getSession(sessionId)?.status === 'running') this.setStatus(sessionId, 'idle');

@@ -178,7 +178,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     }
   },
   async start_app(ctx) {
-    if (ctx.role !== 'dev' && ctx.role !== 'qa') return 'Error: only devs and QA run the app.';
+    if (ctx.role !== 'dev' && ctx.role !== 'qa' && ctx.role !== 'reviewer') return 'Error: only devs, reviewers and QA run the app.';
     try {
       const url = await ctx.team.startApp(ctx);
       return `The app is running at ${url}. Open it with the browser tools. Call stop_app when you're done.`;
