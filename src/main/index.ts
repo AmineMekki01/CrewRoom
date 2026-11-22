@@ -161,7 +161,10 @@ function setup(): SessionManager {
     merge: async (ticketId: number) => {
       const t = store.getTicket(ticketId)!;
       const p = store.getProject(t.projectId)!;
-      if (!(await confirm(`Merge "${t.title}" into ${p.defaultBranch}?`, `Merges ${t.branch} in ${p.path}, then removes the ticket's worktree and branch.`, 'Merge'))) return false;
+      const detail = p.githubRepo
+        ? `Merges PR #${t.pr} on GitHub (${p.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${p.defaultBranch} here and removes the ticket's worktrees.`
+        : `Merges ${t.branch} in ${p.path}, then removes the ticket's worktree and branch.`;
+      if (!(await confirm(p.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${p.defaultBranch}?`, detail, 'Merge'))) return false;
       await team.merge(ticketId);
       return true;
     },
@@ -181,6 +184,9 @@ function setup(): SessionManager {
       mgr.send(sessionId, text);
     },
     retryTicket: (id: number, note?: string) => team.retryTicket(id, note),
+    setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
+    openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
+    pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     abandonTicket: async (id: number) => {
       const t = store.getTicket(id)!;
       if (!(await confirm(`Abandon "${t.title}"?`, `Its agent stops, and its worktree and branch ${t.branch ?? ''} are deleted with any work not merged. Tickets that depend on it no longer wait for it.`, 'Abandon'))) return false;
