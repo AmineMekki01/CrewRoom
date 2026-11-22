@@ -39,6 +39,24 @@ const migrations: string[] = [
    ALTER TABLE projects ADD COLUMN dev_command TEXT;`,
   `ALTER TABLE tickets ADD COLUMN round INTEGER NOT NULL DEFAULT 1;
    ALTER TABLE tickets ADD COLUMN app_round INTEGER NOT NULL DEFAULT 0;`,
+  `CREATE TABLE memory_notes (id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id), character TEXT,
+     scope TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, sources TEXT NOT NULL DEFAULT '[]', ticket_id INTEGER,
+     superseded_by INTEGER, embedding BLOB, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE VIRTUAL TABLE memory_notes_fts USING fts5(text, content='memory_notes', content_rowid='id');
+   CREATE TRIGGER memory_notes_ai AFTER INSERT ON memory_notes BEGIN
+     INSERT INTO memory_notes_fts(rowid, text) VALUES (new.id, new.text); END;
+   CREATE TRIGGER memory_notes_ad AFTER DELETE ON memory_notes BEGIN
+     INSERT INTO memory_notes_fts(memory_notes_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+   CREATE TRIGGER memory_notes_au AFTER UPDATE OF text ON memory_notes BEGIN
+     INSERT INTO memory_notes_fts(memory_notes_fts, rowid, text) VALUES ('delete', old.id, old.text);
+     INSERT INTO memory_notes_fts(rowid, text) VALUES (new.id, new.text); END;
+   CREATE TABLE chunks (id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES sessions(id), project_id INTEGER NOT NULL,
+     first_event INTEGER NOT NULL, last_event INTEGER NOT NULL, text TEXT NOT NULL, embedding BLOB);
+   CREATE INDEX chunks_by_session ON chunks(session_id, last_event);
+   CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='id');
+   CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
+   CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+     INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text); END;`,
 ];
 
 export function openDb(file: string): Db {
