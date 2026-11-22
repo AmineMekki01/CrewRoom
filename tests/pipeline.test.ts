@@ -146,3 +146,22 @@ test('only the assigned reviewer, at the review step, can give a review verdict'
   await expect(c.team.pipeline.verdict(t.id, { sessionId: 999, character: 'Kai', role: 'qa' }, { ok: true, notes: '' }))
     .rejects.toThrow(/isn't waiting for QA/);
 });
+
+test('dev and QA run the real app on their own ports from their own folders', async () => {
+  const c = await ghCrew();
+  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  const q = c.sessionOf(t.id, 'qa')!;
+  const base = { team: c.team, projectId: c.projectId, ticketId: t.id };
+  const devUrl = await c.team.startApp({ ...base, sessionId: 1, character: 'Amine', role: 'dev' });
+  const qaUrl = await c.team.startApp({ ...base, sessionId: q.id, character: q.character, role: 'qa' });
+  try {
+    expect(devUrl).toBe(`http://localhost:${t.port}`);
+    expect(qaUrl).toBe(`http://localhost:${t.port! + 5}`);
+    expect(fs.realpathSync(await (await fetch(devUrl)).text())).toBe(fs.realpathSync(t.worktree!));
+    expect(fs.realpathSync(await (await fetch(qaUrl)).text())).toBe(fs.realpathSync(q.cwd!));
+  } finally {
+    c.apps.stopAll();
+  }
+});

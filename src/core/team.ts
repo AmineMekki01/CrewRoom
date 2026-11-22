@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
-import { Pipeline, QA_PORT_OFFSET, scratchDir as scratchFor } from './pipeline';
+import { Pipeline, QA_PORT_OFFSET, qaWorktree, scratchDir as scratchFor, type VerdictInput } from './pipeline';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
@@ -520,6 +520,34 @@ export class Team extends EventEmitter implements TeamPort {
 
   private resolveWhere(match: (i: InboxItem) => boolean): void {
     for (const i of this.store.openInbox()) if (match(i)) this.emit('inbox', this.store.resolveInbox(i.id));
+  }
+
+  submitVerdict(ctx: ToolCtx, v: VerdictInput): Promise<Ticket> {
+    if (ctx.ticketId == null || (ctx.role !== 'reviewer' && ctx.role !== 'qa')) return Promise.reject(new Error('You have no ticket to review.'));
+    return this.pipeline.verdict(ctx.ticketId, { sessionId: ctx.sessionId, character: ctx.character, role: ctx.role }, v);
+  }
+
+  /** Runs the caller's app: a dev from its worktree on the ticket's port, QA from its copy on port + 5. */
+  async startApp(ctx: ToolCtx): Promise<string> {
+    const { key, cwd, port, p } = this.appFor(ctx);
+    if (!p.devCommand) throw new Error("the app command isn't set. Ask the user (ask_human) to set it on the Board.");
+    return (await this.apps.start(key, { cwd, command: p.devCommand, port })).url;
+  }
+
+  stopApp(ctx: ToolCtx): void {
+    this.apps.stop(this.appFor(ctx).key);
+  }
+
+  appLogs(ctx: ToolCtx): string {
+    return this.apps.logs(this.appFor(ctx).key);
+  }
+
+  private appFor(ctx: ToolCtx) {
+    const t = ctx.ticketId != null ? this.store.getTicket(ctx.ticketId) : undefined;
+    if (!t?.worktree || t.port == null) throw new Error('You have no ticket with a worktree to run.');
+    const p = this.project(t.projectId);
+    const qa = ctx.role === 'qa';
+    return { key: `${t.id}-${qa ? 'qa' : 'dev'}`, cwd: qa ? qaWorktree(this.o.home, t) : t.worktree, port: t.port + (qa ? QA_PORT_OFFSET : 0), p };
   }
 
   rosterText(projectId: number): string {
