@@ -198,6 +198,7 @@ export class Team extends EventEmitter implements TeamPort {
       const waiting = run.sessionIds
         .map((id) => this.store.getSession(id)!)
         .filter((s) => s.role === 'helper' && !run.sent.has(s.character) && !run.done.has(s.id))
+        .filter((s) => this.mgr.isLive(s.id) || s.status === 'running' || s.status === 'waiting') // crashed or closed: not coming
         .map((s) => s.character);
       if (waiting.length) {
         throw new Error(`${waiting.join(' and ')} ${waiting.length === 1 ? 'is' : 'are'} still exploring. Their ideas will arrive as messages: wait for them, then propose.`);
