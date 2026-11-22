@@ -90,3 +90,25 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
   };
   return { store, mgr, team, opened, proj, home, projectId, draft, twoDevs, github, apps };
 }
+
+/** A deterministic embedder for tests: words (after synonyms) hashed into 64 dims, normalised. */
+export function fakeEmbedder(synonyms: Record<string, string> = {}) {
+  const e = {
+    calls: 0,
+    async embed(texts: string[]): Promise<Float32Array[]> {
+      e.calls++;
+      return texts.map((t) => {
+        const v = new Float32Array(64);
+        for (const w0 of t.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []) {
+          const w = synonyms[w0] ?? w0;
+          let h = 0;
+          for (const c of w) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+          v[h % 64] += 1;
+        }
+        const n = Math.hypot(...v) || 1;
+        return v.map((x) => x / n);
+      });
+    },
+  };
+  return e;
+}
