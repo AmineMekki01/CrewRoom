@@ -231,3 +231,15 @@ test('a merge conflict sends the ticket back to its dev with the conflicting fil
   const nora = opened.find((o) => o.opts.cwd === store.getTicket(b.id)!.worktree)!;
   expect(nora.send).toHaveBeenLastCalledWith(expect.stringMatching(/App\.js.*git rebase main/s));
 });
+
+test('in_review refuses work that is not on the ticket branch (detached HEAD)', async () => {
+  const { team, store, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  const wt = store.getTicket(a.id)!.worktree!;
+  git(wt, ['checkout', '-q', '--detach']);
+  commitIn(wt, 'lost.txt');
+  await expect(team.setTicketStatus(a.id, 'in_review', 'done', 'Amine')).rejects.toThrow(/not on your branch/);
+  expect(store.getTicket(a.id)!.status).toBe('in_progress');
+});
