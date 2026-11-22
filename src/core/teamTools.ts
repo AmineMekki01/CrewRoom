@@ -86,7 +86,7 @@ export const shapes = {
   stop_app: {},
   app_logs: {},
   remember: {
-    text: z.string().describe('One fact, one or two short lines, specific (files, values, commands)'),
+    text: z.string().max(300).describe('One fact, one or two short lines (under 300 characters), specific (files, values, commands)'),
     kind: z.enum(['work', 'fix', 'decision', 'convention', 'lesson']),
     scope: z.enum(['project', 'me']).describe('project: a fact about this code base · me: a lesson for yourself'),
     replaces: z.number().optional().describe('The id of a note this one corrects (n12 → 12): the old one stops being used'),

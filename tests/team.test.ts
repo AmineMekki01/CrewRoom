@@ -333,6 +333,14 @@ describe('memory tools', async () => {
     expect(c.team.memory.getNote(old.id)!.supersededBy).not.toBeNull();
   });
 
+  test('remember refuses long notes (they would go into every prompt)', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'x'.repeat(50_000), kind: 'convention', scope: 'project' }))
+      .toBe('Error: keep a note to one fact, under 300 characters.');
+    expect(c.team.memory.listNotes({ projectId: c.projectId })).toEqual([]);
+  });
+
   test('recall returns notes and history with links', async () => {
     const c = await crew();
     const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });

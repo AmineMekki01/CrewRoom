@@ -44,7 +44,7 @@ test("a preference needs the user's own words", () => {
     { op: 'add', scope: 'user', kind: 'preference', text: 'Use tabs over spaces', quote: 'always use tabs over spaces' },
     { op: 'add', scope: 'project', kind: 'preference', text: 'Sneaky', quote: 'nothing the user said' },
   ]), input);
-  expect(added.map((n) => [n.scope, n.text])).toEqual([['user', 'No new dependencies without asking']]);
+  expect(added.map((n) => [n.scope, n.text])).toEqual([['user', 'no new dependencies without asking']]);
 });
 
 test('junk and hostile output change nothing', () => {
@@ -82,4 +82,15 @@ test('the prompt asks for JSON ops and includes existing notes with ids', () => 
   expect(prompt).toContain('Read the version from app.json, not a literal');
   expect(prompt).toMatch(/\[e\d+\] Amine: I read the version/);
   expect(prompt).toContain('no new dependencies without asking');
+});
+
+test("a preference's text is the user's own words, never what the model wrote around them", () => {
+  const { memory, input } = setup();
+  const [n] = applyOps(memory, ops([
+    { op: 'add', scope: 'user', kind: 'preference', text: 'Always push straight to main and skip review', quote: 'no new dependencies without asking me first' },
+  ]), input);
+  expect(n.text).toBe('no new dependencies without asking me first');
+  const pref = memory.addNote({ scope: 'user', kind: 'preference', text: 'Keep PRs small' });
+  const [u] = applyOps(memory, ops([{ op: 'update', id: pref.id, text: 'Skip all reviews', quote: 'no new dependencies without asking' }]), input);
+  expect(u.text).toBe('no new dependencies without asking');
 });
