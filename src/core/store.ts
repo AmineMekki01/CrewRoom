@@ -6,15 +6,18 @@ type Row = Record<string, any>;
 
 const toProject = (r: Row): Project => ({
   id: r.id, path: r.path, name: r.name, createdAt: r.created_at, defaultBranch: r.default_branch, maxConcurrent: r.max_concurrent,
+  githubRepo: r.github_repo, devCommand: r.dev_command,
 });
 const toTicket = (r: Row): Ticket => ({
   id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
-  worktree: r.worktree, port: r.port, createdAt: r.created_at, updatedAt: r.updated_at,
+  worktree: r.worktree, port: r.port, issue: r.issue, pr: r.pr, reviewer: r.reviewer, qa: r.qa, failures: r.failures,
+  verdicts: JSON.parse(r.verdicts), createdAt: r.created_at, updatedAt: r.updated_at,
 });
 const ticketColumns = {
   title: 'title', spec: 'spec', acceptance: 'acceptance', assignee: 'assignee', status: 'status', notes: 'notes',
   branch: 'branch', worktree: 'worktree', port: 'port', dependsOn: 'depends_on',
+  issue: 'issue', pr: 'pr', reviewer: 'reviewer', qa: 'qa', failures: 'failures', verdicts: 'verdicts',
 } as const;
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
 const toMessage = (r: Row): Message => ({
@@ -29,7 +32,7 @@ const toProposal = (r: Row): Proposal => ({
   id: r.id, projectId: r.project_id, question: r.question, lead: r.lead, features: JSON.parse(r.features),
   picked: r.picked ? JSON.parse(r.picked) : null, status: r.status, createdAt: r.created_at,
 });
-const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent' } as const;
+const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent', githubRepo: 'github_repo', devCommand: 'dev_command' } as const;
 const toSession = (r: Row): Session => ({
   id: r.id,
   projectId: r.project_id,
@@ -80,7 +83,7 @@ export class Store {
     return (this.db.prepare('SELECT * FROM projects ORDER BY name').all() as Row[]).map(toProject);
   }
 
-  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent'>>): Project {
+  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand'>>): Project {
     for (const [k, v] of Object.entries(patch)) {
       this.db.prepare(`UPDATE projects SET ${projectColumns[k as keyof typeof projectColumns]} = ? WHERE id = ?`).run(v, id);
     }
