@@ -5,6 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Memory } from './memory';
+import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
@@ -14,7 +15,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -83,7 +84,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** Long-term memory (spec §10, §22). */
   readonly memory: Memory;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
@@ -487,6 +488,7 @@ export class Team extends EventEmitter implements TeamPort {
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
       this.resolveTicketItems(t.id);
+      void this.learnFrom(t.id);
       const s = this.store.sessionForTicket(t.id);
       try {
         if (s) this.mgr.close(s.id);
@@ -500,6 +502,40 @@ export class Team extends EventEmitter implements TeamPort {
     });
     void this.tick(p.id);
     return merged;
+  }
+
+  private learned = new Set<number>();
+
+  /**
+   * Spec §22: after a merge, the note writer turns the ticket's sessions, verdicts and the user's words into memory
+   * notes. Once per ticket; never throws (a merge must not depend on it). No model configured = no learning.
+   */
+  async learnFrom(ticketId: number): Promise<MemoryNote[]> {
+    if (!this.o.complete || this.learned.has(ticketId)) return [];
+    this.learned.add(ticketId);
+    try {
+      const t = this.store.getTicket(ticketId)!;
+      const participants = [t.assignee, t.reviewer, t.qa].filter((x): x is string => !!x);
+      const transcript = (['dev', 'reviewer', 'qa'] as const).flatMap((role) => {
+        const s = this.store.sessionForTicket(t.id, role);
+        return s ? [{ sessionId: s.id, character: s.character, role, events: this.store.listEvents(s.id) }] : [];
+      });
+      // The user's answers to questions are stored as their messages too.
+      const userWords = this.store.listMessages(t.projectId).filter((m) => m.ticketId === t.id && m.from === USER).map((m) => m.text);
+      const existing = [...this.memory.keywordNotes(`${t.title} ${t.spec}`, t.projectId, undefined, 20),
+        ...participants.flatMap((c) => this.memory.listNotes({ scope: 'character', character: c }).slice(0, 5))];
+      const input: LearnInput = { projectId: t.projectId, ticket: t, userWords, participants, transcript,
+        existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
+      const notes = applyOps(this.memory, parseOps(await this.o.complete(notePrompt(input))), input);
+      if (notes.length) {
+        this.addItem({ projectId: t.projectId, kind: 'memory', ticketId: t.id,
+          text: `The crew learned ${notes.length} thing${notes.length === 1 ? '' : 's'} from #${t.id}: ${t.title}` });
+      }
+      return notes;
+    } catch (e) {
+      console.error(`memory: learning from #${ticketId} failed:`, (e as Error).message);
+      return [];
+    }
   }
 
   /** Spec §9: a ticket that conflicts with main goes back to its dev to rebase, then comes back for review. */
