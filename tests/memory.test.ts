@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import { openDb } from '../src/core/db';
 import { Store } from '../src/core/store';
 import { Memory, ftsQuery } from '../src/core/memory';
+import { fakeEmbedder } from './harness';
 
 function setup() {
   const store = new Store(openDb(':memory:'));
@@ -60,4 +61,35 @@ test('removing a project removes its notes and history, keeps user and character
   store.removeProject(p);
   expect(memory.listNotes({}).map((n) => n.text).sort()).toEqual(['Keep PRs small', 'Run the app']);
   expect(store.db.prepare('SELECT COUNT(*) AS n FROM chunks').get()).toEqual({ n: 0 });
+});
+
+test('search finds a note by meaning when no word matches', async () => {
+  const { memory, p } = setup();
+  memory.setEmbedder(fakeEmbedder({ navigation: 'tabbar', tab: 'tabbar', bar: 'tabbar', bottom: 'tabbar', colour: 'muted', icons: 'muted' }));
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'reminders sorted by date' });
+  const nav = memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'bottom navigation icons' });
+  expect(await memory.embedPending()).toBe(2);
+  const r = await memory.search('tab bar colour', { projectId: p });
+  expect(r.notes[0].id).toBe(nav.id);
+});
+
+test('notes come back separately from history, and newest wins a tie', async () => {
+  const { memory, p } = setup();
+  memory.setEmbedder(fakeEmbedder());
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar uses C.muted' });
+  await new Promise((r) => setTimeout(r, 2));
+  const newer = memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar uses C.muted' });
+  await memory.embedPending();
+  const r = await memory.search('tab bar', { projectId: p });
+  expect(r.notes[0].id).toBe(newer.id);
+  expect(r.history).toEqual([]);
+});
+
+test('without the embedding model, search falls back to keywords and fills vectors in later', async () => {
+  const { memory, p } = setup();
+  memory.setEmbedder({ embed: () => Promise.reject(new Error('offline')) });
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar uses C.muted' });
+  expect((await memory.search('tab bar', { projectId: p })).notes).toHaveLength(1);
+  memory.setEmbedder(fakeEmbedder());
+  expect(await memory.embedPending()).toBeGreaterThan(0);
 });

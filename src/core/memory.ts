@@ -1,6 +1,6 @@
 import type { Db } from './db';
 import type { Embedder } from './embedder';
-import type { MemoryNote, NoteInput, NoteKind, NoteScope } from '../shared/types';
+import type { HistoryHit, MemoryNote, NoteInput, NoteKind, NoteScope, RecallResult } from '../shared/types';
 
 interface NoteRow {
   id: number; project_id: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
@@ -11,6 +11,21 @@ const toNote = (r: NoteRow): MemoryNote => ({
   id: r.id, projectId: r.project_id, character: r.character, scope: r.scope, kind: r.kind, text: r.text,
   sources: JSON.parse(r.sources), ticketId: r.ticket_id, supersededBy: r.superseded_by, createdAt: r.created_at, updatedAt: r.updated_at,
 });
+
+const toBlob = (v: Float32Array) => Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+// Copy first: a Float32Array view needs a 4-byte aligned offset, which a Buffer from SQLite may not have.
+const fromBlob = (b: Buffer) => new Float32Array(new Uint8Array(b).buffer);
+const dot = (a: Float32Array, b: Float32Array) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+/** Vector-only matches below this similarity are noise, not recall. */
+const MIN_SIMILARITY = 0.2; // all-MiniLM: related short texts score ~0.2-0.5, unrelated ~0
+const RETRY_MS = 10 * 60_000;
+
+/** Reciprocal rank fusion of ranked id lists (keyword + vector), ties broken by `tie` (higher first). */
+function fuse(lists: number[][], tie: (id: number) => number): number[] {
+  const score = new Map<number, number>();
+  for (const l of lists) l.forEach((id, rank) => score.set(id, (score.get(id) ?? 0) + 1 / (60 + rank + 1)));
+  return [...score.keys()].sort((a, b) => score.get(b)! - score.get(a)! || tie(b) - tie(a));
+}
 
 /** Free text → a safe FTS5 query: each word quoted, any of them matching. null when there are no words. */
 export function ftsQuery(text: string): string | null {
@@ -24,7 +39,69 @@ const VISIBLE = `superseded_by IS NULL AND ((scope = 'project' AND project_id = 
 
 /** Long-term memory (spec §10, §22): notes and history chunks in the app's SQLite file. */
 export class Memory {
-  constructor(readonly db: Db, protected embedder: Embedder | null = null) {}
+  private downUntil = 0;
+
+  constructor(readonly db: Db, private embedder: Embedder | null = null) {}
+
+  setEmbedder(e: Embedder | null): void {
+    this.embedder = e;
+    this.downUntil = 0;
+  }
+
+  /** Vectors for texts, or null when there's no model right now (offline, failed download): callers use keywords. */
+  private async vectors(texts: string[]): Promise<Float32Array[] | null> {
+    if (!this.embedder || Date.now() < this.downUntil) return null;
+    try {
+      return await this.embedder.embed(texts);
+    } catch (e) {
+      console.error('memory: embedding model unavailable, using keyword search for now:', (e as Error).message);
+      this.downUntil = Date.now() + RETRY_MS;
+      return null;
+    }
+  }
+
+  /** Embeds notes and history chunks that have no vector yet. Returns how many were done. */
+  async embedPending(): Promise<number> {
+    let done = 0;
+    for (const table of ['memory_notes', 'chunks']) {
+      for (;;) {
+        const rows = this.db.prepare(`SELECT id, text FROM ${table} WHERE embedding IS NULL LIMIT 32`).all() as { id: number; text: string }[];
+        if (!rows.length) break;
+        const vs = await this.vectors(rows.map((r) => r.text));
+        if (!vs) return done;
+        const set = this.db.prepare(`UPDATE ${table} SET embedding = ? WHERE id = ?`);
+        this.db.transaction(() => rows.forEach((r, i) => set.run(toBlob(vs[i]), r.id)))();
+        done += rows.length;
+      }
+    }
+    return done;
+  }
+
+  /** Hybrid search (spec §10, §22): keyword (BM25) and meaning (vectors), merged by rank; notes, then history. */
+  async search(query: string, o: { projectId: number; character?: string; limit?: number }): Promise<RecallResult> {
+    const limit = o.limit ?? 8;
+    const params = { projectId: o.projectId, character: o.character ?? null };
+    const [qv] = (await this.vectors([query])) ?? [];
+    const near = (sql: string): number[] => {
+      if (!qv) return [];
+      const rows = this.db.prepare(sql).all(params) as { id: number; embedding: Buffer }[];
+      return rows.map((r) => ({ id: r.id, s: dot(qv, fromBlob(r.embedding)) })).filter((r) => r.s >= MIN_SIMILARITY)
+        .sort((a, b) => b.s - a.s).slice(0, 50).map((r) => r.id);
+    };
+    // Notes.
+    const kwNotes = this.keywordNotes(query, o.projectId, o.character, 50);
+    const vecNotes = near(`SELECT id, embedding FROM memory_notes WHERE embedding IS NOT NULL AND ${VISIBLE}`);
+    const noteIds = fuse([kwNotes.map((n) => n.id), vecNotes], (id) => this.getNote(id)?.updatedAt ?? 0).slice(0, limit);
+    // History of this project.
+    const q = ftsQuery(query);
+    const kwChunks = q ? (this.db.prepare(`SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid
+      WHERE chunks_fts MATCH @q AND c.project_id = @projectId ORDER BY bm25(chunks_fts) LIMIT 50`).all({ q, projectId: o.projectId }) as { id: number }[]).map((r) => r.id) : [];
+    const vecChunks = near('SELECT id, embedding FROM chunks WHERE embedding IS NOT NULL AND project_id = @projectId');
+    const chunkIds = fuse([kwChunks, vecChunks], (id) => id).slice(0, limit);
+    const hit = this.db.prepare(`SELECT c.id AS chunkId, c.session_id AS sessionId, s.character, c.first_event AS firstEvent,
+      c.last_event AS lastEvent, c.text FROM chunks c JOIN sessions s ON s.id = c.session_id WHERE c.id = ?`);
+    return { notes: noteIds.map((id) => this.getNote(id)!), history: chunkIds.map((id) => hit.get(id) as HistoryHit) };
+  }
 
   addNote(n: NoteInput): MemoryNote {
     const now = Date.now();
