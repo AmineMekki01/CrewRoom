@@ -17,6 +17,10 @@ function setup(over: Partial<TeamPort> = {}) {
     proposePlan: (projectId, _lead, drafts) => store.createTickets(projectId, drafts),
     setTicketStatus: async (id, status, notes) => store.updateTicket(id, { status, notes }),
     rosterText: () => '- Amine: #1 (in_progress)',
+    sendMessage: () => ({}) as any,
+    readMessages: () => [],
+    askHuman: () => 1,
+    proposeFeatures: () => ({}) as any,
     ...over,
   };
   const ctx = (o: Partial<ToolCtx>): ToolCtx => ({ team, sessionId: 1, character: 'Amine', role: 'dev', projectId: p.id, ticketId: null, ...o });
@@ -61,9 +65,43 @@ test('get_ticket and list_tickets read tickets; team_status gives the roster', a
   expect(await handlers.team_status(ctx({}), {})).toContain('Amine');
 });
 
-test('crewServer exposes the 2a tool names', () => {
+test('crewServer exposes the crew tool names', () => {
   const { ctx } = setup();
   const s = crewServer(ctx({}));
   expect(s.name).toBe('crew');
-  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status']);
+  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features']);
+});
+
+test('send_message uses the caller as sender and its ticket by default', async () => {
+  const sent: unknown[] = [];
+  const { ctx } = setup({ sendMessage: (...a: unknown[]) => { sent.push(a); return {} as any; } });
+  expect(await handlers.send_message(ctx({ ticketId: 4 }), { to: 'Nora', text: 'hi' })).toMatch(/Sent to Nora/);
+  expect(sent[0]).toEqual([expect.any(Number), 'Amine', 'Nora', 'hi', 4]);
+});
+
+test('send_message reports a paused pair as an error', async () => {
+  const { ctx } = setup({ sendMessage: () => { throw new Error('you and Nora are paused'); } });
+  expect(await handlers.send_message(ctx({}), { to: 'Nora', text: 'hi' })).toBe('Error: you and Nora are paused');
+});
+
+test('read_messages lists unread messages', async () => {
+  const { ctx } = setup({ readMessages: () => [{ id: 1, projectId: 1, ticketId: 2, from: 'Nora', to: 'Amine', text: 'use FlatList', at: 0, readAt: null }] });
+  expect(await handlers.read_messages(ctx({}), {})).toContain('Nora (#2): use FlatList');
+});
+
+test('ask_human files a question and returns at once', async () => {
+  const asked: unknown[] = [];
+  const { ctx } = setup({ askHuman: (...a: unknown[]) => { asked.push(a); return 7; } });
+  expect(await handlers.ask_human(ctx({ sessionId: 3 }), { text: 'Which sort is default?', options: ['date', 'title'] }))
+    .toBe('Asked. The answer will arrive as a message from you.');
+  expect(asked[0]).toEqual([expect.any(Number), 3, 'Amine', 'Which sort is default?', ['date', 'title']]);
+});
+
+test('only the ideation lead can propose features', async () => {
+  const got: unknown[] = [];
+  const { ctx } = setup({ proposeFeatures: (...a: unknown[]) => { got.push(a); return { id: 1 } as any; } });
+  const features = [{ title: 'Search', problem: 'p', approach: 'a', effort: 'S', risks: 'r' }];
+  expect(await handlers.propose_features(ctx({ role: 'dev' }), { features })).toMatch(/^Error: only the lead of an ideation run/);
+  expect(await handlers.propose_features(ctx({ role: 'ideator', character: 'Lea', sessionId: 9 }), { features })).toMatch(/1 feature/);
+  expect(got[0]).toEqual([expect.any(Number), 9, features]);
 });

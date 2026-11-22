@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Db } from './db';
-import type { Project, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
 
 type Row = Record<string, any>;
 
@@ -17,6 +17,18 @@ const ticketColumns = {
   branch: 'branch', worktree: 'worktree', port: 'port', dependsOn: 'depends_on',
 } as const;
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
+const toMessage = (r: Row): Message => ({
+  id: r.id, projectId: r.project_id, ticketId: r.ticket_id, from: r.from_name, to: r.to_name, text: r.text, at: r.at, readAt: r.read_at,
+});
+const toInbox = (r: Row): InboxItem => ({
+  id: r.id, projectId: r.project_id, kind: r.kind, sessionIds: JSON.parse(r.session_ids), ticketId: r.ticket_id,
+  requestId: r.request_id, text: r.text, options: r.options ? JSON.parse(r.options) : null, answer: r.answer,
+  createdAt: r.created_at, resolvedAt: r.resolved_at,
+});
+const toProposal = (r: Row): Proposal => ({
+  id: r.id, projectId: r.project_id, question: r.question, lead: r.lead, features: JSON.parse(r.features),
+  picked: r.picked ? JSON.parse(r.picked) : null, status: r.status, createdAt: r.created_at,
+});
 const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent' } as const;
 const toSession = (r: Row): Session => ({
   id: r.id,
@@ -57,6 +69,9 @@ export class Store {
       this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM messages WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM inbox WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM proposals WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     })();
   }
@@ -182,12 +197,95 @@ export class Store {
     }));
   }
 
+  addMessage(m: { projectId: number; ticketId?: number | null; from: string; to: string; text: string }): Message {
+    const { lastInsertRowid } = this.db
+      .prepare('INSERT INTO messages (project_id, ticket_id, from_name, to_name, text, at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(m.projectId, m.ticketId ?? null, m.from, m.to, m.text, Date.now());
+    return toMessage(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(lastInsertRowid) as Row);
+  }
+
+  listMessages(projectId: number): Message[] {
+    return (this.db.prepare('SELECT * FROM messages WHERE project_id = ? ORDER BY id').all(projectId) as Row[]).map(toMessage);
+  }
+
+  unreadFor(projectId: number, name: string): Message[] {
+    return (
+      this.db.prepare('SELECT * FROM messages WHERE project_id = ? AND to_name = ? AND read_at IS NULL ORDER BY id').all(projectId, name) as Row[]
+    ).map(toMessage);
+  }
+
+  markRead(ids: number[]): void {
+    const st = this.db.prepare('UPDATE messages SET read_at = ? WHERE id = ? AND read_at IS NULL');
+    const now = Date.now();
+    for (const id of ids) st.run(now, id);
+  }
+
+  getMessage(id: number): Message | undefined {
+    const r = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row | undefined;
+    return r && toMessage(r);
+  }
+
+  addInbox(i: { projectId: number; kind: InboxKind; sessionIds?: number[]; ticketId?: number | null; requestId?: string; text: string; options?: string[] }): InboxItem {
+    const { lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO inbox (project_id, kind, session_ids, ticket_id, request_id, text, options, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(i.projectId, i.kind, JSON.stringify(i.sessionIds ?? []), i.ticketId ?? null, i.requestId ?? null, i.text,
+        i.options?.length ? JSON.stringify(i.options) : null, Date.now());
+    return this.getInbox(Number(lastInsertRowid))!;
+  }
+
+  getInbox(id: number): InboxItem | undefined {
+    const r = this.db.prepare('SELECT * FROM inbox WHERE id = ?').get(id) as Row | undefined;
+    return r && toInbox(r);
+  }
+
+  /** Open items, newest first; all projects when projectId is omitted. */
+  openInbox(projectId?: number): InboxItem[] {
+    const rows = projectId == null
+      ? this.db.prepare('SELECT * FROM inbox WHERE resolved_at IS NULL ORDER BY id DESC').all()
+      : this.db.prepare('SELECT * FROM inbox WHERE project_id = ? AND resolved_at IS NULL ORDER BY id DESC').all(projectId);
+    return (rows as Row[]).map(toInbox);
+  }
+
+  resolveInbox(id: number, answer?: string): InboxItem {
+    this.db.prepare('UPDATE inbox SET resolved_at = ?, answer = ? WHERE id = ? AND resolved_at IS NULL').run(Date.now(), answer ?? null, id);
+    return this.getInbox(id)!;
+  }
+
+  addProposal(p: { projectId: number; question: string; lead: string; features: Feature[] }): Proposal {
+    const { lastInsertRowid } = this.db
+      .prepare("INSERT INTO proposals (project_id, question, lead, features, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)")
+      .run(p.projectId, p.question, p.lead, JSON.stringify(p.features), Date.now());
+    return this.getProposal(Number(lastInsertRowid))!;
+  }
+
+  getProposal(id: number): Proposal | undefined {
+    const r = this.db.prepare('SELECT * FROM proposals WHERE id = ?').get(id) as Row | undefined;
+    return r && toProposal(r);
+  }
+
+  listProposals(projectId: number): Proposal[] {
+    return (this.db.prepare('SELECT * FROM proposals WHERE project_id = ? ORDER BY id').all(projectId) as Row[]).map(toProposal);
+  }
+
+  closeProposal(id: number, status: 'accepted' | 'dismissed', picked: number[] = []): Proposal {
+    this.db.prepare('UPDATE proposals SET status = ?, picked = ? WHERE id = ?').run(status, JSON.stringify(picked), id);
+    return this.getProposal(id)!;
+  }
+
   markRunningAsIdle(): number {
     return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'waiting')").run().changes;
   }
 
-  // Strictly increasing per session, so ordering is stable even within one millisecond.
+  // Strictly later than every session in the project, so "most recently updated" holds within one millisecond.
   private touch(id: number): void {
-    this.db.prepare('UPDATE sessions SET updated_at = MAX(?, updated_at + 1) WHERE id = ?').run(Date.now(), id);
+    this.db
+      .prepare(
+        `UPDATE sessions SET updated_at = MAX(?, (SELECT MAX(o.updated_at) FROM sessions o WHERE o.project_id = sessions.project_id) + 1)
+         WHERE id = ?`,
+      )
+      .run(Date.now(), id);
   }
 }
