@@ -19,6 +19,7 @@ function setup(over: Partial<TeamPort> = {}) {
     rosterText: () => '- Amine: #1 (in_progress)',
     sendMessage: () => ({}) as any,
     readMessages: () => [],
+    askHuman: () => 1,
     ...over,
   };
   const ctx = (o: Partial<ToolCtx>): ToolCtx => ({ team, sessionId: 1, character: 'Amine', role: 'dev', projectId: p.id, ticketId: null, ...o });
@@ -67,7 +68,7 @@ test('crewServer exposes the crew tool names', () => {
   const { ctx } = setup();
   const s = crewServer(ctx({}));
   expect(s.name).toBe('crew');
-  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages']);
+  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human']);
 });
 
 test('send_message uses the caller as sender and its ticket by default', async () => {
@@ -85,4 +86,12 @@ test('send_message reports a paused pair as an error', async () => {
 test('read_messages lists unread messages', async () => {
   const { ctx } = setup({ readMessages: () => [{ id: 1, projectId: 1, ticketId: 2, from: 'Nora', to: 'Amine', text: 'use FlatList', at: 0, readAt: null }] });
   expect(await handlers.read_messages(ctx({}), {})).toContain('Nora (#2): use FlatList');
+});
+
+test('ask_human files a question and returns at once', async () => {
+  const asked: unknown[] = [];
+  const { ctx } = setup({ askHuman: (...a: unknown[]) => { asked.push(a); return 7; } });
+  expect(await handlers.ask_human(ctx({ sessionId: 3 }), { text: 'Which sort is default?', options: ['date', 'title'] }))
+    .toBe('Asked. The answer will arrive as a message from you.');
+  expect(asked[0]).toEqual([expect.any(Number), 3, 'Amine', 'Which sort is default?', ['date', 'title']]);
 });

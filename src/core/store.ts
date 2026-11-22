@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Db } from './db';
-import type { Message, Project, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
+import type { InboxItem, InboxKind, Message, Project, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
 
 type Row = Record<string, any>;
 
@@ -19,6 +19,11 @@ const ticketColumns = {
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
 const toMessage = (r: Row): Message => ({
   id: r.id, projectId: r.project_id, ticketId: r.ticket_id, from: r.from_name, to: r.to_name, text: r.text, at: r.at, readAt: r.read_at,
+});
+const toInbox = (r: Row): InboxItem => ({
+  id: r.id, projectId: r.project_id, kind: r.kind, sessionIds: JSON.parse(r.session_ids), ticketId: r.ticket_id,
+  requestId: r.request_id, text: r.text, options: r.options ? JSON.parse(r.options) : null, answer: r.answer,
+  createdAt: r.created_at, resolvedAt: r.resolved_at,
 });
 const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent' } as const;
 const toSession = (r: Row): Session => ({
@@ -61,6 +66,7 @@ export class Store {
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM messages WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM inbox WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     })();
   }
@@ -212,6 +218,35 @@ export class Store {
   getMessage(id: number): Message | undefined {
     const r = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row | undefined;
     return r && toMessage(r);
+  }
+
+  addInbox(i: { projectId: number; kind: InboxKind; sessionIds?: number[]; ticketId?: number | null; requestId?: string; text: string; options?: string[] }): InboxItem {
+    const { lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO inbox (project_id, kind, session_ids, ticket_id, request_id, text, options, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(i.projectId, i.kind, JSON.stringify(i.sessionIds ?? []), i.ticketId ?? null, i.requestId ?? null, i.text,
+        i.options?.length ? JSON.stringify(i.options) : null, Date.now());
+    return this.getInbox(Number(lastInsertRowid))!;
+  }
+
+  getInbox(id: number): InboxItem | undefined {
+    const r = this.db.prepare('SELECT * FROM inbox WHERE id = ?').get(id) as Row | undefined;
+    return r && toInbox(r);
+  }
+
+  /** Open items, newest first; all projects when projectId is omitted. */
+  openInbox(projectId?: number): InboxItem[] {
+    const rows = projectId == null
+      ? this.db.prepare('SELECT * FROM inbox WHERE resolved_at IS NULL ORDER BY id DESC').all()
+      : this.db.prepare('SELECT * FROM inbox WHERE project_id = ? AND resolved_at IS NULL ORDER BY id DESC').all(projectId);
+    return (rows as Row[]).map(toInbox);
+  }
+
+  resolveInbox(id: number, answer?: string): InboxItem {
+    this.db.prepare('UPDATE inbox SET resolved_at = ?, answer = ? WHERE id = ? AND resolved_at IS NULL').run(Date.now(), answer ?? null, id);
+    return this.getInbox(id)!;
   }
 
   markRunningAsIdle(): number {

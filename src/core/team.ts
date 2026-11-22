@@ -8,7 +8,7 @@ import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Message, Project, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, InboxItem, InboxKind, Message, PermissionRequest, Project, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -26,7 +26,8 @@ type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'ass
 
 /**
  * The team orchestrator: plan runs, approval, the scheduler, worktrees and local merge.
- * Events: 'ticket' (Ticket), 'ticketDeleted' (id), 'project' (Project), 'message' (Message), 'alert' ({ projectId, text, sessionIds }).
+ * Events: 'ticket' (Ticket), 'ticketDeleted' (id), 'project' (Project), 'message' (Message),
+ * 'alert' ({ projectId, text, sessionIds }), 'inbox' (InboxItem, new or resolved).
  */
 export class Team extends EventEmitter implements TeamPort {
   private locks = new Map<number, GitLock>();
@@ -38,6 +39,53 @@ export class Team extends EventEmitter implements TeamPort {
   constructor(public store: Store, private mgr: SessionManager, private o: { home: string; charactersDir: string }) {
     super();
     mgr.on('event', (se: StoredEvent) => this.watch(se));
+    mgr.on('permission', (r: PermissionRequest) => {
+      const s = this.store.getSession(r.sessionId);
+      if (!s) return;
+      const i = (r.input ?? {}) as Record<string, unknown>;
+      const what = String(i.command ?? i.file_path ?? i.url ?? '').split('\n')[0].slice(0, 160);
+      this.addItem({ projectId: s.projectId, kind: 'permission', sessionIds: [s.id], ticketId: s.ticketId, requestId: r.requestId,
+        text: `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}` });
+    });
+    mgr.on('permissionResolved', (requestId: string) => this.resolveWhere((i) => i.requestId === requestId));
+  }
+
+  /** Open inbox items for a project, newest first. */
+  inbox(projectId: number): InboxItem[] {
+    return this.store.openInbox(projectId);
+  }
+
+  /** ask_human: a question for the user's inbox. Non-blocking: the answer arrives later as a message. */
+  askHuman(projectId: number, sessionId: number, from: string, text: string, options?: string[]): number {
+    const s = this.store.getSession(sessionId);
+    return this.addItem({ projectId, kind: 'question', sessionIds: [sessionId], ticketId: s?.ticketId ?? null, text: `${from} asks: ${text}`, options }).id;
+  }
+
+  /** The user's answer to a question: resolves it and wakes the asker with the answer. */
+  answer(itemId: number, answer: string): void {
+    const item = this.store.getInbox(itemId);
+    if (!item || item.resolvedAt) return;
+    this.emit('inbox', this.store.resolveInbox(itemId, answer));
+    const s = this.store.getSession(item.sessionIds[0]);
+    if (!s) return;
+    const question = item.text.replace(/^\w+ asks: /, '');
+    this.emit('message', this.store.addMessage({ projectId: item.projectId, ticketId: item.ticketId, from: USER, to: s.character, text: answer }));
+    this.mgr.deliver(s.id, USER, `Answer to your question "${question}": ${answer}`, { wake: true });
+  }
+
+  dismiss(itemId: number): void {
+    const item = this.store.getInbox(itemId);
+    if (item && !item.resolvedAt) this.emit('inbox', this.store.resolveInbox(itemId));
+  }
+
+  /** Resume agents paused by the loop guard. */
+  resume(itemId: number): void {
+    const item = this.store.getInbox(itemId);
+    if (!item || item.resolvedAt) return;
+    this.emit('inbox', this.store.resolveInbox(itemId));
+    for (const id of item.sessionIds) {
+      this.mgr.send(id, 'Continue. Make the decision you need yourself and get back to the work; message teammates only when necessary.');
+    }
   }
 
   /**
@@ -109,7 +157,7 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** The lead's plan. It replaces any earlier plan the user hasn't approved yet. */
-  proposePlan(projectId: number, _leadSessionId: number, drafts: TicketDraft[]): Ticket[] {
+  proposePlan(projectId: number, leadSessionId: number, drafts: TicketDraft[]): Ticket[] {
     for (const t of this.store.listTickets(projectId)) {
       if (t.status === 'planned') {
         this.store.deleteTicket(t.id);
@@ -118,17 +166,23 @@ export class Team extends EventEmitter implements TeamPort {
     }
     const made = this.store.createTickets(projectId, drafts);
     for (const t of made) this.emit('ticket', t);
+    this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
+    const lead = this.store.getSession(leadSessionId)?.character ?? 'The lead';
+    this.addItem({ projectId, kind: 'plan', sessionIds: leadSessionId ? [leadSessionId] : [],
+      text: `${lead} proposed ${made.length} ticket${made.length === 1 ? '' : 's'}. Review and approve the plan.` });
     return made;
   }
 
   approvePlan(projectId: number): Ticket[] {
     const approved = this.store.listTickets(projectId).filter((t) => t.status === 'planned').map((t) => this.setStatus(t.id, 'approved'));
+    this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
     void this.tick(projectId);
     return approved;
   }
 
   discardPlan(projectId: number): void {
     for (const t of this.store.listTickets(projectId)) if (t.status === 'planned') this.deleteTicket(t.id);
+    this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
   }
 
   editTicket(id: number, patch: EditablePatch): Ticket {
@@ -164,6 +218,10 @@ export class Team extends EventEmitter implements TeamPort {
     }
     const updated = this.store.updateTicket(ticketId, { status, notes });
     this.emit('ticket', updated);
+    const s = this.store.sessionForTicket(ticketId);
+    if (status === 'blocked') this.alertBlocked(updated);
+    else this.addItem({ projectId: t.projectId, kind: 'review', sessionIds: s ? [s.id] : [], ticketId,
+      text: `#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.` });
     void this.tick(t.projectId);
     return updated;
   }
@@ -183,6 +241,7 @@ export class Team extends EventEmitter implements TeamPort {
       // The merge is done: record it before any cleanup, so a cleanup error can never undo it.
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
+      this.resolveWhere((i) => i.ticketId === t.id && i.kind === 'review');
       const s = this.store.sessionForTicket(t.id);
       try {
         if (s) this.mgr.close(s.id);
@@ -202,6 +261,7 @@ export class Team extends EventEmitter implements TeamPort {
   private sendBackForConflict(t: Ticket, p: Project, files: string[]): Error {
     const list = files.join(', ');
     this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', notes: `Sent back: conflicts with ${p.defaultBranch} in ${list}.` }));
+    this.resolveWhere((i) => i.ticketId === t.id && i.kind === 'review');
     const s = this.store.sessionForTicket(t.id);
     if (s) {
       this.mgr.deliver(s.id, 'Crewroom', `${p.defaultBranch} changed and your branch now conflicts with it in ${list}. ` +
@@ -223,10 +283,34 @@ export class Team extends EventEmitter implements TeamPort {
     for (const p of this.store.listProjects()) {
       for (const t of this.store.listTickets(p.id)) {
         if (t.status === 'in_progress' && (!t.worktree || !fs.existsSync(t.worktree))) {
-          this.emit('ticket', this.store.updateTicket(t.id, { status: 'blocked', notes: 'worktree missing: the ticket folder was deleted' }));
+          this.blockTicket(t.id, 'worktree missing: the ticket folder was deleted');
         }
       }
     }
+    // Permission requests die with the app; their items are stale after a restart.
+    for (const i of this.store.openInbox()) if (i.kind === 'permission') this.store.resolveInbox(i.id);
+  }
+
+  private blockTicket(id: number, notes: string): void {
+    const t = this.store.updateTicket(id, { status: 'blocked', notes });
+    this.emit('ticket', t);
+    this.alertBlocked(t);
+  }
+
+  private alertBlocked(t: Ticket): void {
+    const s = this.store.sessionForTicket(t.id);
+    this.addItem({ projectId: t.projectId, kind: 'alert', sessionIds: s ? [s.id] : [], ticketId: t.id,
+      text: `#${t.id} "${t.title}" is blocked: ${t.notes}` });
+  }
+
+  private addItem(i: Parameters<Store['addInbox']>[0]): InboxItem {
+    const item = this.store.addInbox(i);
+    this.emit('inbox', item);
+    return item;
+  }
+
+  private resolveWhere(match: (i: InboxItem) => boolean): void {
+    for (const i of this.store.openInbox()) if (match(i)) this.emit('inbox', this.store.resolveInbox(i.id));
   }
 
   rosterText(projectId: number): string {
@@ -291,11 +375,11 @@ export class Team extends EventEmitter implements TeamPort {
     const sessions = [a, b].map((name) => this.sessionOf(projectId, name, Number(key.split(':')[0]) || undefined)).filter((s): s is Session => !!s);
     for (const s of sessions) void this.mgr.stop(s.id);
     const [x, y] = [a, b].sort();
-    this.emit('alert', {
-      projectId,
-      text: `${x} and ${y} exchanged ${LOOP_LIMIT} messages without editing or running anything, so both are paused. Read the team chat, then message either of them to continue.`,
-      sessionIds: sessions.map((s) => s.id),
-    });
+    const text = `${x} and ${y} exchanged ${LOOP_LIMIT} messages without editing or running anything, so both are paused. Read the team chat, then resume them or message either one.`;
+    const sessionIds = sessions.map((s) => s.id);
+    this.emit('alert', { projectId, text, sessionIds });
+    const ticketId = Number(key.split(':')[0]) || null;
+    this.addItem({ projectId, kind: 'alert', sessionIds, ticketId, text });
   }
 
   /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
@@ -333,7 +417,7 @@ export class Team extends EventEmitter implements TeamPort {
     try {
       await this.lock(p.id).run(() => createWorktree(p.path, worktree, branch, p.defaultBranch!));
     } catch (e) {
-      this.emit('ticket', this.store.updateTicket(t.id, { status: 'blocked', notes: `Could not create the worktree: ${(e as Error).message}` }));
+      this.blockTicket(t.id, `Could not create the worktree: ${(e as Error).message}`);
       return;
     }
     this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', branch, worktree, port }));
@@ -343,7 +427,7 @@ export class Team extends EventEmitter implements TeamPort {
         prompt: `Start ticket #${t.id}: ${t.title}`,
       });
     } catch (e) {
-      this.emit('ticket', this.store.updateTicket(t.id, { status: 'blocked', notes: `Could not start ${t.assignee}: ${(e as Error).message}` }));
+      this.blockTicket(t.id, `Could not start ${t.assignee}: ${(e as Error).message}`);
     }
   }
 

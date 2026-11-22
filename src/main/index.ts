@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
 import path from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { openDb } from '../core/db';
@@ -7,6 +7,7 @@ import { SessionManager } from '../core/sessionManager';
 import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
 import { charactersDir, dbPath, swarmHome } from '../core/paths';
 import { Team } from '../core/team';
+import type { InboxItem } from '../shared/types';
 import { gitState, installHooks } from '../core/git';
 import { claudeAccount } from '../core/account';
 import { spawnPty, writePty, resizePty, killPty, killAllPty } from './pty';
@@ -72,6 +73,33 @@ function setup(): SessionManager {
   team.on('ticket', send('swarm:ticket'));
   team.on('ticketDeleted', send('swarm:ticketDeleted'));
   team.on('project', send('swarm:project'));
+  team.on('message', send('swarm:message'));
+  team.on('inbox', (item: InboxItem) => {
+    toWindow('swarm:inbox', item);
+    if (!item.resolvedAt) notify(item);
+  });
+
+  // Only things that need the user notify (spec §11); agent chat never does.
+  const shown = new Set<Notification>();
+  const TITLES: Record<InboxItem['kind'], string> = {
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', review: 'Ready to merge', permission: 'Permission needed',
+  };
+  function notify(item: InboxItem): void {
+    if (!Notification.isSupported() || process.env.CREWROOM_SMOKE) return;
+    const n = new Notification({ title: TITLES[item.kind], body: item.text });
+    shown.add(n);
+    n.on('click', () => {
+      if (win) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+      }
+      toWindow('swarm:open', { projectId: item.projectId, ticketId: item.ticketId, sessionId: item.sessionIds[0] ?? null });
+      shown.delete(n);
+    });
+    n.on('close', () => shown.delete(n));
+    n.show();
+  }
 
   const handlers: Record<string, (...a: any[]) => unknown> = {
     listProjects: () => store.listProjects(),
@@ -131,6 +159,11 @@ function setup(): SessionManager {
       await team.merge(ticketId);
       return true;
     },
+    inbox: (projectId: number) => team.inbox(projectId),
+    answer: (itemId: number, answer: string) => team.answer(itemId, answer),
+    dismiss: (itemId: number) => team.dismiss(itemId),
+    resume: (itemId: number) => team.resume(itemId),
+    listMessages: (projectId: number) => store.listMessages(projectId),
     ptySpawn: (cwd: string) =>
       spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code })),
     ptyWrite: writePty,

@@ -23,6 +23,10 @@ const migrations: string[] = [
   `CREATE TABLE messages (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), ticket_id INTEGER,
      from_name TEXT NOT NULL, to_name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER);
    CREATE INDEX messages_by_project ON messages(project_id, id);`,
+  `CREATE TABLE inbox (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL,
+     session_ids TEXT NOT NULL, ticket_id INTEGER, request_id TEXT, text TEXT NOT NULL, options TEXT, answer TEXT,
+     created_at INTEGER NOT NULL, resolved_at INTEGER);
+   CREATE INDEX inbox_open ON inbox(project_id, resolved_at);`,
 ];
 
 export function openDb(file: string): Db {
