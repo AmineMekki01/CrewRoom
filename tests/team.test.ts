@@ -376,3 +376,19 @@ test("a dev starting a ticket gets the user's preferences and the project note a
   expect(dev.opts.systemPromptAppend).toContain('No new dependencies without asking');
   expect(dev.opts.systemPromptAppend).toContain('Settings rows use C.muted');
 });
+
+test('with every account full nothing starts, one inbox alert says when the first resets, and work resumes later', async () => {
+  const c = await crew();
+  const resets = new Date('2026-11-23T02:10:00').getTime();
+  c.usage.set(null, { fiveHour: 96, weekly: 20, resetsAt: resets, at: Date.now() });
+  await c.accounts.refresh();
+  const { a, b } = await c.twoDevs();
+  expect(c.opened.filter((o) => o.opts.cwd === c.store.getTicket(a.id)!.worktree || o.opts.cwd === c.store.getTicket(b.id)!.worktree)).toHaveLength(0);
+  const alerts = c.store.openInbox(c.projectId).filter((i) => i.text.startsWith('All Claude accounts'));
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].text).toBe(`All Claude accounts are at their cap. The first resets at ${new Date(resets).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`);
+  c.usage.set(null, { fiveHour: 10, weekly: 20, resetsAt: null, at: Date.now() });
+  await c.accounts.refresh();
+  expect(c.opened.some((o) => o.opts.cwd === c.store.getTicket(a.id)!.worktree)).toBe(true);
+  expect(c.store.openInbox(c.projectId).filter((i) => i.text.startsWith('All Claude accounts'))).toHaveLength(0);
+});

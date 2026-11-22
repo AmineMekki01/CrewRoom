@@ -11,6 +11,7 @@ import type { ClaudeSessionOpts } from '../src/core/claudeSession';
 import type { TicketDraft } from '../src/shared/types';
 import type { GitHub, PrState } from '../src/core/github';
 import { AppRunner } from '../src/core/apps';
+import { Accounts } from '../src/core/accounts';
 
 /** A recording GitHub. repo null = a project without a GitHub remote. */
 export function fakeGitHub(o: { repo?: string | null } = {}) {
@@ -62,10 +63,14 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
   fs.writeFileSync(path.join(chars, 'Nora.md'), '---\nname: Nora\nroles: [dev, qa]\n---\nNora builds.');
   fs.writeFileSync(path.join(chars, 'Kai.md'), '---\nname: Kai\nroles: [qa]\n---\nKai tests thoroughly.');
   const store = new Store(openDb(':memory:'));
+  /** Usage per account config dir (null = the terminal login); unknown = empty. */
+  const usage = new Map<string | null, import('../src/shared/types').Usage>();
+  const accounts = new Accounts(store.db, { home, usageOf: async (dir) => usage.get(dir) ?? { fiveHour: null, weekly: null, resetsAt: null, at: Date.now() } });
+  accounts.ensureDefault();
   const opened: Fake[] = [];
   let team!: Team;
   const mgr = new SessionManager(store, {
-    charactersDir: chars,
+    charactersDir: chars, accounts,
     createSession: (opts) => {
       const f = { opts, send: vi.fn(), interrupt: vi.fn(async () => {}), close: vi.fn() };
       opened.push(f);
@@ -90,7 +95,7 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
     const fakeFor = (ticketId: number) => opened.find((o) => o.opts.cwd === store.getTicket(ticketId)!.worktree)!;
     return { a, b, amine: fakeFor(a.id), nora: fakeFor(b.id) };
   };
-  return { store, mgr, team, opened, proj, home, projectId, draft, twoDevs, github, apps, complete };
+  return { store, mgr, team, opened, proj, home, projectId, draft, twoDevs, github, apps, complete, accounts, usage };
 }
 
 /** A deterministic embedder for tests: words (after synonyms) hashed into 64 dims, normalised. */

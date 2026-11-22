@@ -163,10 +163,11 @@ export function applyOps(memory: Memory, ops: NoteOp[], i: LearnInput): MemoryNo
 }
 
 /** A cheap one-shot model call (haiku, no tools, nothing saved to disk). */
-export function haikuComplete(cwd: string, model = 'haiku'): Complete {
+export function haikuComplete(cwd: string, model = 'haiku', configDir: string | null = null): Complete {
   return async (prompt) => {
     let text = '';
     for await (const m of query({ prompt, options: { cwd, model, tools: [], maxTurns: 1, settingSources: [], persistSession: false,
+      ...(configDir ? { env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } as Record<string, string> } : {}),
       systemPrompt: 'You write memory notes for a software team. Answer with JSON only.' } })) {
       if (m.type === 'result') text = m.subtype === 'success' ? m.result : '';
     }

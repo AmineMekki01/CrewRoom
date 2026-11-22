@@ -126,6 +126,31 @@ export class Accounts {
     return 100 - Math.max(u?.fiveHour ?? 0, u?.weekly ?? 0);
   }
 
+  /** The usable account with the most room (a pinned one first while it's usable); null when every one is full. */
+  pick(pinned?: number | null): Account | null {
+    const usable = this.list().filter((a) => a.enabled && !this.overCap(a.id));
+    const p = pinned != null ? usable.find((a) => a.id === pinned) : undefined;
+    return p ?? usable.sort((a, b) => this.room(b.id) - this.room(a.id) || a.id - b.id)[0] ?? null;
+  }
+
+  /** A character's `account:` (an account id or label) → its id, or null. */
+  resolve(ref?: string | null): number | null {
+    if (!ref) return null;
+    const a = this.list().find((x) => String(x.id) === ref.trim() || x.label.toLowerCase() === ref.trim().toLowerCase());
+    return a?.id ?? null;
+  }
+
+  usable(id: number | null | undefined): boolean {
+    const a = id != null ? this.get(id) : undefined;
+    return !!a && a.enabled && !this.overCap(a.id);
+  }
+
+  /** The earliest time an enabled account's limit resets, when known. */
+  earliestReset(): number | null {
+    const r = this.list().filter((a) => a.enabled).map((a) => this.usages.get(a.id)?.resetsAt).filter((x): x is number => !!x);
+    return r.length ? Math.min(...r) : null;
+  }
+
   overCap(id: number): boolean {
     const a = this.get(id);
     return !a || 100 - this.room(id) >= a.cap;
