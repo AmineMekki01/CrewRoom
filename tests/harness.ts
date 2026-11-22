@@ -32,6 +32,7 @@ export function fakeGitHub(o: { repo?: string | null } = {}) {
     comment: (...a) => rec('comment', a, () => undefined),
     prState: (...a) => rec('prState', a, () => prStates.get(a[1] as number) ?? { state: 'OPEN', mergeable: 'UNKNOWN' }),
     mergePr: (...a) => rec('mergePr', a, () => { prStates.set(a[1] as number, { state: 'MERGED', mergeable: 'UNKNOWN' }); }),
+    closePr: (...a) => rec('closePr', a, () => { prStates.set(a[1] as number, { state: 'CLOSED', mergeable: 'UNKNOWN' }); }),
   };
   return { gh, calls, failNext: (m: string) => failing.add(m), setPr: (pr: number, s: PrState) => prStates.set(pr, s),
     called: (m: string) => calls.filter((c) => c.method === m) };

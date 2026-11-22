@@ -121,6 +121,20 @@ export class Pipeline {
     const done = team.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
     team.emit('ticket', done);
     team.resolveTicketItems(t.id);
+    await this.teardown(t, p, async () => {
+      const pulled = await pullFastForward(p.path, p.defaultBranch!).catch((e) => ({ updated: false, note: (e as Error).message }));
+      if (pulled.note) team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `#${t.id} merged. ${pulled.note}` });
+    });
+    void team.tick(p.id);
+    return done;
+  }
+
+  /**
+   * Everything a ticket leaves behind (spec §14: after a merge or discard), best effort: its dev, reviewer and QA
+   * sessions, both apps, both worktrees, its branch and its scratch folders. `then` runs inside the git lock after.
+   */
+  async teardown(t: Ticket, p: Project, then?: () => Promise<void>): Promise<void> {
+    const { team } = this;
     for (const role of ['dev', 'reviewer', 'qa'] as const) {
       const s = team.store.sessionForTicket(t.id, role);
       if (s) team.mgr.close(s.id);
@@ -132,14 +146,12 @@ export class Pipeline {
         if (t.worktree && t.branch) await removeWorktree(p.path, t.worktree, t.branch);
         await removeWorktree(p.path, qaWorktree(this.o.home, t), '');
         for (const suffix of ['', '-qa', '-review']) fs.rmSync(scratchDir(this.o.home, t, suffix), { recursive: true, force: true, maxRetries: 3 });
+        fs.rmSync(`/tmp/crewroom-pw-${t.id}`, { recursive: true, force: true });
       } catch (e) {
-        console.error(`cleanup after merging #${t.id} failed:`, (e as Error).message);
+        console.error(`cleanup of #${t.id} failed:`, (e as Error).message);
       }
-      const pulled = await pullFastForward(p.path, p.defaultBranch!);
-      if (pulled.note) team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `#${t.id} merged. ${pulled.note}` });
+      await then?.();
     });
-    void team.tick(p.id);
-    return done;
   }
 
   private startReview(t: Ticket, p: Project): void {
