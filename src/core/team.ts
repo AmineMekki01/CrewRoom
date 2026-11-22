@@ -587,7 +587,9 @@ export class Team extends EventEmitter implements TeamPort {
   async startApp(ctx: ToolCtx): Promise<string> {
     const { key, cwd, port, p } = this.appFor(ctx);
     if (!p.devCommand) throw new Error("the app command isn't set. Ask the user (ask_human) to set it on the Board.");
-    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port });
+    // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
+    const scratch = path.join(this.o.home, 'tmp', String(p.id));
+    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch] } });
     if (ctx.role === 'dev') {
       const t = this.store.getTicket(ctx.ticketId!)!;
       this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round

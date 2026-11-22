@@ -84,3 +84,38 @@ test('restarting waits for the old app to stop before reporting the new one', as
   expect(await (await fetch(url)).text()).toBe('two');
   apps.stopAll();
 });
+
+describe('apps run in a sandbox', () => {
+  const probe = path.join(os.homedir(), 'crewroom-sbx-test');
+  afterEach(() => fs.rmSync(probe, { force: true }));
+
+  test('a write outside the allowed folders fails inside the sandbox', async () => {
+    const apps = new AppRunner();
+    const p = port();
+    const wt = tmp();
+    await apps.start('sbx', { cwd: wt, port: p, timeoutMs: 15000, sandbox: { writable: [wt] },
+      command: `touch "$HOME/crewroom-sbx-test"; echo inside > inside.txt; node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"` });
+    try {
+      expect(fs.existsSync(probe)).toBe(false);
+      expect(fs.readFileSync(path.join(wt, 'inside.txt'), 'utf8').trim()).toBe('inside');
+    } finally { apps.stopAll(); }
+  });
+
+  test('the app still serves from its worktree inside the sandbox', async () => {
+    const apps = new AppRunner();
+    const p = port();
+    const wt = tmp();
+    const { url } = await apps.start('sbx2', { cwd: wt, port: p, timeoutMs: 15000, sandbox: { writable: [wt] },
+      command: `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"` });
+    try { expect(fs.realpathSync(await (await fetch(url)).text())).toBe(fs.realpathSync(wt)); } finally { apps.stopAll(); }
+  });
+
+  test('appSandboxProfile lists the writable folders and denies other writes', async () => {
+    const { appSandboxProfile } = await import('../src/core/apps');
+    const prof = appSandboxProfile(['/w/1', '/h/tmp/1']);
+    expect(prof).toMatch(/\(deny file-write\*\)/);
+    expect(prof).toContain('(subpath "/w/1")');
+    expect(prof).toContain('(subpath "/h/tmp/1")');
+    expect(prof).toContain(`(subpath "${path.join(os.homedir(), '.expo')}")`);
+  });
+});
