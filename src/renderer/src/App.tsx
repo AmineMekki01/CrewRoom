@@ -7,7 +7,7 @@ import { NewSessionDialog } from './components/NewSessionDialog';
 import { PlanDialog } from './components/PlanDialog';
 import { Board } from './components/Board';
 import { TicketPanel } from './components/TicketPanel';
-import { TerminalPanel } from './components/TerminalPanel';
+import { TerminalPanel, type TakeOver } from './components/TerminalPanel';
 import { TeamChat } from './components/TeamChat';
 import { Inbox } from './components/Inbox';
 import { ProposalView } from './components/ProposalView';
@@ -37,6 +37,7 @@ export function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [inbox, setInbox] = useState<InboxItem[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [takeOvers, setTakeOvers] = useState<TakeOver[]>([]);
   const [sideTab, setSideTab] = useState<'chat' | 'inbox'>('inbox');
   const [openTarget, setOpenTarget] = useState<{ projectId: number; ticketId: number | null; sessionId: number | null } | null>(null);
   const { choice: themeChoice, theme, cycle: cycleTheme } = useTheme();
@@ -211,7 +212,12 @@ export function App() {
     body = <ProposalView key={p.id} proposal={p} onAccept={(picked, note) => acceptProposal(p, picked, note)}
       onDismiss={() => { attempt(() => swarm.dismissProposal(p.id)); openBoard(); }} onClose={openBoard} />;
   } else if (view === 'session' && session) {
-    body = <SessionView session={session} events={events} permissions={permissions.filter((p) => p.sessionId === session.id)} />;
+    body = <SessionView session={session} events={events} permissions={permissions.filter((p) => p.sessionId === session.id)}
+      takenOver={takeOvers.some((t) => t.sessionId === session.id)}
+      onTakeOver={async () => {
+        const r = await attempt(() => swarm.takeOver(session.id));
+        if (r) setTakeOvers((list) => [...list, { sessionId: session.id, ...r }]);
+      }} />;
   } else {
     body = (
       <div className="board-wrap">
@@ -288,7 +294,8 @@ export function App() {
           </aside>
         )}
       </div>
-      <TerminalPanel theme={theme} cwd={project?.path ?? null} />
+      <TerminalPanel theme={theme} cwd={project?.path ?? null} takeOvers={takeOvers}
+        onHandBack={async (t) => { await attempt(() => swarm.handBack(t.sessionId, t.ptyId)); setTakeOvers((list) => list.filter((x) => x.ptyId !== t.ptyId)); }} />
     </div>
   );
 }

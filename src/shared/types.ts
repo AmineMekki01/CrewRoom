@@ -8,6 +8,7 @@ export type SwarmEvent =
   | { kind: 'rate_limit'; status: 'allowed' | 'allowed_warning' | 'rejected'; limitType?: string; utilization?: number; resetsAt?: number }
   | { kind: 'permission'; requestId: string; toolName: string; input: unknown; decision?: 'allow' | 'deny' }
   | { kind: 'message_in'; from: string; text: string }
+  | { kind: 'note'; text: string }
   | { kind: 'error'; text: string };
 
 export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null }
@@ -185,6 +186,10 @@ export interface SwarmApi {
   dismissProposal(proposalId: number): Promise<void>;
   onProposal(cb: (p: Proposal) => void): Unsubscribe;
   onOpen(cb: (target: { projectId: number; ticketId: number | null; sessionId: number | null }) => void): Unsubscribe;
+  /** Stops the agent and opens its Claude session in a terminal; returns that terminal. */
+  takeOver(sessionId: number): Promise<{ ptyId: string; title: string }>;
+  /** Closes the take-over terminal and lets the agent continue. */
+  handBack(sessionId: number, ptyId: string): Promise<void>;
   pty: {
     spawn(cwd: string): Promise<string>;
     write(id: string, data: string): Promise<void>;

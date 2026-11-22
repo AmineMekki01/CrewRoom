@@ -92,6 +92,26 @@ export class SessionManager extends EventEmitter {
     if (this.store.getSession(sessionId)?.status !== 'error') this.setStatus(sessionId, 'idle');
   }
 
+  /**
+   * Take over (spec §11): the agent stops so the user can open its native Claude session in the terminal
+   * (`claude --resume <nativeId>` in its folder). Hand back to let the agent continue from there.
+   */
+  takeOver(sessionId: number): { cwd: string; nativeId: string } {
+    const s = this.store.getSession(sessionId)!;
+    if (!s.nativeId) throw new Error("This session hasn't started yet, so there is nothing to take over.");
+    for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
+    this.live.get(sessionId)?.close();
+    this.live.delete(sessionId);
+    this.record(sessionId, { kind: 'note', text: 'You took over in the terminal.' });
+    this.setStatus(sessionId, 'stopped');
+    return { cwd: s.cwd ?? this.store.getProject(s.projectId)!.path, nativeId: s.nativeId };
+  }
+
+  handBack(sessionId: number): void {
+    this.record(sessionId, { kind: 'note', text: 'You handed back. The agent continues from where you left off.' });
+    this.setStatus(sessionId, 'idle');
+  }
+
   isLive(sessionId: number): boolean {
     return this.live.has(sessionId);
   }

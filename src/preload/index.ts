@@ -59,6 +59,8 @@ const api: SwarmApi = {
   acceptProposal: invoke('acceptProposal'),
   dismissProposal: invoke('dismissProposal'),
   onProposal: on('proposal'),
+  takeOver: invoke('takeOver'),
+  handBack: invoke('handBack'),
   pty: {
     spawn: invoke('ptySpawn'),
     write: invoke('ptyWrite'),
