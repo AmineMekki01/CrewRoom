@@ -171,6 +171,8 @@ export interface SwarmApi {
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */
   pollGitHub(projectId: number): Promise<void>;
+  /** Proof files of a ticket, per round and role folder (e.g. r1-dev). */
+  ticketProof(ticketId: number): Promise<{ folder: string; proofs: ProofLink[] }[]>;
   /** Try a blocked ticket again (wakes its dev with the note, or puts it back in the queue). */
   retryTicket(ticketId: number, note?: string): Promise<Ticket>;
   /** Asks to confirm, then removes the ticket's worktree, branch and session and frees its dependents. */

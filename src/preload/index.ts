@@ -39,6 +39,7 @@ const api: SwarmApi = {
   setDevCommand: invoke('setDevCommand'),
   openExternal: invoke('openExternal'),
   pollGitHub: invoke('pollGitHub'),
+  ticketProof: invoke('ticketProof'),
   retryTicket: invoke('retryTicket'),
   abandonTicket: invoke('abandonTicket'),
   onTicket: on('ticket'),
