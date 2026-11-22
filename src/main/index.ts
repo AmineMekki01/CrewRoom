@@ -9,6 +9,7 @@ import { SessionManager } from '../core/sessionManager';
 import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
 import { charactersDir, dbPath, swarmHome } from '../core/paths';
 import { Memory } from '../core/memory';
+import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
 import { localEmbedder } from '../core/embedder';
 import { haikuComplete } from '../core/noteWriter';
 import { Team } from '../core/team';
@@ -71,12 +72,16 @@ function setup(): SessionManager {
   const dir = charactersDir();
   ensureDefaultCharacter(dir);
   let team!: Team;
-  const mgr = new SessionManager(store, { charactersDir: dir, sessionSetup: (s) => team.sessionSetup(s) });
+  // Spec §23: the terminal login is account 1; usage is read every 2 minutes with no tokens.
+  const accounts = new Accounts(store.db, { home: swarmHome(), usageOf: sdkUsage, infoOf: sdkInfo });
+  accounts.ensureDefault();
+  accounts.startPolling();
+  const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s) });
   const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
   // Notes are written by the cheapest model, from a scratch folder outside every project.
   const notesDir = path.join(swarmHome(), 'tmp');
   fs.mkdirSync(notesDir, { recursive: true });
-  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, complete: haikuComplete(notesDir) });
+  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, complete: (prompt) => haikuComplete(notesDir, 'haiku', accounts.pick()?.configDir ?? null)(prompt) });
   void memory.indexAll().catch((e) => console.error('memory backfill failed:', e));
   mgr.recoverOnStartup();
   team.recover();

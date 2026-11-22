@@ -86,6 +86,8 @@ export interface Session {
   role: Role;
   ticketId: number | null;
   cwd: string | null;
+  /** The Claude account it runs on (spec §23); null until it first starts. */
+  accountId: number | null;
   createdAt: number;
   updatedAt: number;
 }

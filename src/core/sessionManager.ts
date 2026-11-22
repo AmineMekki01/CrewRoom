@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import type { Accounts } from './accounts';
 import { ClaudeSession, type ClaudeSessionOpts } from './claudeSession';
 import { loadCharacters } from './characters';
 import type { Store } from './store';
-import type { Character, PermissionRequest, Role, Session, SessionStatus, SwarmEvent } from '../shared/types';
+import type { Account, Character, PermissionRequest, Role, Session, SessionStatus, SwarmEvent } from '../shared/types';
 
 export type { PermissionRequest };
 
@@ -20,6 +21,15 @@ export interface SessionManagerOpts {
   createSession?: (o: ClaudeSessionOpts) => Live;
   sessionSetup?: (s: Session) => SessionSetup;
   loadCharacter?: (name: string) => Character | undefined;
+  /** Several Claude accounts (spec §23); without it every session runs on the terminal login. */
+  accounts?: Accounts;
+}
+
+/** No Claude account has room: the session waits (spec §23). */
+export class AccountsFullError extends Error {
+  constructor(readonly resetsAt: number | null) {
+    super('All Claude accounts are at their cap');
+  }
 }
 interface Pending { sessionId: number; request: PermissionRequest; resolve: (d: 'allow' | 'deny') => void }
 
@@ -29,6 +39,8 @@ interface Pending { sessionId: number; request: PermissionRequest; resolve: (d: 
  */
 export class SessionManager extends EventEmitter {
   private live = new Map<number, Live>();
+  /** Messages for sessions waiting on an account with room, in order (spec §23). */
+  private parked = new Map<number, string[]>();
   private pending = new Map<string, Pending>();
   private stopping = new Set<number>(); // sessions whose current turn the user stopped
   private takenOver = new Set<number>(); // sessions the user is running in a terminal: the agent stays paused
@@ -37,6 +49,48 @@ export class SessionManager extends EventEmitter {
   constructor(private store: Store, private opts: SessionManagerOpts) {
     super();
     this.createSession = opts.createSession ?? ((o) => new ClaudeSession(o));
+    opts.accounts?.onChange(() => this.unpark());
+  }
+
+  get accounts(): Accounts | undefined {
+    return this.opts.accounts;
+  }
+
+  /** Sends to the live session, opening it if needed; parks the text when no account has room. */
+  private dispatch(sessionId: number, text: string): boolean {
+    let live: Live;
+    try {
+      live = this.live.get(sessionId) ?? this.open(sessionId);
+    } catch (e) {
+      if (e instanceof AccountsFullError) {
+        const queue = this.parked.get(sessionId) ?? [];
+        if (!queue.length) {
+          this.record(sessionId, { kind: 'note', text: 'Waiting: all Claude accounts are at their cap.' });
+          this.setStatus(sessionId, 'waiting');
+          const s = this.store.getSession(sessionId)!;
+          this.emit('accounts-full', { sessionId, projectId: s.projectId, resetsAt: e.resetsAt });
+        }
+        this.parked.set(sessionId, [...queue, text]);
+        return false;
+      }
+      // Keep the message and say why it can't run (e.g. the character file was renamed or broken).
+      this.record(sessionId, { kind: 'error', text: `${(e as Error).message}. Check the characters folder.` });
+      this.setStatus(sessionId, 'error');
+      return false;
+    }
+    this.setStatus(sessionId, 'running');
+    live.send(text);
+    return true;
+  }
+
+  /** An account has room again: waiting sessions start, with their messages in order. */
+  private unpark(): void {
+    if (!this.parked.size || !this.opts.accounts?.pick()) return;
+    for (const [sessionId, texts] of [...this.parked]) {
+      this.parked.delete(sessionId);
+      this.emit('accounts-free', { sessionId });
+      for (const t of texts) if (!this.dispatch(sessionId, t)) break;
+    }
   }
 
   start(i: { projectId: number; character: string; prompt: string; role?: Role; ticketId?: number; cwd?: string; title?: string }): Session {
@@ -52,17 +106,8 @@ export class SessionManager extends EventEmitter {
     if (this.takenOver.has(sessionId)) throw new Error('You took over this session in the terminal. Hand back first.');
     this.stopping.delete(sessionId);
     this.record(sessionId, { kind: 'user_text', text });
-    let live: Live;
-    try {
-      live = this.live.get(sessionId) ?? this.open(sessionId);
-    } catch (e) {
-      // Keep the message and say why it can't run (e.g. the character file was renamed or broken).
-      this.record(sessionId, { kind: 'error', text: `${(e as Error).message}. Check the characters folder.` });
-      this.setStatus(sessionId, 'error');
-      return;
-    }
-    this.setStatus(sessionId, 'running');
-    live.send(text);
+    if (this.parked.has(sessionId)) { this.parked.get(sessionId)!.push(text); return; }
+    this.dispatch(sessionId, text);
   }
 
   /**
@@ -74,17 +119,10 @@ export class SessionManager extends EventEmitter {
     if (this.takenOver.has(sessionId)) return; // kept in its history; the user sees it in the terminal session's log
     const live = this.live.get(sessionId);
     if (!live && !opts.wake) return;
-    let target: Live;
-    try {
-      target = live ?? this.open(sessionId);
-    } catch (e) {
-      this.record(sessionId, { kind: 'error', text: `${(e as Error).message}. Check the characters folder.` });
-      this.setStatus(sessionId, 'error');
-      return;
-    }
     this.stopping.delete(sessionId);
-    this.setStatus(sessionId, 'running');
-    target.send(`Message from ${from}: ${text}`);
+    const msg = `Message from ${from}: ${text}`;
+    if (this.parked.has(sessionId)) { this.parked.get(sessionId)!.push(msg); return; }
+    this.dispatch(sessionId, msg);
   }
 
   /** Ends a session for good (e.g. its ticket was merged); it can still be reopened by sending to it. */
@@ -176,9 +214,11 @@ export class SessionManager extends EventEmitter {
     const s = this.store.getSession(sessionId)!;
     const ch = this.character(s.character);
     const project = this.store.getProject(s.projectId)!;
+    const account = this.accountFor(s, ch);
     const setup: SessionSetup = this.opts.sessionSetup?.(s) ?? { cwd: s.cwd ?? project.path, systemPromptAppend: ch.personality };
     const live = this.createSession({
       ...setup,
+      ...(account?.configDir ? { configDir: account.configDir } : {}),
       model: ch.model,
       resumeId: s.nativeId ?? undefined,
       onEvent: (e) => this.onEvent(sessionId, e),
@@ -195,7 +235,21 @@ export class SessionManager extends EventEmitter {
     return live;
   }
 
+  /** The account a session opens on: its own while usable, else the one with the most room (spec §23). */
+  private accountFor(s: Session, ch: Character): Account | null {
+    const accounts = this.opts.accounts;
+    if (!accounts) return null;
+    const account = accounts.usable(s.accountId) ? accounts.get(s.accountId!)! : accounts.pick(accounts.resolve(ch.account));
+    if (!account) throw new AccountsFullError(accounts.earliestReset());
+    if (account.id !== s.accountId) this.store.updateSession(s.id, { accountId: account.id });
+    return account;
+  }
+
   private onEvent(sessionId: number, e: SwarmEvent): void {
+    if (e.kind === 'rate_limit') {
+      const accountId = this.store.getSession(sessionId)?.accountId;
+      if (accountId != null) this.opts.accounts?.observe(accountId, e);
+    }
     // Claude reports a turn the user stopped as an error; record it as a clean stop instead.
     if (e.kind === 'turn_done' && e.isError && this.stopping.has(sessionId)) {
       e = { ...e, isError: false, stopped: true, errorText: undefined };
