@@ -53,3 +53,8 @@ test('devSandbox writes only the agent\'s own git data, never shared refs, confi
   ]));
   expect(s.network?.allowLocalBinding).toBe(true);
 });
+
+test('devs can download Playwright browsers (needed to set up browser tests)', () => {
+  const s = devSandbox({ worktree: '/w/1', gitDir: '/p/.git', worktreeGitDir: '/p/.git/worktrees/1', tmpDir: '/h/tmp/1/1', userBranches: [] });
+  expect(s.network!.allowedDomains).toEqual(expect.arrayContaining(['cdn.playwright.dev', 'playwright.download.prss.microsoft.com']));
+});
