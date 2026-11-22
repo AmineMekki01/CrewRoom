@@ -99,6 +99,12 @@ test('approve dispatches up to the limit', async () => {
   expect(devs[0].opts.env!.TMPDIR).toBe(path.join(home, 'tmp', String(projectId), devs[0].opts.cwd.split('/').at(-1)!));
   expect(fs.existsSync(devs[0].opts.env!.TMPDIR)).toBe(true);
   expect(devs[0].opts.additionalDirectories).toEqual([devs[0].opts.env!.TMPDIR]);
+  const allow = devs[0].opts.sandbox!.filesystem!.allowWrite!;
+  const common = fs.realpathSync(path.join(store.getProject(projectId)!.path, '.git'));
+  expect(allow).toContain(`${common}/objects`);
+  expect(allow.some((p) => p.startsWith(`${common}/worktrees/`))).toBe(true);
+  expect(allow).not.toContain(common);
+  expect(devs[0].opts.sandbox!.filesystem!.denyWrite).toContain(`${common}/refs/heads/main`);
   expect(store.listTickets(projectId).map((t) => t.status)).toEqual(['in_progress', 'in_progress', 'approved']);
 });
 

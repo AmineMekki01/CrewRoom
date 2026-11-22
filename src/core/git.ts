@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 
 import type { GitState } from '../shared/types';
@@ -92,6 +92,17 @@ export async function mergeBranch(repo: string, branch: string, into: string): P
     if (files) throw new MergeConflictError(files.split('\n'));
     throw new CrewGitError(`The merge of ${branch} failed and was undone: ${(e as Error).message.split('\n').slice(-3).join(' ')}`);
   }
+}
+
+/**
+ * A worktree's shared git folder and its own admin folder (absolute; works when .git is a file too), and the user's
+ * local branches: every branch outside swarm/, plus the default branch even if it has no commits yet.
+ */
+export function gitDirsSync(worktree: string, defaultBranch: string): { common: string; own: string; userBranches: string[] } {
+  const run = (args: string[]) => execFileSync('git', args, { cwd: worktree }).toString().trim();
+  const [common, own] = run(['rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir']).split('\n');
+  const branches = run(['for-each-ref', '--format=%(refname:short)', 'refs/heads']).split('\n').filter((b) => b && !b.startsWith('swarm/'));
+  return { common, own, userBranches: [...new Set([defaultBranch, ...branches])] };
 }
 
 export const HOOK_MARK = '# crewroom-hook';
