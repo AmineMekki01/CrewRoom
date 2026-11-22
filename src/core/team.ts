@@ -6,6 +6,8 @@ import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree,
 import { deniedGitCommand, devSandbox } from './guard';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
+import { ghCli, type GitHub } from './github';
+import { AppRunner, detectDevCommand } from './apps';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
 import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
@@ -21,6 +23,9 @@ const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
 const BROADCAST = 'all';
+
+const issueBody = (t: Ticket) =>
+  `${t.spec}\n\n## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}\n\n---\nTracked by Crewroom (ticket #${t.id}).`;
 
 const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '') || 'ticket';
 
@@ -44,8 +49,13 @@ export class Team extends EventEmitter implements TeamPort {
     sent: Set<string>; done: Set<number>;
   }>();
 
-  constructor(public store: Store, private mgr: SessionManager, private o: { home: string; charactersDir: string }) {
+  readonly github: GitHub;
+  readonly apps: AppRunner;
+
+  constructor(public store: Store, private mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner }) {
     super();
+    this.github = o.github ?? ghCli();
+    this.apps = o.apps ?? new AppRunner();
     mgr.on('event', (se: StoredEvent) => this.watch(se));
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
@@ -173,7 +183,10 @@ export class Team extends EventEmitter implements TeamPort {
     return this.lock(projectId).run(async () => {
       const branch = await setupRepo(p.path);
       const hooks = await installHooks(p.path);
-      const project = this.store.updateProject(projectId, { defaultBranch: branch });
+      const githubRepo = await this.github.repoOf(p.path);
+      const project = this.store.updateProject(projectId, {
+        defaultBranch: branch, githubRepo, devCommand: p.devCommand ?? detectDevCommand(p.path),
+      });
       this.emit('project', project);
       return { project, hookNote: hooks.note };
     });
@@ -271,11 +284,47 @@ export class Team extends EventEmitter implements TeamPort {
     return made;
   }
 
-  approvePlan(projectId: number): Ticket[] {
-    const approved = this.store.listTickets(projectId).filter((t) => t.status === 'planned').map((t) => this.setStatus(t.id, 'approved'));
+  /**
+   * Approves the planned tickets, assigns each a reviewer and QA, and (GitHub projects) opens an issue per ticket
+   * before dispatching. An issue failure doesn't hold the work up: the inbox says so.
+   */
+  async approvePlan(projectId: number): Promise<Ticket[]> {
+    const planned = this.store.listTickets(projectId).filter((t) => t.status === 'planned');
+    for (const t of planned) {
+      this.store.updateTicket(t.id, { reviewer: this.pick('reviewer', t), qa: this.pick('qa', t) });
+    }
+    const approved = planned.map((t) => this.setStatus(t.id, 'approved'));
     this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
+    const p = this.project(projectId);
+    if (p.githubRepo) {
+      try {
+        for (const t of approved) {
+          const issue = await this.github.createIssue(p.path, t.title, issueBody(t));
+          this.emit('ticket', this.store.updateTicket(t.id, { issue }));
+        }
+      } catch (e) {
+        this.addItem({ projectId, kind: 'alert', text: `Couldn't create GitHub issues: ${(e as Error).message}. The tickets run anyway.` });
+      }
+    }
     void this.tick(projectId);
-    return approved;
+    return approved.map((t) => this.store.getTicket(t.id)!);
+  }
+
+  setDevCommand(projectId: number, command: string): Project {
+    const project = this.store.updateProject(projectId, { devCommand: command.trim() || null });
+    this.emit('project', project);
+    return project;
+  }
+
+  /**
+   * A reviewer or QA for a ticket: someone with that role who didn't build it, with the fewest active tickets in that
+   * role; ties by name. Null when nobody fits.
+   */
+  private pick(role: 'reviewer' | 'qa', t: Ticket): string | null {
+    const load = (name: string) => this.store.listTickets(t.projectId)
+      .filter((x) => x.status !== 'merged' && (role === 'reviewer' ? x.reviewer : x.qa) === name).length;
+    const fits = this.characters().filter((c) => !c.unsupported && c.roles.includes(role) && c.name !== t.assignee).map((c) => c.name);
+    return fits.sort((a, b) => load(a) - load(b) || a.localeCompare(b))[0] ?? null;
   }
 
   discardPlan(projectId: number): void {
@@ -406,6 +455,7 @@ export class Team extends EventEmitter implements TeamPort {
     });
     fs.rmSync(path.join(this.o.home, 'tmp', String(p.id), String(t.id)), { recursive: true, force: true, maxRetries: 3 });
     this.resolveTicketItems(t.id);
+    if (t.issue) await this.github.closeIssue(p.path, t.issue, 'Abandoned in Crewroom.').catch((e) => console.error('close issue:', e));
     this.store.deleteTicket(t.id);
     this.emit('ticketDeleted', t.id);
     for (const o of this.store.listTickets(p.id)) this.emit('ticket', o);
