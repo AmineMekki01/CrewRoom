@@ -18,6 +18,8 @@ export interface ClaudeSessionOpts {
   disallowedTools?: string[];
   permissionMode?: 'default' | 'acceptEdits';
   sandbox?: SandboxSettings;
+  /** Extra folders the agent may work in besides cwd (e.g. its scratch folder). */
+  additionalDirectories?: string[];
   /** A reason to deny this tool call outright (no question to the user), or null. */
   preCheck?: (toolName: string, input: Record<string, unknown>) => string | null;
   onEvent: (e: SwarmEvent) => void;
@@ -56,6 +58,7 @@ export class ClaudeSession {
     if (allowed.length) options.allowedTools = allowed;
     if (o.disallowedTools) options.disallowedTools = o.disallowedTools;
     if (o.sandbox) options.sandbox = o.sandbox;
+    if (o.additionalDirectories) options.additionalDirectories = o.additionalDirectories;
     if (o.configDir || o.env) {
       options.env = { ...process.env, ...o.env, ...(o.configDir ? { CLAUDE_CONFIG_DIR: o.configDir } : {}) } as Record<string, string>;
     }

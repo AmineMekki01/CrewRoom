@@ -115,8 +115,9 @@ test('options carry role setup', () => {
   const crew = { type: 'sdk', name: 'crew', instance: {} } as any;
   const { q } = make({
     cwd: '/w/1', env: { PORT: '4100' }, mcpServers: { crew }, sandbox: { enabled: true },
-    disallowedTools: ['Write'], permissionMode: 'default',
+    disallowedTools: ['Write'], permissionMode: 'default', additionalDirectories: ['/h/tmp/1/1'],
   });
+  expect(q.calls[0].options.additionalDirectories).toEqual(['/h/tmp/1/1']);
   const o = q.calls[0].options;
   expect(o.cwd).toBe('/w/1');
   expect(o.sandbox.enabled).toBe(true);

@@ -12,7 +12,7 @@ type Live = Pick<ClaudeSession, 'send' | 'interrupt' | 'close'>;
 /** How a session runs: where, with which prompt, tools and limits. Team provides this per role. */
 export type SessionSetup = Pick<
   ClaudeSessionOpts,
-  'cwd' | 'systemPromptAppend' | 'env' | 'mcpServers' | 'allowedTools' | 'disallowedTools' | 'permissionMode' | 'sandbox' | 'preCheck'
+  'cwd' | 'systemPromptAppend' | 'env' | 'mcpServers' | 'allowedTools' | 'disallowedTools' | 'permissionMode' | 'sandbox' | 'preCheck' | 'additionalDirectories'
 >;
 
 export interface SessionManagerOpts {

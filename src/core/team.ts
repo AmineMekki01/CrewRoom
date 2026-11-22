@@ -205,6 +205,7 @@ export class Team extends EventEmitter implements TeamPort {
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
         sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: path.join(p.path, '.git') }),
+        additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         env,
         mcpServers,
