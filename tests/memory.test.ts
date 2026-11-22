@@ -128,3 +128,37 @@ test('search finds history of this project only', async () => {
   expect(r.history.map((h) => h.sessionId)).toEqual([a.id]);
   expect(r.history[0].character).toBe('Amine');
 });
+
+test('search falls back to keywords when the model is slow to load', async () => {
+  const { memory, p } = setup();
+  memory.setEmbedder({ embed: () => new Promise(() => {}) });
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar colour is C.muted' });
+  const t0 = Date.now();
+  const r = await memory.search('tab bar', { projectId: p });
+  expect(r.notes).toHaveLength(1);
+  expect(Date.now() - t0).toBeLessThan(2500);
+});
+
+test('embedding runs once at a time, in small batches, and lets other work run between them', async () => {
+  const { memory, p } = setup();
+  const order: string[] = [];
+  const sizes: number[] = [];
+  const e = fakeEmbedder();
+  memory.setEmbedder({ embed: (t) => { sizes.push(t.length); order.push('batch'); return e.embed(t); } });
+  for (let i = 0; i < 20; i++) memory.addNote({ scope: 'project', kind: 'work', projectId: p, text: `fact ${i}` });
+  setImmediate(() => order.push('other'));
+  const a = memory.embedPending();
+  const b = memory.embedPending();
+  expect(a).toBe(b);
+  expect(await a).toBe(20);
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(8);
+  expect(order.indexOf('other')).toBeLessThan(order.lastIndexOf('batch'));
+});
+
+test('deleting a replacing note keeps the old one replaced', () => {
+  const { memory, p } = setup();
+  const n1 = memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'old fact' });
+  const n2 = memory.replaceNote(n1.id, { scope: 'project', kind: 'convention', projectId: p, text: 'bad new fact' });
+  memory.deleteNote(n2.id);
+  expect(memory.listNotes({ projectId: p }).map((n) => n.id)).not.toContain(n1.id);
+});

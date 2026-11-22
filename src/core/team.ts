@@ -508,6 +508,8 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** An agent's own note (spec §22): never at user scope; it may only correct notes it can see that aren't the user's. */
   remember(ctx: ToolCtx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }): MemoryNote {
+    // Notes go into every later prompt: one fact, short (same limit as the note writer).
+    if (!i.text.trim() || i.text.trim().length > 300) throw new Error('keep a note to one fact, under 300 characters.');
     if (i.replaces != null) {
       const old = this.memory.getNote(i.replaces);
       if (!old || old.scope === 'user' || !this.memory.visible(old.id, ctx.projectId, ctx.character)) {

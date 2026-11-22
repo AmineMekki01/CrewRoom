@@ -19,6 +19,13 @@ const dot = (a: Float32Array, b: Float32Array) => { let s = 0; for (let i = 0; i
 /** Vector-only matches below this similarity are noise, not recall. */
 const MIN_SIMILARITY = 0.2; // all-MiniLM: related short texts score ~0.2-0.5, unrelated ~0
 const RETRY_MS = 10 * 60_000;
+/** A search doesn't wait longer than this for the model (first download, slow load): it uses keywords instead. */
+const QUERY_WAIT_MS = 1500;
+/**
+ * Small batches with a yield between them: the ONNX runtime runs on the main thread, so a big backfill must not
+ * freeze the app. ponytail: move the embedder into a worker thread if long histories still stutter.
+ */
+const BATCH = 4; // measured: 8 history chunks block ~170 ms, 32 ~770 ms
 
 /** Reciprocal rank fusion of ranked id lists (keyword + vector), ties broken by `tie` (higher first). */
 function fuse(lists: number[][], tie: (id: number) => number): number[] {
@@ -135,18 +142,26 @@ export class Memory {
     }
   }
 
-  /** Embeds notes and history chunks that have no vector yet. Returns how many were done. */
-  async embedPending(): Promise<number> {
+  private embedding: Promise<number> | null = null;
+
+  /** Embeds notes and history chunks that have no vector yet; one run at a time. Returns how many were done. */
+  embedPending(): Promise<number> {
+    this.embedding ??= this.embedAll().finally(() => { this.embedding = null; });
+    return this.embedding;
+  }
+
+  private async embedAll(): Promise<number> {
     let done = 0;
     for (const table of ['memory_notes', 'chunks']) {
       for (;;) {
-        const rows = this.db.prepare(`SELECT id, text FROM ${table} WHERE embedding IS NULL LIMIT 32`).all() as { id: number; text: string }[];
+        const rows = this.db.prepare(`SELECT id, text FROM ${table} WHERE embedding IS NULL LIMIT ${BATCH}`).all() as { id: number; text: string }[];
         if (!rows.length) break;
         const vs = await this.vectors(rows.map((r) => r.text));
         if (!vs) return done;
         const set = this.db.prepare(`UPDATE ${table} SET embedding = ? WHERE id = ?`);
         this.db.transaction(() => rows.forEach((r, i) => set.run(toBlob(vs[i]), r.id)))();
         done += rows.length;
+        await new Promise((r) => setImmediate(r));
       }
     }
     return done;
@@ -156,7 +171,8 @@ export class Memory {
   async search(query: string, o: { projectId: number; character?: string; limit?: number }): Promise<RecallResult> {
     const limit = o.limit ?? 8;
     const params = { projectId: o.projectId, character: o.character ?? null };
-    const [qv] = (await this.vectors([query])) ?? [];
+    const vs = await Promise.race([this.vectors([query]), new Promise<null>((r) => setTimeout(() => r(null), QUERY_WAIT_MS))]);
+    const [qv] = vs ?? [];
     const near = (sql: string): number[] => {
       if (!qv) return [];
       const rows = this.db.prepare(sql).all(params) as { id: number; embedding: Buffer }[];
@@ -209,7 +225,7 @@ export class Memory {
   }
 
   deleteNote(id: number): void {
-    this.db.prepare('UPDATE memory_notes SET superseded_by = NULL WHERE superseded_by = ?').run(id);
+    // Notes it replaced stay replaced: deleting a bad correction must not bring an outdated fact back.
     this.db.prepare('DELETE FROM memory_notes WHERE id = ?').run(id);
   }
 

@@ -129,7 +129,8 @@ export function applyOps(memory: Memory, ops: NoteOp[], i: LearnInput): MemoryNo
     if (user && !quoted(o.quote)) return null;
     const scope = user ? 'user' : o.kind === 'lesson' ? 'character' : (o.scope ?? 'project');
     if (scope === 'character' && !(o.character && i.participants.includes(o.character))) return null;
-    return { scope, kind: user ? 'preference' : o.kind, text, projectId: i.projectId, character: o.character,
+    // A preference is the user's own words, verbatim: never text the model wrote around a quote.
+    return { scope, kind: user ? 'preference' : o.kind, text: user ? o.quote!.replace(/\s+/g, ' ').trim() : text, projectId: i.projectId, character: o.character,
       sources: (o.sources ?? []).filter((s) => known.has(s)), ticketId: i.ticket.id };
   };
   const mayChange = (id?: number, quote?: string): boolean => {
@@ -150,7 +151,7 @@ export function applyOps(memory: Memory, ops: NoteOp[], i: LearnInput): MemoryNo
     } else if (o.op === 'update') {
       const text = o.text.trim();
       if (!text || text.length > MAX_TEXT || !mayChange(o.id, o.quote)) continue;
-      out.push(memory.updateNote(o.id!, { text }));
+      out.push(memory.updateNote(o.id!, { text: memory.getNote(o.id!)!.scope === 'user' ? o.quote!.replace(/\s+/g, ' ').trim() : text }));
     } else {
       const old = o.id != null ? memory.getNote(o.id) : undefined;
       const n = old && note({ ...o, scope: o.scope ?? old.scope, kind: o.kind ?? old.kind, character: o.character ?? old.character ?? undefined });
