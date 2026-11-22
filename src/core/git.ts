@@ -69,12 +69,20 @@ export async function removeWorktree(repo: string, wt: string, branch: string): 
   await git(repo, ['branch', '-D', branch]).catch(() => undefined);
 }
 
-export async function branchStatus(wt: string, base: string): Promise<{ dirty: boolean; ahead: number }> {
-  const [status, ahead] = await Promise.all([
+/**
+ * The ticket branch's state as Merge will see it: commits on `branch` itself (not on HEAD), uncommitted changes,
+ * and whether the worktree is really on that branch with no rebase or merge left half done.
+ */
+export async function branchStatus(wt: string, base: string, branch?: string): Promise<{ dirty: boolean; ahead: number; onBranch: boolean; midOperation: boolean }> {
+  const target = branch ?? 'HEAD';
+  const [status, ahead, head, own] = await Promise.all([
     git(wt, ['status', '--porcelain']),
-    git(wt, ['rev-list', '--count', `${base}..HEAD`]),
+    git(wt, ['rev-list', '--count', `${base}..${target}`]),
+    git(wt, ['symbolic-ref', '-q', 'HEAD']).catch(() => ''),
+    git(wt, ['rev-parse', '--path-format=absolute', '--git-dir']),
   ]);
-  return { dirty: status !== '', ahead: Number(ahead) };
+  const midOperation = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD'].some((f) => fs.existsSync(path.join(own, f)));
+  return { dirty: status !== '', ahead: Number(ahead), onBranch: !branch || head === `refs/heads/${branch}`, midOperation };
 }
 
 /** Merges a ticket branch into `into` in the project folder, refusing rather than touching the user's work. */

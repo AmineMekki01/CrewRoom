@@ -304,7 +304,9 @@ export class Team extends EventEmitter implements TeamPort {
     if (status === 'in_review') {
       const p = this.project(t.projectId);
       if (!t.worktree || !p.defaultBranch) throw new Error('this ticket has no worktree');
-      const st = await branchStatus(t.worktree, p.defaultBranch);
+      const st = await branchStatus(t.worktree, p.defaultBranch, t.branch ?? undefined);
+      if (st.midOperation) throw new Error('finish or abort the rebase or merge in progress first');
+      if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
     }

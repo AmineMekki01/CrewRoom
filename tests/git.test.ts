@@ -48,7 +48,7 @@ test('worktree round trip', async () => {
   const wt = path.join(tmp(), 'w1');
   await createWorktree(dir, wt, 'swarm/1-x', 'main');
   commitIn(wt, 'b.txt');
-  expect(await branchStatus(wt, 'main')).toEqual({ dirty: false, ahead: 1 });
+  expect(await branchStatus(wt, 'main', 'swarm/1-x')).toEqual({ dirty: false, ahead: 1, onBranch: true, midOperation: false });
   await mergeBranch(dir, 'swarm/1-x', 'main');
   expect(fs.existsSync(path.join(dir, 'b.txt'))).toBe(true);
   await removeWorktree(dir, wt, 'swarm/1-x');
