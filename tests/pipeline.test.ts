@@ -28,6 +28,10 @@ const reviewer = (c: any, t: any) => {
 };
 const qa = (c: any, t: any) => {
   const s = c.sessionOf(t.id, 'qa');
+  const t2 = c.store.getTicket(t.id);
+  const dir = path.join(c.home, 'evidence', String(t2.projectId), String(t2.id), `r${t2.round}-qa`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'qa-pass.png'), 'png');
   return { sessionId: s.id, character: s.character, role: 'qa' as const };
 };
 
@@ -429,7 +433,7 @@ describe('the dev proves it works', () => {
     const t = await c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done);
     const body = (c.github.called('createPr')[0].args[1] as any).body as string;
     expect(body).toMatch(/^## What changed\nAdds the × button\.\n\n## How I tested\nTyped, tapped ×, list came back\.\n\n## Proof\n`after\.png` \(in Crewroom\)\n\n## Acceptance criteria\n- \[ \] works\n\nCloses #\d+$/);
-    expect(t).toMatchObject({ status: 'in_review', round: 2 });
+    expect(t).toMatchObject({ status: 'in_review', round: 1 });
   });
 
   test('proof from an earlier round doesn\'t count', async () => {
@@ -530,5 +534,57 @@ describe('a real review', () => {
     c.github.failNext('review');
     await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'One issue.', findings: findings(['should_fix']) });
     expect(c.github.called('comment').at(-1)!.args[2]).toMatch(/^🔍 Review by Lea: ✅ approved\nOne issue\.\n\n\*\*Should fix\*\* · App\.js:10 — issue 0/);
+  });
+});
+
+describe('QA reports', () => {
+  async function inQa() {
+    const c = await ghCrew();
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'Fine.', findings: [] });
+    return { c, t };
+  }
+  const results = [
+    { name: 'Empty search shows no ×', ok: true },
+    { name: 'Tap × clears the field', ok: false, steps: 'Type "zz", tap ×', expected: 'field empty, full list', actual: 'field empty, list stays filtered' },
+  ];
+
+  test('QA without a screenshot is refused', async () => {
+    const { c, t } = await inQa();
+    const s = c.sessionOf(t.id, 'qa')!;
+    await expect(c.team.pipeline.verdict(t.id, { sessionId: s.id, character: s.character, role: 'qa' }, { summary: 'x', results: [] }))
+      .rejects.toThrow('Attach proof: screenshots of key passes and every failure.');
+  });
+
+  test('QA comment lists failures with steps, passes in one line each, skipped with reasons, and proof', async () => {
+    const { c, t } = await inQa();
+    await c.team.pipeline.verdict(t.id, qa(c, t), { summary: 'Clearing works, the list does not refresh.', results, skipped: [{ name: 'Reload', reason: 'no data to persist' }] });
+    const body = c.github.called('comment').at(-1)!.args[2] as string;
+    expect(body).toBe([
+      '🧪 QA by ' + c.sessionOf(t.id, 'qa')!.character + ': ❌ changes needed (1/2 scenarios)',
+      'Clearing works, the list does not refresh.',
+      '',
+      '**Failed**',
+      '- Tap × clears the field — Type "zz", tap × → expected field empty, full list / got field empty, list stays filtered',
+      '',
+      '**Passed**',
+      '- Empty search shows no ×',
+      '',
+      '**Skipped**',
+      '- Reload — no data to persist',
+      '',
+      '**Proof**',
+      '`qa-pass.png` (in Crewroom)',
+    ].join('\n'));
+  });
+
+  test('any failed scenario means changes needed; all passing approves with counts', async () => {
+    const { c, t } = await inQa();
+    const after = await c.team.pipeline.verdict(t.id, qa(c, t), { summary: 'x', results });
+    expect(after).toMatchObject({ status: 'changes_needed', round: 2 });
+    const { c: c2, t: t2 } = await inQa();
+    const ok = await c2.team.pipeline.verdict(t2.id, qa(c2, t2), { summary: 'All good.', results: [results[0]] });
+    expect(ok.status).toBe('ready_to_merge');
+    expect(ok.verdicts.at(-1)).toMatchObject({ ok: true, scenarios: { passed: 1, total: 1 }, results: [results[0]] });
   });
 });
