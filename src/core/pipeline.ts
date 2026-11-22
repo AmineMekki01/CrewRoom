@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createDetachedWorktree, shareNodeModules, pullFastForward, removeWorktree } from './git';
+import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
 import type { Team } from './team';
 import type { Project, Ticket, Verdict } from '../shared/types';
 
@@ -83,11 +83,15 @@ export class Pipeline {
       const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `PR #${t.pr} conflicts with ${p.defaultBranch}.` });
       team.emit('ticket', updated);
       team.resolveTicketItems(t.id);
-      await pullFastForward(p.path, p.defaultBranch!); // so the dev rebases onto what GitHub has
+      // The dev can't reach GitHub from its sandbox: fetch what GitHub has, so origin/<base> is current whatever the
+      // project folder has checked out.
+      const base = p.defaultBranch!;
+      await team.lock(p.id).run(() => fetchBranch(p.path, base)).catch((e) =>
+        team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't fetch ${base} from GitHub for #${t.id}'s rebase: ${(e as Error).message}` }));
       const dev = team.store.sessionForTicket(t.id);
       if (dev) {
-        team.mgr.deliver(dev.id, 'Crewroom', `${p.defaultBranch} changed and PR #${t.pr} now conflicts with it. ` +
-          `Rebase your branch on ${p.defaultBranch} (git rebase ${p.defaultBranch}), resolve the conflicts keeping both changes working, ` +
+        team.mgr.deliver(dev.id, 'Crewroom', `${base} changed on GitHub and PR #${t.pr} now conflicts with it. ` +
+          `Rebase your branch onto it (git rebase origin/${base}), resolve the conflicts keeping both changes working, ` +
           'run your checks again, commit, then call update_ticket with in_review.', { wake: true });
       }
       throw new Error(`PR #${t.pr} conflicts with ${p.defaultBranch}, so it went back to ${t.assignee} to rebase. It comes back through review and QA.`);

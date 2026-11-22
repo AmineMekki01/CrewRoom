@@ -201,7 +201,7 @@ test('merge of a conflicting PR sends the ticket back', async () => {
   expect(c.store.getTicket(t.id)!.status).toBe('changes_needed');
   expect(c.github.called('mergePr')).toEqual([]);
   const dev = c.opened.filter((o) => o.opts.cwd === t.worktree && o.opts.permissionMode === 'acceptEdits');
-  expect(dev.flatMap((o) => o.send.mock.calls.flat()).join('\n')).toMatch(/git rebase main/);
+  expect(dev.flatMap((o) => o.send.mock.calls.flat()).join('\n')).toMatch(/git rebase origin\/main/);
 });
 
 test('a PR closed without merging blocks the ticket', async () => {
@@ -334,4 +334,24 @@ test('a closed PR is replaced by a new one on the next round', async () => {
   expect(after.pr).not.toBe(t.pr);
   expect(after.status).toBe('in_review');
   expect(c.github.called('createPr')).toHaveLength(2);
+});
+
+test('a conflict fetches the latest main and has the dev rebase onto it, even when the project folder is on another branch', async () => {
+  const c = await ghCrew();
+  const origin = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'origin-'));
+  git(origin, ['init', '-q', '--bare', '-b', 'main']);
+  git(c.proj, ['remote', 'add', 'origin', origin]);
+  git(c.proj, ['push', '-q', 'origin', 'main']);
+  const t = await readyTicket(c);
+  const other = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'other-'));
+  git(other, ['clone', '-q', origin, '.']);
+  fs.writeFileSync(path.join(other, 'App.js'), 'changed on GitHub');
+  git(other, ['commit', '-qam', 'gh change']);
+  git(other, ['push', '-q', 'origin', 'main']);
+  git(c.proj, ['checkout', '-q', '-b', 'my-feature']); // the user works on something else
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'CONFLICTING' });
+  await expect(c.team.merge(t.id)).rejects.toThrow(/conflicts/);
+  expect(git(c.proj, ['rev-parse', 'origin/main'])).toBe(git(other, ['rev-parse', 'HEAD']));
+  const dev = c.opened.filter((o) => o.opts.cwd === t.worktree && o.opts.permissionMode === 'acceptEdits');
+  expect(dev.flatMap((o) => o.send.mock.calls.flat()).join('\n')).toMatch(/git rebase origin\/main/);
 });
