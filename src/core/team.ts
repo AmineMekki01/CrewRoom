@@ -479,13 +479,9 @@ export class Team extends EventEmitter implements TeamPort {
     const t = this.ticket(ticketId);
     if (t.status === 'planned' || t.status === 'merged') throw new Error('Delete planned tickets from the plan; merged tickets are done.');
     const p = this.project(t.projectId);
-    const s = this.store.sessionForTicket(t.id);
-    if (s) this.mgr.close(s.id);
-    await this.lock(p.id).run(async () => {
-      if (t.worktree && t.branch) await removeWorktree(p.path, t.worktree, t.branch).catch((e) => console.error('abandon cleanup:', e));
-    });
-    fs.rmSync(path.join(this.o.home, 'tmp', String(p.id), String(t.id)), { recursive: true, force: true, maxRetries: 3 });
+    await this.pipeline.teardown(t, p);
     this.resolveTicketItems(t.id);
+    if (t.pr) await this.github.closePr(p.path, t.pr, 'Abandoned in Crewroom.').catch((e) => console.error('close PR:', e));
     if (t.issue) await this.github.closeIssue(p.path, t.issue, 'Abandoned in Crewroom.').catch((e) => console.error('close issue:', e));
     this.store.deleteTicket(t.id);
     this.emit('ticketDeleted', t.id);

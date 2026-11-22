@@ -261,3 +261,21 @@ test('reviewer and QA cannot touch shared git data, and the hooks treat them as 
   expect(qo.sandbox!.filesystem!.allowWrite).not.toContain(`${common}/refs/heads/swarm`);
   expect(qo.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([`${common}/refs`]));
 });
+
+test('abandon during QA stops every session and app, removes both copies and closes the PR', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  const q = c.sessionOf(t.id, 'qa')!;
+  const qaFake = c.opened.find((o) => o.opts.cwd === q.cwd)!;
+  const stopped: string[] = [];
+  const orig = c.apps.stop.bind(c.apps);
+  c.apps.stop = (k: string) => { stopped.push(k); orig(k); };
+  await c.team.abandonTicket(t.id);
+  expect(qaFake.close).toHaveBeenCalled();
+  expect(stopped).toEqual(expect.arrayContaining([`${t.id}-dev`, `${t.id}-qa`]));
+  expect(fs.existsSync(q.cwd!)).toBe(false);
+  expect(fs.existsSync(t.worktree!)).toBe(false);
+  expect(c.github.called('closePr')).toEqual([{ method: 'closePr', args: [c.proj, t.pr, 'Abandoned in Crewroom.'] }]);
+  expect(git(c.proj, ['worktree', 'list'])).not.toMatch(/-qa/);
+});
