@@ -60,3 +60,54 @@ test('ensureDefaultCharacter writes once and never overwrites', () => {
   ensureDefaultCharacter(d);
   expect(fs.readFileSync(f, 'utf8')).toContain('edited');
 });
+
+describe('characters from the app', async () => {
+  const { saveCharacter, deleteCharacter, loadCharacters: load } = await import('../src/core/characters');
+  const dirOf = () => fs.mkdtempSync(path.join(os.tmpdir(), 'chars-app-'));
+
+  test('a character saved in the app loads back the same', () => {
+    const dir = dirOf();
+    saveCharacter(dir, { name: 'Sara', model: 'opus', roles: ['reviewer', 'qa'], personality: 'Sara reads every line.', account: 2 });
+    const [c] = load(dir).characters;
+    expect(c).toMatchObject({ name: 'Sara', tool: 'claude-code', model: 'opus', roles: ['reviewer', 'qa'], personality: 'Sara reads every line.', account: '2' });
+    expect(c.file).toBe(path.join(dir, 'Sara.md'));
+    saveCharacter(dir, { name: 'Sara', roles: ['reviewer'], personality: 'Sara is strict.' }, 'Sara');
+    expect(load(dir).characters[0]).toMatchObject({ model: undefined, roles: ['reviewer'], personality: 'Sara is strict.', account: undefined });
+  });
+
+  test('invalid characters are refused with a clear message', () => {
+    const dir = dirOf();
+    saveCharacter(dir, { name: 'Sara', roles: ['dev'], personality: 'x' });
+    const bad: [object, string][] = [
+      [{ name: ' ', roles: ['dev'], personality: 'x' }, 'Give the character a name.'],
+      [{ name: 'Sa/ra', roles: ['dev'], personality: 'x' }, 'Use letters, digits, spaces, - or _ in the name.'],
+      [{ name: 'sara', roles: ['dev'], personality: 'x' }, 'There is already a character called Sara.'],
+      [{ name: 'Tom', roles: [], personality: 'x' }, 'Pick at least one role.'],
+      [{ name: 'Tom', roles: ['boss'], personality: 'x' }, 'Unknown role "boss" (use lead, dev, reviewer, qa).'],
+      [{ name: 'Tom', roles: ['dev'], personality: '  ' }, 'Describe the personality in a line or two.'],
+    ];
+    for (const [input, msg] of bad) expect(() => saveCharacter(dir, input as any)).toThrow(msg);
+  });
+
+  test("names can't change once created", () => {
+    const dir = dirOf();
+    saveCharacter(dir, { name: 'Sara', roles: ['dev'], personality: 'x' });
+    expect(() => saveCharacter(dir, { name: 'Sarah', roles: ['dev'], personality: 'x' }, 'Sara')).toThrow("A character's name can't change. Create a new character instead.");
+  });
+
+  test("a busy character can't be deleted", () => {
+    const dir = dirOf();
+    saveCharacter(dir, { name: 'Sara', roles: ['dev'], personality: 'x' });
+    expect(() => deleteCharacter(dir, 'Sara', true)).toThrow('Sara is working on a ticket. Delete them once their tickets are merged.');
+    deleteCharacter(dir, 'Sara', false);
+    expect(load(dir).characters).toEqual([]);
+  });
+});
+
+test('a number-like name stays a name', async () => {
+  const { saveCharacter } = await import('../src/core/characters');
+  const d = tmp();
+  saveCharacter(d, { name: '007', model: 'haiku', roles: ['dev', 'qa'], personality: 'Bond.' });
+  expect(fs.readFileSync(path.join(d, '007.md'), 'utf8')).toBe('---\nname: "007"\ntool: claude-code\nmodel: haiku\nroles: [dev, qa]\n---\nBond.\n');
+  expect(loadCharacters(d).characters[0].name).toBe('007');
+});

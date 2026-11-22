@@ -57,6 +57,9 @@ const migrations: string[] = [
    CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
    CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
      INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text); END;`,
+  `CREATE TABLE accounts (id INTEGER PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT, cap INTEGER NOT NULL DEFAULT 90,
+     enabled INTEGER NOT NULL DEFAULT 1, email TEXT, plan TEXT, created_at INTEGER NOT NULL);
+   ALTER TABLE sessions ADD COLUMN account_id INTEGER;`,
 ];
 
 export function openDb(file: string): Db {

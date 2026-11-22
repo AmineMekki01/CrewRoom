@@ -1,0 +1,253 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Db } from './db';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { AsyncQueue } from './asyncQueue';
+import type { Account, SwarmEvent, Usage } from '../shared/types';
+
+type RateLimit = Extract<SwarmEvent, { kind: 'rate_limit' }>;
+const HOUR = 60 * 60_000;
+
+/**
+ * Exact usage of a login, from the SDK's /usage call: no prompt, no tokens (verified 2026-11-22, spec §23).
+ * ponytail: the call is marked experimental; callers treat any failure as "unknown" and fall back to stream events.
+ */
+export async function sdkUsage(configDir: string | null): Promise<Usage> {
+  const input = new AsyncQueue<never>();
+  const q = query({ prompt: input, options: { settingSources: [], persistSession: false, tools: [],
+    ...(configDir ? { env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } as Record<string, string> } : {}) } });
+  try {
+    const call = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+    const r = await Promise.race([call, new Promise<never>((_, no) => setTimeout(() => no(new Error('usage call timed out')), 10_000))]);
+    const rl = r.rate_limits;
+    if (!r.rate_limits_available || !rl) throw new Error('no plan limits for this login');
+    const resets = [rl.five_hour?.resets_at, rl.seven_day?.resets_at].filter((x): x is string => !!x).map((x) => Date.parse(x));
+    return { fiveHour: rl.five_hour?.utilization ?? null, weekly: rl.seven_day?.utilization ?? null, resetsAt: resets.length ? Math.min(...resets) : null, at: Date.now() };
+  } finally {
+    input.end();
+    q.close();
+  }
+}
+
+/** Email and plan of a login (no tokens). */
+export async function sdkInfo(configDir: string | null): Promise<{ email: string; plan: string }> {
+  const input = new AsyncQueue<never>();
+  const q = query({ prompt: input, options: { ...(configDir ? { env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } as Record<string, string> } : {}) } });
+  try {
+    const i = await q.accountInfo();
+    return { email: i.email ?? '', plan: i.subscriptionType ?? '' };
+  } finally {
+    input.end();
+    q.close();
+  }
+}
+
+interface Row { id: number; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number }
+const toAccount = (r: Row): Account => ({
+  id: r.id, label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at,
+});
+const clampCap = (n: number) => Math.min(100, Math.max(10, Math.round(n)));
+
+export interface AccountsOptions {
+  home: string;
+  /** Where the terminal login keeps its files (default ~/.claude). Tests point it elsewhere. */
+  terminalDir?: string;
+  /** Usage of the login in this config dir (null = the terminal login). Tests inject it. */
+  usageOf?: (configDir: string | null) => Promise<Usage>;
+  /** Email and plan of the login in this config dir. */
+  infoOf?: (configDir: string | null) => Promise<{ email: string; plan: string }>;
+}
+
+/** The Claude accounts agents run on, their caps and usage (spec §13, §23). */
+export class Accounts {
+  private usages = new Map<number, Usage>();
+  private listeners = new Set<() => void>();
+
+  constructor(private db: Db, private o: AccountsOptions) {}
+
+  /** Called on every usage change (for the UI and to wake waiting sessions). */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private wake: ReturnType<typeof setTimeout> | null = null;
+
+  private set(id: number, u: Usage): void {
+    this.usages.set(id, u);
+    this.notify();
+  }
+
+  /** Tells listeners (UI, waiting sessions), each on its own; and wakes them again at the next known reset. */
+  private notify(): void {
+    for (const fn of this.listeners) {
+      try { fn(); } catch (e) { console.error('accounts: a listener failed:', e); }
+    }
+    if (this.wake) clearTimeout(this.wake);
+    const next = [...this.usages.values()].map((x) => x.resetsAt).filter((t): t is number => !!t && t > Date.now());
+    // A limit that resets frees the account even when the usage call is down (spec §23).
+    if (next.length) this.wake = setTimeout(() => this.notify(), Math.min(Math.min(...next) - Date.now() + 1000, 2 ** 31 - 1));
+  }
+
+  usage(id: number): Usage | null {
+    return this.usages.get(id) ?? null;
+  }
+
+  /** Asks each account (or one) for its usage; a failure keeps the last known value. */
+  async refresh(id?: number): Promise<void> {
+    const usageOf = this.o.usageOf;
+    if (!usageOf) return;
+    await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
+      try {
+        const u = await usageOf(a.configDir);
+        // A limit we hit stays full until its reset, even if the usage call disagrees for a moment.
+        const prev = this.usages.get(a.id);
+        const held = prev && prev.fiveHour === 100 && prev.weekly === 100 && prev.resetsAt && prev.resetsAt > Date.now();
+        if (!held) this.set(a.id, u);
+      } catch (e) {
+        console.error(`accounts: usage of ${a.label} unavailable:`, (e as Error).message);
+      }
+    }));
+  }
+
+  /** Reads email and plan for each account (after a login); failures leave them as they were. */
+  async refreshInfo(id?: number): Promise<void> {
+    const infoOf = this.o.infoOf;
+    if (!infoOf) return;
+    await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
+      try {
+        const i = await infoOf(a.configDir);
+        this.update(a.id, { email: i.email || null, plan: i.plan || null });
+      } catch (e) {
+        console.error(`accounts: ${a.label} isn't logged in yet:`, (e as Error).message);
+      }
+    }));
+  }
+
+  /** Reads the usage of every account every `everyMs`. Returns a stop function. */
+  startPolling(everyMs = 120_000): () => void {
+    void this.refresh();
+    const t = setInterval(() => void this.refresh(), everyMs);
+    return () => clearInterval(t);
+  }
+
+  /** A rate_limit event from a session on this account. */
+  observe(id: number, e: RateLimit): void {
+    const prev = this.usages.get(id) ?? { fiveHour: null, weekly: null, resetsAt: null, at: 0 };
+    const key = e.limitType === 'five_hour' ? 'fiveHour' : e.limitType?.startsWith('seven_day') ? 'weekly' : null;
+    if (e.status === 'rejected') {
+      const resetsAt = e.resetsAt ? e.resetsAt * 1000 : Date.now() + HOUR;
+      this.set(id, { ...prev, ...(key ? { [key]: 100 } : { fiveHour: 100, weekly: 100 }), resetsAt, at: Date.now() });
+    } else if (key && e.utilization != null) {
+      this.set(id, { ...prev, [key]: Math.round(e.utilization * 100), at: Date.now() });
+    }
+  }
+
+  /** A hard limit error: the account is full until the reset it reported, or for an hour. */
+  limitHit(id: number, resetsAt?: number): void {
+    const prev = this.usages.get(id);
+    this.set(id, { fiveHour: 100, weekly: 100, resetsAt: resetsAt ?? (prev?.resetsAt && prev.resetsAt > Date.now() ? prev.resetsAt : Date.now() + HOUR), at: Date.now() });
+  }
+
+  /** Percent left before the fuller window runs out (unknown counts as empty). */
+  room(id: number): number {
+    const raw = this.usages.get(id);
+    const u = raw?.resetsAt != null && raw.resetsAt <= Date.now() ? undefined : raw; // past its reset: unknown again
+    return 100 - Math.max(u?.fiveHour ?? 0, u?.weekly ?? 0);
+  }
+
+  /** The usable account with the most room (a pinned one first while it's usable); null when every one is full. */
+  pick(pinned?: number | null): Account | null {
+    const usable = this.list().filter((a) => this.usable(a.id));
+    const p = pinned != null ? usable.find((a) => a.id === pinned) : undefined;
+    return p ?? usable.sort((a, b) => this.room(b.id) - this.room(a.id) || a.id - b.id)[0] ?? null;
+  }
+
+  /** The config folder an account's sessions live in. */
+  dirOf(a: Account): string {
+    return a.configDir ?? this.o.terminalDir ?? path.join(os.homedir(), '.claude');
+  }
+
+  /** A character's `account:` (an account id or label) → its id, or null. */
+  resolve(ref?: string | null): number | null {
+    if (!ref) return null;
+    const a = this.list().find((x) => String(x.id) === ref.trim() || x.label.toLowerCase() === ref.trim().toLowerCase());
+    return a?.id ?? null;
+  }
+
+  /** Enabled, under its cap, and logged in (an added account counts once its email is known). */
+  usable(id: number | null | undefined): boolean {
+    const a = id != null ? this.get(id) : undefined;
+    return !!a && a.enabled && (a.configDir == null || !!a.email) && !this.overCap(a.id);
+  }
+
+  /** An account's folder by id, also for one that was removed (its folder stays on disk). */
+  dirOfId(id: number): string {
+    const a = this.get(id);
+    return a ? this.dirOf(a) : path.join(this.o.home, 'accounts', String(id));
+  }
+
+  /** The earliest time an enabled account's limit resets, when known. */
+  earliestReset(): number | null {
+    const r = this.list().filter((a) => a.enabled).map((a) => this.usages.get(a.id)?.resetsAt).filter((x): x is number => !!x);
+    return r.length ? Math.min(...r) : null;
+  }
+
+  overCap(id: number): boolean {
+    const a = this.get(id);
+    return !a || 100 - this.room(id) >= a.cap;
+  }
+
+  list(): Account[] {
+    return (this.db.prepare('SELECT * FROM accounts ORDER BY id').all() as Row[]).map(toAccount);
+  }
+
+  get(id: number): Account | undefined {
+    const r = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(id) as Row | undefined;
+    return r && toAccount(r);
+  }
+
+  /** Account 1: the user's terminal login, so a single-account setup works exactly as before. */
+  ensureDefault(): Account {
+    const first = this.list()[0];
+    if (first) return first;
+    this.db.prepare('INSERT INTO accounts (id, label, config_dir, created_at) VALUES (1, ?, NULL, ?)').run('Claude 1', Date.now());
+    return this.get(1)!;
+  }
+
+  /** A new account with its own config folder; the user logs in there once. */
+  add(): Account {
+    const n = this.list().length + 1;
+    const r = this.db.prepare('INSERT INTO accounts (label, config_dir, created_at) VALUES (?, NULL, ?)').run(`Claude ${n}`, Date.now());
+    const id = Number(r.lastInsertRowid);
+    const dir = path.join(this.o.home, 'accounts', String(id));
+    fs.mkdirSync(dir, { recursive: true });
+    // The same agents on another account: share the terminal login's Claude settings, instructions and subagents.
+    const terminal = this.o.terminalDir ?? path.join(os.homedir(), '.claude');
+    for (const f of ['settings.json', 'CLAUDE.md', 'agents']) {
+      if (fs.existsSync(path.join(terminal, f)) && !fs.existsSync(path.join(dir, f))) fs.symlinkSync(path.join(terminal, f), path.join(dir, f));
+    }
+    this.db.prepare('UPDATE accounts SET config_dir = ? WHERE id = ?').run(dir, id);
+    return this.get(id)!;
+  }
+
+  update(id: number, patch: { cap?: number; enabled?: boolean; label?: string; email?: string | null; plan?: string | null }): Account {
+    const a = this.get(id);
+    if (!a) throw new Error(`no account ${id}`);
+    this.db.prepare('UPDATE accounts SET cap = ?, enabled = ?, label = ?, email = ?, plan = ? WHERE id = ?').run(
+      patch.cap != null ? clampCap(patch.cap) : a.cap, (patch.enabled ?? a.enabled) ? 1 : 0, patch.label?.trim() || a.label,
+      patch.email !== undefined ? patch.email : a.email, patch.plan !== undefined ? patch.plan : a.plan, id);
+    this.notify();
+    return this.get(id)!;
+  }
+
+  remove(id: number): void {
+    const a = this.get(id);
+    if (!a) return;
+    if (a.configDir == null) throw new Error("The terminal login can't be removed.");
+    this.db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+    this.usages.delete(id);
+    this.notify();
+  }
+}

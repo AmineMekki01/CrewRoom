@@ -13,7 +13,8 @@ const TERM_THEME = {
 const HEIGHT_KEY = 'crewroom.terminalHeight';
 
 /** An agent session you took over: its Claude session runs in a terminal tab until you hand back. */
-export interface TakeOver { sessionId: number; ptyId: string; title: string }
+/** A terminal tab: a taken-over session, or a login for a new account. */
+export interface TakeOver { sessionId?: number; accountId?: number; ptyId: string; title: string }
 
 /**
  * One xterm. With `cwd` it spawns your shell there (and respawns when cwd changes); with `ptyId` it attaches to a
@@ -106,7 +107,7 @@ export function TerminalPanel({ cwd, theme, takeOvers, onHandBack }: {
           {takeOvers.map((t) => (
             <button key={t.ptyId} role="tab" className={tab === t.ptyId ? 'on' : ''} onClick={() => setTab(t.ptyId)}>⌨ {t.title}</button>
           ))}
-          {current && <button className="primary hand-back" onClick={() => onHandBack(current)}>Hand back</button>}
+          {current && <button className="primary hand-back" onClick={() => onHandBack(current)}>{current.sessionId != null ? 'Hand back' : 'Done'}</button>}
         </div>
       )}
       <Term cwd={cwd} theme={theme} visible={tab === 'shell'} />

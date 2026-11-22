@@ -45,11 +45,12 @@ const toSession = (r: Row): Session => ({
   role: r.role,
   ticketId: r.ticket_id,
   cwd: r.cwd,
+  accountId: r.account_id ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
 
-const sessionColumns = { nativeId: 'native_id', model: 'model', status: 'status', title: 'title' } as const;
+const sessionColumns = { nativeId: 'native_id', model: 'model', status: 'status', title: 'title', accountId: 'account_id' } as const;
 
 export class Store {
   constructor(readonly db: Db) {}
@@ -163,7 +164,7 @@ export class Store {
     return r && toSession(r);
   }
 
-  updateSession(id: number, patch: Partial<Pick<Session, 'nativeId' | 'model' | 'status' | 'title'>>): Session {
+  updateSession(id: number, patch: Partial<Pick<Session, 'nativeId' | 'model' | 'status' | 'title' | 'accountId'>>): Session {
     const keys = Object.keys(patch) as (keyof typeof sessionColumns)[];
     if (keys.length) {
       const sets = keys.map((k) => `${sessionColumns[k]} = @${k}`).join(', ');

@@ -34,6 +34,7 @@ const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
+const ACCOUNTS_FULL = 'All Claude accounts are at their cap';
 const BROADCAST = 'all';
 
 /** Whether the project has a browser-test setup: @playwright/test in package.json. */
@@ -94,6 +95,15 @@ export class Team extends EventEmitter implements TeamPort {
     mgr.on('event', (se: StoredEvent) => {
       if (se.event.kind === 'turn_done') this.memory.queueIndex(se.sessionId);
       this.watch(se);
+    });
+    // Spec §23: one alert per project while sessions wait for an account with room; cleared when work resumes.
+    mgr.on('accounts-full', (x: { projectId: number; resetsAt: number | null }) => {
+      if (this.store.openInbox(x.projectId).some((i) => i.text.startsWith(ACCOUNTS_FULL))) return;
+      const at = x.resetsAt ? ` The first resets at ${new Date(x.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : '';
+      this.addItem({ projectId: x.projectId, kind: 'alert', text: `${ACCOUNTS_FULL}.${at}` });
+    });
+    mgr.on('accounts-free', (x: { projectId: number }) => {
+      for (const i of this.store.openInbox(x.projectId)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
     });
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
@@ -506,6 +516,13 @@ export class Team extends EventEmitter implements TeamPort {
 
   private learned = new Set<number>();
 
+  /** Spec §23: a character on a ticket that isn't merged, or with a running session, can't be deleted. */
+  characterBusy(name: string): boolean {
+    return this.store.listProjects().some((p) =>
+      this.store.listTickets(p.id).some((t) => t.status !== 'merged' && (t.assignee === name || t.reviewer === name || t.qa === name)) ||
+      this.store.listSessions(p.id).some((s) => s.character === name && (s.status === 'running' || s.status === 'waiting')));
+  }
+
   /** An agent's own note (spec §22): never at user scope; it may only correct notes it can see that aren't the user's. */
   remember(ctx: ToolCtx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }): MemoryNote {
     // Notes go into every later prompt: one fact, short (same limit as the note writer).
@@ -624,6 +641,11 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** On startup: in-progress tickets keep their worktree; one whose folder is gone becomes blocked. */
   recover(): void {
+    // Spec §23: "accounts full" alerts from before the restart are stale; waiting work is queued again below.
+    for (const p of this.store.listProjects()) {
+      for (const i of this.store.openInbox(p.id)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
+    }
+    this.mgr.resumeWaiting();
     for (const p of this.store.listProjects()) {
       for (const t of this.store.listTickets(p.id)) {
         if (t.status === 'in_progress' && (!t.worktree || !fs.existsSync(t.worktree))) {
