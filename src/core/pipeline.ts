@@ -1,11 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
+import { evidenceDir, listProof, proofMarkdown, publishProof, type Proof } from './evidence';
 import type { Team } from './team';
 import type { Project, Ticket, Verdict } from '../shared/types';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
+
+/** What the dev reports when its work is ready for review. */
+export interface DevDone { what: string; howTested: string }
 
 export interface VerdictFrom { sessionId: number; character: string; role: 'reviewer' | 'qa' }
 export interface VerdictInput { ok: boolean; notes: string; scenarios?: { passed: number; total: number } }
@@ -30,18 +34,22 @@ export class Pipeline {
   constructor(private team: Team, private o: { home: string }) {}
 
   /** The dev is done: push the branch, open the PR (or reuse it), then start the review. */
-  async devDone(ticketId: number, notes: string): Promise<Ticket> {
+  async devDone(ticketId: number, done: DevDone): Promise<Ticket> {
     const { team } = this;
     let t = team.assignReviewers(team.store.getTicket(ticketId)!);
     const p = team.store.getProject(t.projectId)!;
     try {
       const pr = await team.lock(p.id).run(async () => {
+        const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path, repo: p.githubRepo!, ticketId: t.id,
+          round: t.round, role: 'dev', proofs: listProof(evidenceDir(this.o.home, t, 'dev')) });
+        const body = prBody(t, done, proofs);
         await team.github.pushBranch(p.path, t.branch!);
-        // A PR closed on GitHub (and blocked, then retried) is replaced by a new one.
+        // A PR closed on GitHub (and blocked, then retried) is replaced by a new one; an open one gets the new body.
         const open = t.pr != null && (await team.github.prState(p.path, t.pr)).state === 'OPEN';
-        return open ? t.pr! : team.github.createPr(p.path, { head: t.branch!, base: p.defaultBranch!, title: t.title, body: prBody(t, notes) });
+        if (open) await team.github.editPr(p.path, t.pr!, body).catch((e) => console.error('PR body update failed:', e));
+        return open ? t.pr! : team.github.createPr(p.path, { head: t.branch!, base: p.defaultBranch!, title: t.title, body });
       });
-      t = team.store.updateTicket(t.id, { status: 'in_review', notes, pr });
+      t = team.store.updateTicket(t.id, { status: 'in_review', notes: done.what, pr, round: t.round + 1 });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't push or open the PR: ${(e as Error).message}`);
       return team.store.getTicket(t.id)!;
@@ -90,6 +98,7 @@ export class Pipeline {
         team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't fetch ${base} from GitHub for #${t.id}'s rebase: ${(e as Error).message}` }));
       const dev = team.store.sessionForTicket(t.id);
       if (dev) {
+        team.mgr.close(dev.id);
         team.mgr.deliver(dev.id, 'Crewroom', `${base} changed on GitHub and PR #${t.pr} now conflicts with it. ` +
           `Rebase your branch onto it (git rebase origin/${base}), resolve the conflicts keeping both changes working, ` +
           'run your checks again, commit, then call update_ticket with in_review.', { wake: true });
@@ -242,6 +251,7 @@ export class Pipeline {
     team.emit('ticket', updated);
     const dev = team.store.sessionForTicket(t.id);
     if (dev) {
+      team.mgr.close(dev.id); // reopens for the new round, so its browser saves proof to the new round's folder
       team.mgr.deliver(dev.id, by, `${step === 'review' ? 'Review' : 'QA'} by ${by} asked for changes: ${notes}. ` +
         'Fix them, commit, then call update_ticket with in_review.', { wake: true });
     }
@@ -249,9 +259,12 @@ export class Pipeline {
   }
 }
 
-function prBody(t: Ticket, notes: string): string {
+/** Spec §21: What changed, How I tested, Proof, Acceptance criteria, Closes #issue. */
+function prBody(t: Ticket, done: DevDone, proofs: Proof[]): string {
   return [
-    notes.trim() || `Ticket #${t.id}.`,
+    `## What changed\n${done.what.trim()}`,
+    `## How I tested\n${done.howTested.trim() || '(not described)'}`,
+    ...(proofs.length ? [`## Proof\n${proofMarkdown(proofs)}`] : []),
     `## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}`,
     ...(t.issue ? [`Closes #${t.issue}`] : []),
   ].join('\n\n');

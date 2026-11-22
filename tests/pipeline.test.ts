@@ -13,7 +13,7 @@ async function ghCrew() {
     fs.writeFileSync(path.join(wt, `${draftKey}.txt`), draftKey);
     git(wt, ['add', '-A']);
     git(wt, ['commit', '-qm', `work ${draftKey}`]);
-    await c.team.setTicketStatus(t.id, 'in_review', 'Built it. Tested by hand.', assignee);
+    await c.team.setTicketStatus(t.id, 'in_review', '', assignee, { what: 'Built it.', howTested: 'Tested by hand.' });
     return c.store.getTicket(t.id)!;
   };
   const sessionOf = (ticketId: number, role: string) =>
@@ -37,7 +37,7 @@ test('dev done pushes, opens a PR that closes the issue, and starts the reviewer
   expect(c.github.called('pushBranch')).toEqual([{ method: 'pushBranch', args: [c.proj, t.branch] }]);
   const [pr] = c.github.called('createPr');
   expect(pr.args[1]).toMatchObject({ head: t.branch, base: 'main', title: 'Ticket a' });
-  expect((pr.args[1] as any).body).toMatch(/Built it[\s\S]*## Acceptance criteria[\s\S]*- \[ \] works[\s\S]*Closes #\d+/);
+  expect((pr.args[1] as any).body).toMatch(/## What changed\nBuilt it[\s\S]*## Acceptance criteria[\s\S]*- \[ \] works[\s\S]*Closes #\d+/);
   expect(t).toMatchObject({ status: 'in_review', pr: expect.any(Number) });
   const r = c.sessionOf(t.id, 'reviewer')!;
   expect(r).toMatchObject({ character: 'Lea', cwd: t.worktree });
@@ -94,7 +94,7 @@ test('second round force-pushes and reuses the PR', async () => {
   fs.writeFileSync(path.join(t.worktree!, 'fix.txt'), 'fix');
   git(t.worktree!, ['add', '-A']);
   git(t.worktree!, ['commit', '-qm', 'fix']);
-  await c.team.setTicketStatus(t.id, 'in_review', 'Fixed.', 'Amine');
+  await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Fixed.', howTested: 'checked' });
   expect(c.github.called('createPr')).toHaveLength(1);
   expect(c.github.called('pushBranch')).toHaveLength(2);
   expect(c.store.getTicket(t.id)!.status).toBe('in_review');
@@ -109,7 +109,7 @@ test('three failures block the ticket and alert', async () => {
       fs.writeFileSync(path.join(t.worktree!, `r${i}.txt`), 'x');
       git(t.worktree!, ['add', '-A']);
       git(t.worktree!, ['commit', '-qm', `r${i}`]);
-      await c.team.setTicketStatus(t.id, 'in_review', 'again', 'Amine');
+      await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'again', howTested: 'checked' });
       t = c.store.getTicket(t.id)!;
     }
   }
@@ -149,8 +149,8 @@ test('only the assigned reviewer, at the review step, can give a review verdict'
 
 test('dev and QA run the real app on their own ports from their own folders', async () => {
   const c = await ghCrew();
-  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
   let t = await c.done();
+  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
   t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
   const q = c.sessionOf(t.id, 'qa')!;
   const base = { team: c.team, projectId: c.projectId, ticketId: t.id };
@@ -288,7 +288,7 @@ async function blockAfterThree(c: Awaited<ReturnType<typeof ghCrew>>) {
       fs.writeFileSync(path.join(t.worktree!, `r${i}.txt`), 'x');
       git(t.worktree!, ['add', '-A']);
       git(t.worktree!, ['commit', '-qm', `r${i}`]);
-      await c.team.setTicketStatus(t.id, 'in_review', 'again', 'Amine');
+      await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'again', howTested: 'checked' });
       t = c.store.getTicket(t.id)!;
     }
   }
@@ -329,7 +329,7 @@ test('a closed PR is replaced by a new one on the next round', async () => {
   fs.writeFileSync(path.join(t.worktree!, 'again.txt'), 'x');
   git(t.worktree!, ['add', '-A']);
   git(t.worktree!, ['commit', '-qm', 'again']);
-  await c.team.setTicketStatus(t.id, 'in_review', 'Second try.', 'Amine');
+  await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Second try.', howTested: 'checked' });
   const after = c.store.getTicket(t.id)!;
   expect(after.pr).not.toBe(t.pr);
   expect(after.status).toBe('in_review');
@@ -379,4 +379,87 @@ test('dev, reviewer and QA each get their own proof folder for the round', async
   expect(outDir(c.opened.at(-1)!)).toMatch(/r\d+-review$/);
   await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
   expect(outDir(c.opened.at(-1)!)).toMatch(/r\d+-qa$/);
+});
+
+describe('the dev proves it works', () => {
+  const PROOF_TEXT = /Attach proof: take at least one screenshot/;
+  async function started(o: { browser?: null } = {}) {
+    const c = await crew({ github: fakeGitHub({ repo: 'me/notes' }), ...o });
+    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
+    const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    const wt = c.store.getTicket(t.id)!.worktree!;
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'a');
+    git(wt, ['add', '-A']);
+    git(wt, ['commit', '-qm', 'a']);
+    const done = { what: 'Adds the × button.', howTested: 'Typed, tapped ×, list came back.' };
+    const proof = (round: number) => {
+      const d = path.join(c.home, 'evidence', String(c.projectId), String(t.id), `r${round}-dev`);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'after.png'), 'png');
+    };
+    const sessionOf = (ticketId: number, role: string) => c.store.listSessions(c.projectId).find((s) => s.ticketId === ticketId && s.role === role);
+    return { ...c, t, done, proof, sessionOf };
+  }
+
+  test('in_review is refused until the dev ran the app', async () => {
+    const c = await started();
+    c.proof(1);
+    await expect(c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done)).rejects.toThrow('Run the app first (start_app) and try your change in the browser.');
+  });
+
+  test('in_review is refused without a screenshot', async () => {
+    const c = await started();
+    c.store.updateTicket(c.t.id, { appRound: 1 });
+    await expect(c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done)).rejects.toThrow(PROOF_TEXT);
+  });
+
+  test('on GitHub, in_review needs what changed and how it was tested', async () => {
+    const c = await started();
+    c.store.updateTicket(c.t.id, { appRound: 1 });
+    c.proof(1);
+    await expect(c.team.setTicketStatus(c.t.id, 'in_review', 'done', 'Amine')).rejects.toThrow(/what changed \(what\) and how you tested it \(how_tested\)/);
+  });
+
+  test('with an app run and a screenshot the PR shows What changed, How I tested and the proof', async () => {
+    const c = await started();
+    c.store.updateTicket(c.t.id, { appRound: 1 });
+    c.proof(1);
+    const t = await c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done);
+    const body = (c.github.called('createPr')[0].args[1] as any).body as string;
+    expect(body).toMatch(/^## What changed\nAdds the × button\.\n\n## How I tested\nTyped, tapped ×, list came back\.\n\n## Proof\n`after\.png` \(in Crewroom\)\n\n## Acceptance criteria\n- \[ \] works\n\nCloses #\d+$/);
+    expect(t).toMatchObject({ status: 'in_review', round: 2 });
+  });
+
+  test('proof from an earlier round doesn\'t count', async () => {
+    const c = await started();
+    c.store.updateTicket(c.t.id, { appRound: 1 });
+    c.proof(1);
+    let t = await c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done);
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: false, notes: 'fix x' });
+    fs.writeFileSync(path.join(t.worktree!, 'b.txt'), 'b');
+    git(t.worktree!, ['add', '-A']);
+    git(t.worktree!, ['commit', '-qm', 'b']);
+    await expect(c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', c.done)).rejects.toThrow('Run the app first');
+    c.store.updateTicket(t.id, { appRound: 2 });
+    await expect(c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', c.done)).rejects.toThrow(PROOF_TEXT);
+    c.proof(2);
+    await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', c.done);
+    expect(c.github.called('editPr')).toHaveLength(1);
+  });
+
+  test('no browser: no proof gate', async () => {
+    const c = await started({ browser: null });
+    const t = await c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done);
+    expect(t.status).toBe('in_review');
+  });
+
+  test('starting the app as the dev counts for this round', async () => {
+    const c = await started();
+    c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"`);
+    await c.team.startApp({ team: c.team, sessionId: 1, character: 'Amine', role: 'dev', projectId: c.projectId, ticketId: c.t.id });
+    c.apps.stopAll();
+    expect(c.store.getTicket(c.t.id)!.appRound).toBe(1);
+  });
 });

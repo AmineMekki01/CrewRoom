@@ -17,6 +17,7 @@ export interface GitHub {
   prState(projectPath: string, pr: number): Promise<PrState>;
   mergePr(projectPath: string, pr: number): Promise<void>;
   closePr(projectPath: string, pr: number, comment: string): Promise<void>;
+  editPr(projectPath: string, pr: number, body: string): Promise<void>;
 }
 
 const run = promisify(execFile);
@@ -62,6 +63,7 @@ export function ghCli(exec: Exec = defaultExec): GitHub {
       return { state: j.state, mergeable: j.mergeable };
     },
     mergePr: async (p, pr) => void (await gh(p, 'pr', 'merge', String(pr), '--merge')),
+    editPr: async (p, pr, body) => void (await gh(p, 'pr', 'edit', String(pr), '--body', body)),
     closePr: async (p, pr, comment) => void (await gh(p, 'pr', 'close', String(pr), '--delete-branch', '--comment', comment)),
   };
 }

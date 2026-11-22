@@ -9,7 +9,7 @@ export interface TeamPort {
   store: Store;
   characters(): Character[];
   proposePlan(projectId: number, leadSessionId: number, drafts: TicketDraft[]): Ticket[];
-  setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, by: string): Promise<Ticket>;
+  setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, by: string, done?: { what: string; howTested: string }): Promise<Ticket>;
   rosterText(projectId: number): string;
   sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message;
   readMessages(projectId: number, name: string): Message[];
@@ -38,7 +38,11 @@ const shapes = {
   create_tickets: { tickets: z.array(draftShape) },
   list_tickets: {},
   get_ticket: { id: z.number() },
-  update_ticket: { id: z.number(), status: z.enum(['in_review', 'blocked']), notes: z.string() },
+  update_ticket: {
+    id: z.number(), status: z.enum(['in_review', 'blocked']), notes: z.string().optional().describe('For blocked: what is missing'),
+    what: z.string().optional().describe('in_review: what changed, 1-3 short lines'),
+    how_tested: z.string().optional().describe('in_review: how you tested it, 1-3 short lines'),
+  },
   team_status: {},
   send_message: {
     to: z.string().describe('A teammate\'s name, "you" for the user, or "all" (avoid: it costs every agent tokens)'),
@@ -109,10 +113,10 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     const t = ctx.team.store.getTicket(id);
     return t && t.projectId === ctx.projectId ? ticketText(t) : `Error: no ticket #${id} in this project.`;
   },
-  async update_ticket(ctx, { id, status, notes }: { id: number; status: 'in_review' | 'blocked'; notes: string }) {
+  async update_ticket(ctx, { id, status, notes, what, how_tested }: { id: number; status: 'in_review' | 'blocked'; notes?: string; what?: string; how_tested?: string }) {
     if (ctx.ticketId !== id) return `Error: you can only update your own ticket${ctx.ticketId ? ` (#${ctx.ticketId})` : ''}.`;
     try {
-      const t = await ctx.team.setTicketStatus(id, status, notes, ctx.character);
+      const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested ? { what: what ?? '', howTested: how_tested ?? '' } : undefined);
       return `Ticket #${t.id} is now ${t.status}.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
