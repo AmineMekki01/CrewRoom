@@ -12,31 +12,37 @@ const TERM_THEME = {
 
 const HEIGHT_KEY = 'crewroom.terminalHeight';
 
-/** Your own shell in the selected project's folder. Respawns when the project changes. */
-export function TerminalPanel({ cwd, theme }: { cwd: string | null; theme: Theme }) {
+/** An agent session you took over: its Claude session runs in a terminal tab until you hand back. */
+export interface TakeOver { sessionId: number; ptyId: string; title: string }
+
+/**
+ * One xterm. With `cwd` it spawns your shell there (and respawns when cwd changes); with `ptyId` it attaches to a
+ * terminal main already started (a take-over).
+ */
+function Term({ cwd, ptyId, theme, visible }: { cwd?: string; ptyId?: string; theme: Theme; visible: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
-  const [height, setHeight] = useState(() => Number(localStorage.getItem(HEIGHT_KEY)) || 240);
+  const fitRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
-    if (!cwd || !host.current) return;
-    const term = new Terminal({
-      fontFamily: "'IBM Plex Mono', 'SF Mono', Menlo, monospace", fontSize: 12.5, cursorBlink: true,
-      theme: TERM_THEME[theme],
-    });
+    if (!host.current || (!cwd && !ptyId)) return;
+    const term = new Terminal({ fontFamily: "'IBM Plex Mono', 'SF Mono', Menlo, monospace", fontSize: 12.5, cursorBlink: true, theme: TERM_THEME[theme] });
     termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current);
-    let id: string | null = null;
+    let id: string | null = ptyId ?? null;
     let disposed = false;
     const offData = swarm.pty.onData((pid, d) => pid === id && term.write(d));
-    const offExit = swarm.pty.onExit((pid) => pid === id && term.write('\r\n[shell exited — switch project or reopen the app for a new one]\r\n'));
+    const offExit = swarm.pty.onExit((pid) => pid === id && term.write(ptyId ? '\r\n[session closed: hand back to let the agent continue]\r\n' : '\r\n[shell exited: switch project or reopen the app for a new one]\r\n'));
     const refit = () => {
+      if (!host.current?.offsetParent) return; // hidden tab
       fit.fit();
       if (id) swarm.pty.resize(id, term.cols, term.rows);
     };
-    swarm.pty.spawn(cwd).then((pid) => {
+    fitRef.current = refit;
+    if (ptyId) refit();
+    else swarm.pty.spawn(cwd!).then((pid) => {
       if (disposed) return void swarm.pty.kill(pid);
       id = pid;
       refit();
@@ -49,13 +55,32 @@ export function TerminalPanel({ cwd, theme }: { cwd: string | null; theme: Theme
       ro.disconnect();
       offData();
       offExit();
-      if (id) swarm.pty.kill(id);
+      if (id && !ptyId) swarm.pty.kill(id); // take-over terminals are closed by hand back
       term.dispose();
       termRef.current = null;
     };
-  }, [cwd]);
+  }, [cwd, ptyId]);
 
   useEffect(() => { if (termRef.current) termRef.current.options.theme = TERM_THEME[theme]; }, [theme]);
+  useEffect(() => { if (visible) { fitRef.current(); termRef.current?.focus(); } }, [visible]);
+
+  return <div className="terminal-host" ref={host} style={{ display: visible ? 'block' : 'none' }} />;
+}
+
+/** Your shell in the project folder, plus a tab per agent session you took over. */
+export function TerminalPanel({ cwd, theme, takeOvers, onHandBack }: {
+  cwd: string | null;
+  theme: Theme;
+  takeOvers: TakeOver[];
+  onHandBack: (t: TakeOver) => void;
+}) {
+  const [height, setHeight] = useState(() => Number(localStorage.getItem(HEIGHT_KEY)) || 240);
+  const [tab, setTab] = useState<string>('shell');
+  useEffect(() => { // a new take-over opens its tab; a closed one falls back to the shell
+    const last = takeOvers.at(-1);
+    if (last && !takeOvers.some((t) => t.ptyId === tab)) setTab(last.ptyId);
+    if (!takeOvers.length) setTab('shell');
+  }, [takeOvers.map((t) => t.ptyId).join()]);
 
   const startDrag = (e: React.MouseEvent) => {
     const y0 = e.clientY;
@@ -71,10 +96,21 @@ export function TerminalPanel({ cwd, theme }: { cwd: string | null; theme: Theme
   };
 
   if (!cwd) return null;
+  const current = takeOvers.find((t) => t.ptyId === tab);
   return (
     <div className="terminal" style={{ height }}>
       <div className="terminal-grip" onMouseDown={startDrag} role="separator" aria-label="Resize terminal" />
-      <div className="terminal-host" ref={host} />
+      {takeOvers.length > 0 && (
+        <div className="term-tabs" role="tablist">
+          <button role="tab" className={tab === 'shell' ? 'on' : ''} onClick={() => setTab('shell')}>Shell</button>
+          {takeOvers.map((t) => (
+            <button key={t.ptyId} role="tab" className={tab === t.ptyId ? 'on' : ''} onClick={() => setTab(t.ptyId)}>⌨ {t.title}</button>
+          ))}
+          {current && <button className="primary hand-back" onClick={() => onHandBack(current)}>Hand back</button>}
+        </div>
+      )}
+      <Term cwd={cwd} theme={theme} visible={tab === 'shell'} />
+      {takeOvers.map((t) => <Term key={t.ptyId} ptyId={t.ptyId} theme={theme} visible={tab === t.ptyId} />)}
     </div>
   );
 }

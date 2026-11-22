@@ -29,6 +29,14 @@ const migrations: string[] = [
    CREATE INDEX inbox_open ON inbox(project_id, resolved_at);`,
   `CREATE TABLE proposals (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), question TEXT NOT NULL,
      lead TEXT NOT NULL, features TEXT NOT NULL, picked TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL);`,
+  `ALTER TABLE tickets ADD COLUMN issue INTEGER;
+   ALTER TABLE tickets ADD COLUMN pr INTEGER;
+   ALTER TABLE tickets ADD COLUMN reviewer TEXT;
+   ALTER TABLE tickets ADD COLUMN qa TEXT;
+   ALTER TABLE tickets ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tickets ADD COLUMN verdicts TEXT NOT NULL DEFAULT '[]';
+   ALTER TABLE projects ADD COLUMN github_repo TEXT;
+   ALTER TABLE projects ADD COLUMN dev_command TEXT;`,
 ];
 
 export function openDb(file: string): Db {

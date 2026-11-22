@@ -227,3 +227,57 @@ test('a pending permission sets status waiting, and resolving it sets running', 
   expect(await asked).toBe('allow');
   expect(store.getSession(s.id)!.status).toBe('running');
 });
+
+test('take over stops the agent and returns its native session', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'session_started', nativeId: 'n1', model: 'm' });
+  const asked = opened[0].opts.onPermission('Bash', { command: 'ls' }, new AbortController().signal);
+  expect(mgr.takeOver(s.id)).toEqual({ cwd: '/tmp/proj', nativeId: 'n1' });
+  expect(opened[0].close).toHaveBeenCalled();
+  expect(store.getSession(s.id)!.status).toBe('stopped');
+  expect(store.listEvents(s.id).at(-1)!.event).toEqual({ kind: 'note', text: 'You took over in the terminal.' });
+  return expect(asked).resolves.toBe('deny');
+});
+
+test('take over refuses a session that never started', () => {
+  const { project, mgr } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  expect(() => mgr.takeOver(s.id)).toThrow(/hasn't started yet/);
+});
+
+test('hand back makes the session idle and the next message resumes it', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'session_started', nativeId: 'n1', model: 'm' });
+  mgr.takeOver(s.id);
+  mgr.handBack(s.id);
+  expect(store.getSession(s.id)!.status).toBe('idle');
+  expect(store.listEvents(s.id).at(-1)!.event.kind).toBe('note');
+  mgr.send(s.id, 'carry on');
+  expect(opened.at(-1)!.opts.resumeId).toBe('n1');
+});
+
+test('while taken over, messages are kept but never wake the agent; hand back lets them through again', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'session_started', nativeId: 'n1', model: 'm' });
+  mgr.takeOver(s.id);
+  const before = opened.length;
+  mgr.deliver(s.id, 'Lea', 'Review: changes needed', { wake: true });
+  expect(opened.length).toBe(before);
+  expect(store.listEvents(s.id).at(-1)!.event).toMatchObject({ kind: 'message_in', from: 'Lea' });
+  expect(() => mgr.send(s.id, 'hello')).toThrow(/took over/);
+  mgr.handBack(s.id);
+  mgr.deliver(s.id, 'Lea', 'again', { wake: true });
+  expect(opened.length).toBe(before + 1);
+});
+
+test('a session left taken over by a restart comes back idle', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'session_started', nativeId: 'n1', model: 'm' });
+  mgr.takeOver(s.id);
+  mgr.recoverOnStartup();
+  expect(store.getSession(s.id)!.status).toBe('idle');
+});

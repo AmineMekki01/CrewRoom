@@ -63,7 +63,7 @@ export function deniedGitCommand(command: string): string | null {
  * shared .git a commit or rebase on its own branch needs. The user's branches (every local branch outside swarm/),
  * the main checkout's HEAD and index, tags, packed refs, config and hooks are denied.
  */
-export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir: string; tmpDir: string; userBranches: string[] }): SandboxSettings {
+export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir: string; tmpDir: string; userBranches: string[]; noRefs?: boolean }): SandboxSettings {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
@@ -72,13 +72,36 @@ export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir
     filesystem: {
       allowWrite: [
         o.worktree, o.tmpDir, '~/.npm', '~/.cache',
-        `${o.gitDir}/objects`, `${o.gitDir}/logs`, o.worktreeGitDir, `${o.gitDir}/refs/heads/swarm`,
+        `${o.gitDir}/objects`, `${o.gitDir}/logs`, o.worktreeGitDir, ...(o.noRefs ? [] : [`${o.gitDir}/refs/heads/swarm`]),
       ],
       // Claude Code makes a worktree's main .git writable on its own (git needs it), so allow-lists can't protect
       // the user's branches; explicit denies do (deny wins; verified live).
       denyWrite: [
         `${o.gitDir}/hooks`, `${o.gitDir}/config`, `${o.gitDir}/packed-refs`, `${o.gitDir}/refs/tags`,
         `${o.gitDir}/HEAD`, `${o.gitDir}/index`, ...o.userBranches.map((b) => `${o.gitDir}/refs/heads/${b}`),
+        ...(o.noRefs ? [`${o.gitDir}/refs`] : []), // QA never commits: no branch of anyone's is writable
+      ],
+    },
+  };
+}
+
+/**
+ * Sandbox for a reviewer: it may read everything and run read-only commands without asking, but write only its
+ * scratch folder. The worktree it reviews is denied explicitly, because Claude Code makes the working folder writable.
+ */
+export function reviewSandbox(o: { worktree: string; tmpDir: string; gitDir: string; worktreeGitDir: string }): SandboxSettings {
+  return {
+    enabled: true,
+    autoAllowBashIfSandboxed: true,
+    allowUnsandboxedCommands: false,
+    network: { allowedDomains: [] },
+    filesystem: {
+      allowWrite: [o.tmpDir],
+      // Claude Code makes the cwd and its repo's .git writable on its own: deny the whole shared git data explicitly,
+      // since the app later runs .git/hooks and .git/config outside any sandbox.
+      denyWrite: [
+        o.worktree, o.worktreeGitDir, `${o.gitDir}/hooks`, `${o.gitDir}/config`, `${o.gitDir}/HEAD`, `${o.gitDir}/index`,
+        `${o.gitDir}/packed-refs`, `${o.gitDir}/refs`, `${o.gitDir}/objects`, `${o.gitDir}/info`,
       ],
     },
   };

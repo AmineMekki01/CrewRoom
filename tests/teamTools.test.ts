@@ -21,6 +21,10 @@ function setup(over: Partial<TeamPort> = {}) {
     readMessages: () => [],
     askHuman: () => 1,
     proposeFeatures: () => ({}) as any,
+    submitVerdict: async () => ({}) as any,
+    startApp: async () => 'http://localhost:4100',
+    stopApp: () => undefined,
+    appLogs: () => '',
     ...over,
   };
   const ctx = (o: Partial<ToolCtx>): ToolCtx => ({ team, sessionId: 1, character: 'Amine', role: 'dev', projectId: p.id, ticketId: null, ...o });
@@ -69,7 +73,7 @@ test('crewServer exposes the crew tool names', () => {
   const { ctx } = setup();
   const s = crewServer(ctx({}));
   expect(s.name).toBe('crew');
-  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features']);
+  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features', 'submit_review', 'start_app', 'stop_app', 'app_logs']);
 });
 
 test('send_message uses the caller as sender and its ticket by default', async () => {
@@ -104,4 +108,36 @@ test('only the ideation lead can propose features', async () => {
   expect(await handlers.propose_features(ctx({ role: 'dev' }), { features })).toMatch(/^Error: only the lead of an ideation run/);
   expect(await handlers.propose_features(ctx({ role: 'ideator', character: 'Lea', sessionId: 9 }), { features })).toMatch(/1 feature/);
   expect(got[0]).toEqual([expect.any(Number), 9, features]);
+});
+
+test('only reviewer and qa can submit a review', async () => {
+  const got: unknown[] = [];
+  const { ctx } = setup({ submitVerdict: async (...a: unknown[]) => { got.push(a); return {} as any; } });
+  expect(await handlers.submit_review(ctx({ role: 'dev', ticketId: 1 }), { verdict: 'approved', notes: '' })).toMatch(/^Error: only the reviewer or QA/);
+  expect(await handlers.submit_review(ctx({ role: 'reviewer', character: 'Lea', ticketId: 1 }), { verdict: 'approved', notes: 'good' }))
+    .toMatch(/posted on the PR/);
+  expect(got).toHaveLength(1);
+});
+
+test('submit_review passes scenarios through', async () => {
+  const got: any[] = [];
+  const { ctx } = setup({ submitVerdict: async (_c: unknown, v: unknown) => { got.push(v); return {} as any; } });
+  await handlers.submit_review(ctx({ role: 'qa', character: 'Kai', ticketId: 1 }), { verdict: 'changes_needed', notes: 'broken', scenarios_passed: 3, scenarios_total: 5 });
+  expect(got[0]).toEqual({ ok: false, notes: 'broken', scenarios: { passed: 3, total: 5 } });
+});
+
+test('a verdict error comes back as text', async () => {
+  const { ctx } = setup({ submitVerdict: async () => { throw new Error("#1 isn't waiting for a review right now."); } });
+  expect(await handlers.submit_review(ctx({ role: 'reviewer', ticketId: 1 }), { verdict: 'approved', notes: '' })).toBe("Error: #1 isn't waiting for a review right now.");
+});
+
+test('start_app needs an app command, and only devs and QA run apps', async () => {
+  const { ctx } = setup({ startApp: async () => { throw new Error("the app command isn't set. Ask the user (ask_human) to set it on the Board."); } });
+  expect(await handlers.start_app(ctx({ role: 'dev', ticketId: 1 }), {})).toMatch(/^Error: the app command isn't set/);
+  expect(await handlers.start_app(ctx({ role: 'lead' }), {})).toMatch(/^Error: only devs and QA/);
+});
+
+test('start_app returns the URL to open', async () => {
+  const { ctx } = setup({ startApp: async () => 'http://localhost:4105' });
+  expect(await handlers.start_app(ctx({ role: 'qa', ticketId: 1 }), {})).toMatch(/http:\/\/localhost:4105/);
 });

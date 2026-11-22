@@ -8,13 +8,18 @@ export type SwarmEvent =
   | { kind: 'rate_limit'; status: 'allowed' | 'allowed_warning' | 'rejected'; limitType?: string; utilization?: number; resetsAt?: number }
   | { kind: 'permission'; requestId: string; toolName: string; input: unknown; decision?: 'allow' | 'deny' }
   | { kind: 'message_in'; from: string; text: string }
+  | { kind: 'note'; text: string }
   | { kind: 'error'; text: string };
 
-export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number }
+export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null }
 
-export type TicketStatus = 'planned' | 'approved' | 'in_progress' | 'in_review' | 'merged' | 'blocked';
+export type TicketStatus =
+  | 'planned' | 'approved' | 'in_progress' | 'changes_needed' | 'in_review' | 'in_qa' | 'ready_to_merge' | 'merged' | 'blocked';
+
+/** A reviewer's or QA's verdict on a ticket's PR. */
+export interface Verdict { by: string; step: 'review' | 'qa'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
-export type Role = 'lead' | 'dev' | 'ideator' | 'helper';
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa';
 
 export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
 
@@ -43,6 +48,12 @@ export interface Ticket {
   branch: string | null;
   worktree: string | null;
   port: number | null;
+  issue: number | null;
+  pr: number | null;
+  reviewer: string | null;
+  qa: string | null;
+  failures: number;
+  verdicts: Verdict[];
   createdAt: number;
   updatedAt: number;
 }
@@ -144,6 +155,11 @@ export interface SwarmApi {
   setMaxConcurrent(projectId: number, n: number): Promise<Project>;
   /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
   merge(ticketId: number): Promise<boolean>;
+  setDevCommand(projectId: number, command: string): Promise<Project>;
+  /** Opens a GitHub link in the browser (only https://github.com/ links). */
+  openExternal(url: string): Promise<void>;
+  /** Checks GitHub now for merged or closed PRs. */
+  pollGitHub(projectId: number): Promise<void>;
   /** Try a blocked ticket again (wakes its dev with the note, or puts it back in the queue). */
   retryTicket(ticketId: number, note?: string): Promise<Ticket>;
   /** Asks to confirm, then removes the ticket's worktree, branch and session and frees its dependents. */
@@ -170,6 +186,10 @@ export interface SwarmApi {
   dismissProposal(proposalId: number): Promise<void>;
   onProposal(cb: (p: Proposal) => void): Unsubscribe;
   onOpen(cb: (target: { projectId: number; ticketId: number | null; sessionId: number | null }) => void): Unsubscribe;
+  /** Stops the agent and opens its Claude session in a terminal; returns that terminal. */
+  takeOver(sessionId: number): Promise<{ ptyId: string; title: string }>;
+  /** Closes the take-over terminal and lets the agent continue. */
+  handBack(sessionId: number, ptyId: string): Promise<void>;
   pty: {
     spawn(cwd: string): Promise<string>;
     write(id: string, data: string): Promise<void>;

@@ -4,10 +4,12 @@ import * as pty from 'node-pty';
 
 const terms = new Map<string, pty.IPty>();
 
-export function spawnPty(cwd: string, onData: (id: string, d: string) => void, onExit: (id: string, code: number) => void): string {
+/** A login shell in `cwd`; with `command`, the shell runs that command instead (built by main, never by the page). */
+export function spawnPty(cwd: string, onData: (id: string, d: string) => void, onExit: (id: string, code: number) => void, command?: string): string {
   const id = randomUUID();
   const shell = process.env.SHELL || (os.platform() === 'win32' ? 'powershell.exe' : '/bin/zsh');
-  const t = pty.spawn(shell, os.platform() === 'win32' ? [] : ['-l'], {
+  const args = os.platform() === 'win32' ? [] : command ? ['-l', '-c', command] : ['-l'];
+  const t = pty.spawn(shell, args, {
     name: 'xterm-256color', cwd, cols: 100, rows: 24, env: process.env as Record<string, string>,
   });
   t.onData((d) => onData(id, d));

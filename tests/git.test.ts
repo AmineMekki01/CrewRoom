@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   GitLock, gitState, setupRepo, createWorktree, removeWorktree, branchStatus, mergeBranch, installHooks, HOOK_MARK,
+  shareNodeModules, createDetachedWorktree, pullFastForward,
 } from '../src/core/git';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'crew-git-'));
@@ -138,4 +139,62 @@ test('a project that sets core.hooksPath gets a note instead of a false "install
   const r = await installHooks(dir);
   expect(r.installed).toBe(false);
   expect(r.note).toMatch(/core\.hooksPath/);
+});
+
+test('cloned node_modules are a real folder and don\'t make the worktree dirty', async () => {
+  const dir = await repo();
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
+  git(dir, ['add', '.gitignore']);
+  git(dir, ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'ignore']);
+  fs.mkdirSync(path.join(dir, 'node_modules', 'x'), { recursive: true });
+  const wt = path.join(tmp(), 'w');
+  await createWorktree(dir, wt, 'swarm/1-x', 'main');
+  expect(await shareNodeModules(dir, wt)).toBe(true);
+  // A real folder (an APFS clone), not a symlink: bundlers like Metro follow links back into the project folder.
+  expect(fs.lstatSync(path.join(wt, 'node_modules')).isSymbolicLink()).toBe(false);
+  expect(fs.statSync(path.join(wt, 'node_modules')).isDirectory()).toBe(true);
+  expect(fs.existsSync(path.join(wt, 'node_modules', 'x'))).toBe(true);
+  expect((await branchStatus(wt, 'main', 'swarm/1-x')).dirty).toBe(false);
+  expect(await shareNodeModules(dir, wt)).toBe(false); // already there
+});
+
+test('no node_modules in the project: nothing linked', async () => {
+  const dir = await repo();
+  const wt = path.join(tmp(), 'w');
+  await createWorktree(dir, wt, 'swarm/1-x', 'main');
+  expect(await shareNodeModules(dir, wt)).toBe(false);
+  expect(fs.existsSync(path.join(wt, 'node_modules'))).toBe(false);
+});
+
+test('detached QA worktree sits at the branch tip and leaves the branch free', async () => {
+  const dir = await repo();
+  const wt = path.join(tmp(), 'w');
+  await createWorktree(dir, wt, 'swarm/1-x', 'main');
+  commitIn(wt, 'b.txt');
+  const qa = path.join(tmp(), 'qa');
+  await createDetachedWorktree(dir, qa, 'swarm/1-x');
+  expect(git(qa, ['rev-parse', 'HEAD'])).toBe(git(wt, ['rev-parse', 'HEAD']));
+  expect(() => git(qa, ['symbolic-ref', '-q', 'HEAD'])).toThrow();
+  commitIn(wt, 'c.txt'); // the dev can keep committing on its branch
+  await createDetachedWorktree(dir, qa, 'swarm/1-x'); // recreated at the new tip
+  expect(fs.existsSync(path.join(qa, 'c.txt'))).toBe(true);
+});
+
+test('pullFastForward updates a clean checkout, and refuses with a note when dirty or on another branch', async () => {
+  const dir = await repo();
+  const origin = tmp();
+  git(origin, ['init', '-q', '--bare', '-b', 'main']);
+  git(dir, ['remote', 'add', 'origin', origin]);
+  git(dir, ['push', '-q', 'origin', 'main']);
+  const other = tmp();
+  git(other, ['clone', '-q', origin, '.']);
+  commitIn(other, 'merged.txt');
+  git(other, ['push', '-q', 'origin', 'main']);
+  expect(await pullFastForward(dir, 'main')).toEqual({ updated: true });
+  expect(fs.existsSync(path.join(dir, 'merged.txt'))).toBe(true);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'local edit');
+  expect(await pullFastForward(dir, 'main')).toMatchObject({ updated: false, note: expect.stringMatching(/uncommitted changes/) });
+  git(dir, ['checkout', '-q', '--', 'a.txt']);
+  git(dir, ['checkout', '-q', '-b', 'mine']);
+  expect(await pullFastForward(dir, 'main')).toMatchObject({ updated: false, note: expect.stringMatching(/mine is checked out/) });
 });
