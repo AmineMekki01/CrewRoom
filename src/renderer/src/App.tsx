@@ -275,7 +275,7 @@ export function App() {
                 onResume={(id) => attempt(() => swarm.resume(id))}
                 onPermission={(rid, d) => attempt(() => swarm.resolvePermission(rid, d))}
                 onOpen={(i) => {
-                  if (i.kind === 'plan' && i.text.includes('feature')) { setProjectId(i.projectId); setView('proposal'); return; }
+                  if (i.kind === 'proposal') { setProjectId(i.projectId); setView('proposal'); return; }
                   setOpenTarget({ projectId: i.projectId, ticketId: i.ticketId, sessionId: i.kind === 'plan' || i.kind === 'review' ? null : i.sessionIds[0] ?? null });
                 }}
               />

@@ -78,3 +78,40 @@ test('items are per project, and stale permission items are cleared on restart',
   team.recover();
   expect(team.inbox(projectId)).toEqual([]);
 });
+
+async function ready(team: any, store: any, ticketId: number) {
+  const wt = store.getTicket(ticketId)!.worktree!;
+  fs.writeFileSync(path.join(wt, `f${Date.now()}.txt`), 'x');
+  git(wt, ['add', '-A']);
+  git(wt, ['commit', '-qm', 'x']);
+}
+
+test('marking a ticket ready twice gives one review item', async () => {
+  const { team, store, projectId, twoDevs } = await crew();
+  const { a } = await twoDevs();
+  await ready(team, store, a.id);
+  await team.setTicketStatus(a.id, 'in_review', 'done', 'Amine');
+  await team.setTicketStatus(a.id, 'in_review', 'done again', 'Amine');
+  expect(team.inbox(projectId).filter((i) => i.kind === 'review')).toHaveLength(1);
+});
+
+test('blocked after ready replaces the review item; ready after blocked closes the alert', async () => {
+  const { team, store, projectId, twoDevs } = await crew();
+  const { a } = await twoDevs();
+  await ready(team, store, a.id);
+  await team.setTicketStatus(a.id, 'in_review', 'done', 'Amine');
+  await team.setTicketStatus(a.id, 'blocked', 'found a bug', 'Amine');
+  expect(team.inbox(projectId).map((i) => i.kind)).toEqual(['alert']);
+  await team.setTicketStatus(a.id, 'in_review', 'fixed', 'Amine');
+  expect(team.inbox(projectId).map((i) => i.kind)).toEqual(['review']);
+});
+
+test('a ticket plan does not close an open proposal', async () => {
+  const { team, projectId, draft } = await crew();
+  const run = team.startImprove(projectId, 'Lea', [], 'q');
+  team.proposeFeatures(projectId, run.lead.id, [{ title: 'Search', problem: 'p', approach: 'a', effort: 'S', risks: 'r' }]);
+  const lead = team.startPlan(projectId, 'Lea', 'something else');
+  team.proposePlan(projectId, lead.id, [draft('a')]);
+  team.approvePlan(projectId);
+  expect(team.inbox(projectId).map((i) => i.kind)).toEqual(['proposal']);
+});
