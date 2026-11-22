@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
-import { Pipeline, QA_PORT_OFFSET, qaWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
+import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
@@ -597,8 +597,9 @@ export class Team extends EventEmitter implements TeamPort {
     const t = ctx.ticketId != null ? this.store.getTicket(ctx.ticketId) : undefined;
     if (!t?.worktree || t.port == null) throw new Error('You have no ticket with a worktree to run.');
     const p = this.project(t.projectId);
-    const qa = ctx.role === 'qa';
-    return { key: `${t.id}-${qa ? 'qa' : 'dev'}`, cwd: qa ? qaWorktree(this.o.home, t) : t.worktree, port: t.port + (qa ? QA_PORT_OFFSET : 0), p };
+    if (ctx.role === 'qa') return { key: `${t.id}-qa`, cwd: qaWorktree(this.o.home, t), port: t.port + QA_PORT_OFFSET, p };
+    if (ctx.role === 'reviewer') return { key: `${t.id}-review`, cwd: reviewWorktree(this.o.home, t), port: t.port + REVIEW_PORT_OFFSET, p };
+    return { key: `${t.id}-dev`, cwd: t.worktree, port: t.port, p };
   }
 
   rosterText(projectId: number): string {
@@ -623,20 +624,20 @@ export class Team extends EventEmitter implements TeamPort {
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
     }
-    if (s.role === 'reviewer' && ticket?.worktree) {
+    if (s.role === 'reviewer' && ticket?.worktree && s.cwd && s.cwd !== ticket.worktree) {
       const review = this.browserTools(ticket, 'review');
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
       fs.mkdirSync(tmpDir, { recursive: true });
       return {
-        cwd: ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
         sandbox: (() => {
-          const dirs = gitDirsSync(ticket.worktree!, p.defaultBranch ?? 'main');
-          return reviewSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own });
+          const own = gitDirsSync(s.cwd!, p.defaultBranch ?? 'main');
+          return reviewSandbox({ worktree: ticket.worktree!, ownCopy: s.cwd!, ownGitDir: own.own, tmpDir, gitDir: own.common });
         })(),
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         // A branch that never exists: the hooks then refuse every ref change from this session.
-        env: { TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-review`, ...(review ? { CREWROOM_PROOF_DIR: review.proofDir } : {}) },
+        env: { PORT: String(ticket.port! + REVIEW_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-review`, ...(review ? { CREWROOM_PROOF_DIR: review.proofDir } : {}) },
         ...(review ? { mcpServers: { ...mcpServers, ...review.mcpServers }, allowedTools: review.allowedTools } : {}),
       };
     }

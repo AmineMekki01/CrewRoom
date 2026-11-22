@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -18,6 +21,8 @@ export interface GitHub {
   mergePr(projectPath: string, pr: number): Promise<void>;
   closePr(projectPath: string, pr: number, comment: string): Promise<void>;
   editPr(projectPath: string, pr: number, body: string): Promise<void>;
+  /** A GitHub review (event COMMENT: agents push as the user, who can't approve their own PR) with line comments. */
+  review(projectPath: string, repo: string, pr: number, r: { body: string; comments: { path: string; line: number; body: string }[] }): Promise<void>;
 }
 
 const run = promisify(execFile);
@@ -63,6 +68,16 @@ export function ghCli(exec: Exec = defaultExec): GitHub {
       return { state: j.state, mergeable: j.mergeable };
     },
     mergePr: async (p, pr) => void (await gh(p, 'pr', 'merge', String(pr), '--merge')),
+    review: async (p, repo, pr, r) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-review-'));
+      const file = path.join(dir, 'review.json');
+      fs.writeFileSync(file, JSON.stringify({ body: r.body, event: 'COMMENT', comments: r.comments.map((c) => ({ path: c.path, line: c.line, side: 'RIGHT', body: c.body })) }));
+      try {
+        await gh(p, 'api', '--method', 'POST', `repos/${repo}/pulls/${pr}/reviews`, '--input', file);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
     editPr: async (p, pr, body) => void (await gh(p, 'pr', 'edit', String(pr), '--body', body)),
     closePr: async (p, pr, comment) => void (await gh(p, 'pr', 'close', String(pr), '--delete-branch', '--comment', comment)),
   };

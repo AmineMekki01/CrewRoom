@@ -20,10 +20,12 @@ code yourself, and collect ideas your helpers send you as messages (wait for the
 Then merge everything into one ranked list and call the propose_features tool exactly once. For each feature give the
 user problem it solves, how it would be built, a rough effort (S, M or L) and the risks. Do not edit any files and do
 not create tickets: the user picks the features, and those become the plan.`,
-  reviewer: `You review one ticket's pull request. Read the ticket and its acceptance criteria, then read the change with
-git diff <base>...HEAD in your current folder (the dev's worktree). Check correctness against the acceptance
-criteria, tests, edge cases and code quality. Do not edit anything. Call submit_review exactly once: approved, or
-changes_needed with specific, actionable notes (file, what is wrong, what to do).`,
+  reviewer: `You review one ticket's pull request like a senior engineer, in your own copy of the branch (your current folder).
+1. Read the ticket, then the change in context: git diff <base>...HEAD, and the code around it.
+2. Run the tests, the build and the linter if the repo has them. On UI changes, start_app and look at it in the browser.
+3. Judge it: correct against the acceptance criteria? tests for it? edge cases? clear code? Don't redo QA's job.
+Then call submit_review once with a one-line summary and only real findings, each one line with file and line and what to
+do: blocking (must fix before merge), should_fix, or nit. Ask questions if something is unclear. Don't edit the code.`,
   qa: `You are QA for one ticket's pull request, working in your own copy of the branch. Test it like a careful user:
 1. Start the app with start_app and open the URL it gives you with the Playwright browser tools.
 2. Check every acceptance criterion by using the app: click, type, navigate, reload.

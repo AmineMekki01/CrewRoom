@@ -40,7 +40,7 @@ test('dev done pushes, opens a PR that closes the issue, and starts the reviewer
   expect((pr.args[1] as any).body).toMatch(/## What changed\nBuilt it[\s\S]*## Acceptance criteria[\s\S]*- \[ \] works[\s\S]*Closes #\d+/);
   expect(t).toMatchObject({ status: 'in_review', pr: expect.any(Number) });
   const r = c.sessionOf(t.id, 'reviewer')!;
-  expect(r).toMatchObject({ character: 'Lea', cwd: t.worktree });
+  expect(r).toMatchObject({ character: 'Lea', cwd: expect.stringMatching(/-review$/) });
   const ro = c.opened.at(-1)!.opts;
   expect(ro.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit']));
   expect(ro.sandbox!.filesystem!.denyWrite).toContain(t.worktree);
@@ -461,5 +461,74 @@ describe('the dev proves it works', () => {
     await c.team.startApp({ team: c.team, sessionId: 1, character: 'Amine', role: 'dev', projectId: c.projectId, ticketId: c.t.id });
     c.apps.stopAll();
     expect(c.store.getTicket(c.t.id)!.appRound).toBe(1);
+  });
+});
+
+describe('a real review', () => {
+  const findings = (sev: string[]) => sev.map((severity, i) => ({ severity: severity as any, file: 'App.js', line: 10 + i, text: `issue ${i}` }));
+
+  test('the reviewer gets its own copy and can run the app', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    const r = c.sessionOf(t.id, 'reviewer')!;
+    expect(fs.existsSync(path.join(r.cwd!, 'a.txt'))).toBe(true);
+    expect(git(r.cwd!, ['rev-parse', 'HEAD'])).toBe(git(t.worktree!, ['rev-parse', 'HEAD']));
+    const ro = c.opened.at(-1)!.opts;
+    const common = fs.realpathSync(path.join(c.proj, '.git'));
+    expect(ro.sandbox!.filesystem!.allowWrite).toContain(r.cwd);
+    expect(ro.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([t.worktree, `${common}/refs`, `${common}/hooks`]));
+    c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
+    const url = await c.team.startApp({ team: c.team, sessionId: r.id, character: 'Lea', role: 'reviewer', projectId: c.projectId, ticketId: t.id });
+    try {
+      expect(url).toBe(`http://localhost:${t.port! + 7}`);
+      expect(fs.realpathSync(await (await fetch(url)).text())).toBe(fs.realpathSync(r.cwd!));
+    } finally { c.apps.stopAll(); }
+  });
+
+  test('a review with a blocking finding sends work back; nits alone approve', async () => {
+    const c = await ghCrew();
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'Small and clean.', findings: findings(['nit', 'should_fix']) });
+    expect(t.status).toBe('in_qa');
+    const c2 = await ghCrew();
+    let t2 = await c2.done();
+    t2 = await c2.team.pipeline.verdict(t2.id, reviewer(c2, t2), { summary: 'Breaks empty notes.', findings: findings(['blocking']) });
+    expect(t2.status).toBe('changes_needed');
+  });
+
+  test('the review body follows the format, and findings with a line become line comments', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    await c.team.pipeline.verdict(t.id, reviewer(c, t), {
+      summary: 'Looks good, one thing before merge.',
+      findings: [
+        { severity: 'blocking', file: 'App.js', line: 42, text: 'Empty query still shows ×; check trim().' },
+        { severity: 'nit', text: 'Name the handler onClearSearch.' },
+      ],
+      questions: ['Should Reminders get the same button?'],
+    });
+    const [call] = c.github.called('review');
+    const [, repo, pr, r] = call.args as [string, string, number, { body: string; comments: unknown[] }];
+    expect([repo, pr]).toEqual(['me/notes', t.pr]);
+    expect(r.body).toBe([
+      '🔍 Review by Lea: ❌ changes needed',
+      'Looks good, one thing before merge.',
+      '',
+      '**Blocking** · App.js:42 — Empty query still shows ×; check trim().',
+      '**Nit** — Name the handler onClearSearch.',
+      '',
+      '**Questions**',
+      '- Should Reminders get the same button?',
+    ].join('\n'));
+    expect(r.comments).toEqual([{ path: 'App.js', line: 42, body: '**Blocking**: Empty query still shows ×; check trim().' }]);
+    expect(c.github.called('comment')).toEqual([]);
+  });
+
+  test('review falls back to a plain comment when line comments are rejected', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    c.github.failNext('review');
+    await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'One issue.', findings: findings(['should_fix']) });
+    expect(c.github.called('comment').at(-1)!.args[2]).toMatch(/^🔍 Review by Lea: ✅ approved\nOne issue\.\n\n\*\*Should fix\*\* · App\.js:10 — issue 0/);
   });
 });

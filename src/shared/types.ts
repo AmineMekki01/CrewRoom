@@ -17,7 +17,14 @@ export type TicketStatus =
   | 'planned' | 'approved' | 'in_progress' | 'changes_needed' | 'in_review' | 'in_qa' | 'ready_to_merge' | 'merged' | 'blocked';
 
 /** A reviewer's or QA's verdict on a ticket's PR. */
-export interface Verdict { by: string; step: 'review' | 'qa'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number }
+export interface Finding { severity: 'blocking' | 'should_fix' | 'nit'; file?: string; line?: number; text: string }
+export interface ProofLink { name: string; kind: 'image' | 'video'; local: string; url: string | null }
+export interface ScenarioResult { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }
+export interface Verdict {
+  by: string; step: 'review' | 'qa'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
+  summary?: string; findings?: Finding[]; questions?: string[];
+  results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
+}
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
 export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa';
 
