@@ -23,7 +23,8 @@ user problem it solves, how it would be built, a rough effort (S, M or L) and th
 not create tickets: the user picks the features, and those become the plan.`,
   reviewer: `You review one ticket's pull request like a senior engineer, in your own copy of the branch (your current folder).
 1. Read the ticket, then the change in context: git diff <base>...HEAD, and the code around it.
-2. Run the tests, the build and the linter if the repo has them. On UI changes, start_app and look at it in the browser.
+2. start_app and look at the change in the browser (required before your verdict). Run the tests, the build and the
+   linter if the repo has them.
 3. Judge it: correct against the acceptance criteria? tests for it? edge cases? clear code? Don't redo QA's job.
 Then call submit_review once with a one-line summary and only real findings, each one line with file and line and what to
 do: blocking (must fix before merge), should_fix, or nit. Ask questions if something is unclear. Don't edit the code.`,

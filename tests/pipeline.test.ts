@@ -24,6 +24,7 @@ async function ghCrew() {
 
 const reviewer = (c: any, t: any) => {
   const s = c.sessionOf(t.id, 'reviewer');
+  c.team.reviewerRan.add(`${t.id}:${c.store.getTicket(t.id).round}`); // as if the reviewer ran the app
   return { sessionId: s.id, character: s.character, role: 'reviewer' as const };
 };
 const qa = (c: any, t: any) => {
@@ -587,4 +588,17 @@ describe('QA reports', () => {
     expect(ok.status).toBe('ready_to_merge');
     expect(ok.verdicts.at(-1)).toMatchObject({ ok: true, scenarios: { passed: 1, total: 1 }, results: [results[0]] });
   });
+});
+
+test('a reviewer must run the app before reviewing, when the project can run it', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"`);
+  const r = reviewer(c, t);
+  c.team.reviewerRan.clear();
+  await expect(c.team.pipeline.verdict(t.id, r, { summary: 'Fine.', findings: [] })).rejects.toThrow('Run the app first (start_app) and look at the change, then review.');
+  await c.team.startApp({ team: c.team, sessionId: r.sessionId, character: 'Lea', role: 'reviewer', projectId: c.projectId, ticketId: t.id });
+  c.apps.stopAll();
+  t = await c.team.pipeline.verdict(t.id, r, { summary: 'Fine.', findings: [] });
+  expect(t.status).toBe('in_qa');
 });
