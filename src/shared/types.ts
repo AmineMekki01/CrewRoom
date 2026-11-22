@@ -144,6 +144,10 @@ export interface SwarmApi {
   setMaxConcurrent(projectId: number, n: number): Promise<Project>;
   /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
   merge(ticketId: number): Promise<boolean>;
+  /** Try a blocked ticket again (wakes its dev with the note, or puts it back in the queue). */
+  retryTicket(ticketId: number, note?: string): Promise<Ticket>;
+  /** Asks to confirm, then removes the ticket's worktree, branch and session and frees its dependents. */
+  abandonTicket(ticketId: number): Promise<boolean>;
   onTicket(cb: (t: Ticket) => void): Unsubscribe;
   onTicketDeleted(cb: (id: number) => void): Unsubscribe;
   onProject(cb: (p: Project) => void): Unsubscribe;

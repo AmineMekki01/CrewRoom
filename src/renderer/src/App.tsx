@@ -232,6 +232,8 @@ export function App() {
             onSave={(patch) => attempt(() => swarm.editTicket(ticket.id, patch))}
             onDelete={() => { setTicketId(null); attempt(() => swarm.deleteTicket(ticket.id)); }}
             onMerge={() => attempt(() => swarm.merge(ticket.id))}
+            onRetry={(note) => attempt(() => swarm.retryTicket(ticket.id, note))}
+            onAbandon={async () => { if (await attempt(() => swarm.abandonTicket(ticket.id))) setTicketId(null); }}
             onOpenSession={openSession}
             onClose={() => setTicketId(null)}
           />

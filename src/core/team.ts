@@ -365,6 +365,45 @@ export class Team extends EventEmitter implements TeamPort {
     return new Error(`${list} conflict${files.length === 1 ? 's' : ''} with ${p.defaultBranch}, so the merge was undone. #${t.id} was sent back to ${t.assignee} to update the branch; it comes back to you when ready.`);
   }
 
+  /**
+   * A blocked ticket, tried again: a dev that blocked itself is woken with your note; a ticket that never started
+   * goes back in the queue.
+   */
+  retryTicket(ticketId: number, note?: string): Ticket {
+    const t = this.ticket(ticketId);
+    if (t.status !== 'blocked') throw new Error('Only blocked tickets can be retried.');
+    this.resolveTicketItems(t.id);
+    const s = this.store.sessionForTicket(t.id);
+    if (s && t.worktree && fs.existsSync(t.worktree)) {
+      const updated = this.store.updateTicket(t.id, { status: 'in_progress', notes: '' });
+      this.emit('ticket', updated);
+      this.mgr.deliver(s.id, USER, `Please try again on your ticket.${note?.trim() ? ` ${note.trim()}` : ''} If something is still missing, block it again and say exactly what.`, { wake: true });
+      return updated;
+    }
+    const updated = this.store.updateTicket(t.id, { status: 'approved', notes: '', worktree: null, branch: null, port: null });
+    this.emit('ticket', updated);
+    void this.tick(t.projectId);
+    return updated;
+  }
+
+  /** Gives up on a started ticket: ends its session, removes its worktree and branch, and frees its dependents. */
+  async abandonTicket(ticketId: number): Promise<void> {
+    const t = this.ticket(ticketId);
+    if (t.status === 'planned' || t.status === 'merged') throw new Error('Delete planned tickets from the plan; merged tickets are done.');
+    const p = this.project(t.projectId);
+    const s = this.store.sessionForTicket(t.id);
+    if (s) this.mgr.close(s.id);
+    await this.lock(p.id).run(async () => {
+      if (t.worktree && t.branch) await removeWorktree(p.path, t.worktree, t.branch).catch((e) => console.error('abandon cleanup:', e));
+    });
+    fs.rmSync(path.join(this.o.home, 'tmp', String(p.id), String(t.id)), { recursive: true, force: true, maxRetries: 3 });
+    this.resolveTicketItems(t.id);
+    this.store.deleteTicket(t.id);
+    this.emit('ticketDeleted', t.id);
+    for (const o of this.store.listTickets(p.id)) this.emit('ticket', o);
+    void this.tick(p.id);
+  }
+
   /** The scheduler: starts approved tickets whose dependencies are merged, up to the project's limit. */
   tick(projectId: number): Promise<void> {
     const next = (this.ticks.get(projectId) ?? Promise.resolve()).then(() => this.dispatch(projectId));
@@ -395,6 +434,11 @@ export class Team extends EventEmitter implements TeamPort {
     const s = this.store.sessionForTicket(t.id);
     this.addItem({ projectId: t.projectId, kind: 'alert', sessionIds: s ? [s.id] : [], ticketId: t.id,
       text: `#${t.id} "${t.title}" is blocked: ${t.notes}` });
+  }
+
+  /** A ticket's state changed: its open review and alert items no longer apply. */
+  private resolveTicketItems(ticketId: number): void {
+    this.resolveWhere((i) => i.ticketId === ticketId && (i.kind === 'review' || i.kind === 'alert'));
   }
 
   private addItem(i: Parameters<Store['addInbox']>[0]): InboxItem {
