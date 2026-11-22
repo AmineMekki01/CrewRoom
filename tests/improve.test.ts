@@ -91,3 +91,10 @@ test('crew agents cannot reach other Claude Code sessions on the machine', async
   await twoDevs();
   for (const o of opened) expect(o.opts.disallowedTools).toEqual(expect.arrayContaining(['SendMessage', 'ListAgents']));
 });
+
+test('a helper that crashed does not hold the lead up', async () => {
+  const { team, opened, projectId } = await crew();
+  const run = team.startImprove(projectId, 'Lea', ['Nora'], 'q');
+  opened[1].opts.onEnd('process exited');
+  expect(() => team.proposeFeatures(projectId, run.lead.id, feats)).not.toThrow();
+});
