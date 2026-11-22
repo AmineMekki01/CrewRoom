@@ -214,3 +214,18 @@ export interface SwarmApi {
 }
 
 export type ClaudeAccount = { email?: string; subscriptionType?: string } | { error: string };
+
+export type NoteScope = 'project' | 'character' | 'user';
+export type NoteKind = 'work' | 'fix' | 'decision' | 'convention' | 'preference' | 'lesson';
+
+/** A memory note (spec §22): one fact, where it came from, and whether a newer note replaced it. */
+export interface MemoryNote {
+  id: number; projectId: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
+  sources: number[]; ticketId: number | null; supersededBy: number | null; createdAt: number; updatedAt: number;
+}
+export interface NoteInput {
+  scope: NoteScope; kind: NoteKind; text: string; projectId?: number | null; character?: string | null; sources?: number[]; ticketId?: number | null;
+}
+/** A piece of a session's history: events firstEvent..lastEvent. */
+export interface HistoryHit { chunkId: number; sessionId: number; character: string; firstEvent: number; lastEvent: number; text: string }
+export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
