@@ -23,15 +23,34 @@ Everything is in `~/.crewroom/` (set `CREWROOM_HOME` to use another folder):
 - `worktrees/<project>/<ticket>/`: each ticket's own copy of the code while a dev works on it
 - `tmp/<project>/<ticket>/`: each dev's scratch folder
 - `models/`: the small search model for memory (about 25 MB, downloaded once on first use)
+- `accounts/<id>/`: the login folder of each extra Claude account
+
+## Settings
+
+**Settings** (top of the sidebar) has two tabs.
+
+**Characters:** create, edit and delete characters in a form: name, roles, model, account and personality. A name
+can't change once created (sessions, tickets and memory use it), and a character working on an open ticket can't be
+deleted. Characters are plain files, so you can still edit them by hand (**Open the characters folder**).
+
+**Accounts:** the Claude accounts your crew runs on.
+- Account 1 is your terminal's `claude` login. **Add account** opens a terminal tab with a separate login folder:
+  type `/login`, sign in with the other account, then click **Done**.
+- Each account shows how much of its 5-hour and weekly limits is used (read every 2 minutes, no tokens), and has a
+  **cap** (default 90%) and an on/off switch.
+- A new session starts on the account with the most room. When its account reaches the cap, the agent moves to
+  another account at its next step and keeps its conversation. On a limit error it moves right away and resends its
+  last message. If every account is full, agents wait and the inbox says when the first one resets.
+- A character can be pinned to one account; it falls back to the others when that one is full.
 
 ## Characters
 
-Click **Edit** next to Characters to open the folder. One file per character:
+One file per character (Settings writes the same format):
 
 ```markdown
 ---
 name: Lea
-tool: claude-code   # codex and opencode arrive in Stage 5
+tool: claude-code   # codex and opencode arrive later
 model: sonnet       # optional: haiku is cheaper, opus is stronger
 roles: [lead]
 ---
@@ -123,4 +142,4 @@ work with it yourself. **Hand back** closes the tab and the agent continues from
 - The lead and helpers can't edit files.
 - Agent commits carry no tool co-author line.
 
-Not yet: Codex, OpenCode and switching between accounts (Stage 5).
+Not yet: Codex and OpenCode as agent tools (Stage 5b and 5c).
