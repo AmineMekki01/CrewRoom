@@ -9,7 +9,8 @@ import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
 import { AppRunner, detectDevCommand } from './apps';
-import { findBrowser, playwrightServer } from './browser';
+import { findBrowser, playwrightServer, type Browser } from './browser';
+import { evidenceDir, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
 import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
@@ -26,10 +27,7 @@ const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review'
 // Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work).
 const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa'];
 // Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
-// ponytail: browser found once per app run; restart Crewroom after installing one.
-const BROWSER = findBrowser();
-const browserTools = (ticketId: number): { mcpServers: Record<string, ReturnType<typeof playwrightServer>>; allowedTools: string[] } | null =>
-  BROWSER ? { mcpServers: { playwright: playwrightServer(BROWSER, `/tmp/crewroom-pw-${ticketId}`) }, allowedTools: ['mcp__playwright'] } : null;
+// ponytail: browser found once per app run (see Team's constructor); restart Crewroom after installing one.
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
@@ -67,10 +65,13 @@ export class Team extends EventEmitter implements TeamPort {
 
   readonly pipeline: Pipeline;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner }) {
+  readonly browser: Browser | null;
+
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
+    this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
     mgr.on('event', (se: StoredEvent) => this.watch(se));
     mgr.on('permission', (r: PermissionRequest) => {
@@ -343,6 +344,14 @@ export class Team extends EventEmitter implements TeamPort {
     }
   }
 
+  /** The browser server for a ticket's session, saving proof to that role's folder for the current round. */
+  private browserTools(t: Ticket, role: ProofRole) {
+    if (!this.browser) return null;
+    const proofDir = evidenceDir(this.o.home, t, role);
+    fs.mkdirSync(proofDir, { recursive: true });
+    return { mcpServers: { playwright: playwrightServer(this.browser, `/tmp/crewroom-pw-${t.id}`, proofDir) }, allowedTools: ['mcp__playwright'], proofDir };
+  }
+
   /** @internal Reviewer or QA for a ticket approved before those roles existed. */
   assignReviewers(t: Ticket): Ticket {
     if (t.reviewer && t.qa) return t;
@@ -600,6 +609,7 @@ export class Team extends EventEmitter implements TeamPort {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
     }
     if (s.role === 'reviewer' && ticket?.worktree) {
+      const review = this.browserTools(ticket, 'review');
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
       fs.mkdirSync(tmpDir, { recursive: true });
       return {
@@ -611,10 +621,12 @@ export class Team extends EventEmitter implements TeamPort {
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         // A branch that never exists: the hooks then refuse every ref change from this session.
-        env: { TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-review` },
+        env: { TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-review`, ...(review ? { CREWROOM_PROOF_DIR: review.proofDir } : {}) },
+        ...(review ? { mcpServers: { ...mcpServers, ...review.mcpServers }, allowedTools: review.allowedTools } : {}),
       };
     }
     if (s.role === 'qa' && ticket && s.cwd) {
+      const qaBrowser = this.browserTools(ticket, 'qa');
       const tmpDir = scratchFor(this.o.home, ticket, '-qa');
       fs.mkdirSync(tmpDir, { recursive: true });
       const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
@@ -624,16 +636,19 @@ export class Team extends EventEmitter implements TeamPort {
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
-        env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa` },
-        mcpServers: { ...mcpServers, ...browserTools(ticket.id)?.mcpServers },
-        allowedTools: browserTools(ticket.id)?.allowedTools ?? [],
+        env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
+        mcpServers: { ...mcpServers, ...qaBrowser?.mcpServers },
+        allowedTools: qaBrowser?.allowedTools ?? [],
       };
     }
     if (ticket?.worktree) {
       // A scratch folder outside the worktree, so quick checks never end up in the commit.
       const tmpDir = scratchDir!;
       fs.mkdirSync(tmpDir, { recursive: true });
-      const env: Record<string, string> = { PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir };
+      const devBrowser = p.githubRepo ? this.browserTools(ticket, 'dev') : null;
+      const env: Record<string, string> = {
+        PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
+      };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
       return {
         cwd: ticket.worktree,
@@ -647,8 +662,8 @@ export class Team extends EventEmitter implements TeamPort {
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
         env,
-        mcpServers: { ...mcpServers, ...(p.githubRepo ? browserTools(ticket.id)?.mcpServers : {}) },
-        allowedTools: p.githubRepo ? browserTools(ticket.id)?.allowedTools ?? [] : [],
+        mcpServers: { ...mcpServers, ...devBrowser?.mcpServers },
+        allowedTools: devBrowser?.allowedTools ?? [],
       };
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.

@@ -364,3 +364,19 @@ test('overlapping GitHub checks share one run', async () => {
   expect(c.github.called('prState').length - before).toBe(1);
   expect(c.store.getTicket(t.id)!.status).toBe('ready_to_merge');
 });
+
+test('dev, reviewer and QA each get their own proof folder for the round', async () => {
+  const c = await ghCrew();
+  const outDir = (o: any) => { const a = o.opts.mcpServers.playwright.args as string[]; return a[a.indexOf('--output-dir') + 1]; };
+  const [t0] = c.team.proposePlan(c.projectId, 0, [c.draft('p')]);
+  await c.team.approvePlan(c.projectId);
+  await c.team.tick(c.projectId);
+  const dev = c.opened.find((o) => o.opts.cwd === c.store.getTicket(t0.id)!.worktree)!;
+  const base = path.join(c.home, 'evidence', String(c.projectId), String(t0.id));
+  expect(outDir(dev)).toBe(path.join(base, 'r1-dev'));
+  expect(dev.opts.env!.CREWROOM_PROOF_DIR).toBe(path.join(base, 'r1-dev'));
+  const t = await c.done('q');
+  expect(outDir(c.opened.at(-1)!)).toMatch(/r\d+-review$/);
+  await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  expect(outDir(c.opened.at(-1)!)).toMatch(/r\d+-qa$/);
+});

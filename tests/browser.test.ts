@@ -28,7 +28,12 @@ test('otherwise Brave or Edge, else nothing', () => {
 });
 
 test('the Playwright server uses what was found', () => {
-  expect(playwrightServer({ channel: 'chrome' }).args).toEqual(['-y', '@playwright/mcp@0.0.86', '--isolated', '--headless', '--browser', 'chrome']);
+  expect(playwrightServer({ channel: 'chrome' }).args).toEqual(['-y', '@playwright/mcp@0.0.86', '--isolated', '--headless', '--caps', 'devtools', '--browser', 'chrome']);
   expect(playwrightServer({ channel: 'chrome' }, '/tmp/x').env).toEqual({ PWTEST_SOCKETS_DIR: '/tmp/x' });
-  expect(playwrightServer({ executablePath: '/x/Chromium' }).args).toEqual(['-y', '@playwright/mcp@0.0.86', '--isolated', '--headless', '--executable-path', '/x/Chromium']);
+  expect(playwrightServer({ executablePath: '/x/Chromium' }).args).toEqual(['-y', '@playwright/mcp@0.0.86', '--isolated', '--headless', '--caps', 'devtools', '--executable-path', '/x/Chromium']);
+});
+
+test('the browser server records to the session\'s proof folder', () => {
+  const args = playwrightServer({ channel: 'chrome' }, '/tmp/s', '/h/evidence/1/2/r1-qa').args;
+  expect(args).toEqual(expect.arrayContaining(['--caps', 'devtools', '--output-dir', '/h/evidence/1/2/r1-qa']));
 });
