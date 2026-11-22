@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Db } from './db';
-import type { Project, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Message, Project, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
 
 type Row = Record<string, any>;
 
@@ -17,6 +17,9 @@ const ticketColumns = {
   branch: 'branch', worktree: 'worktree', port: 'port', dependsOn: 'depends_on',
 } as const;
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
+const toMessage = (r: Row): Message => ({
+  id: r.id, projectId: r.project_id, ticketId: r.ticket_id, from: r.from_name, to: r.to_name, text: r.text, at: r.at, readAt: r.read_at,
+});
 const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent' } as const;
 const toSession = (r: Row): Session => ({
   id: r.id,
@@ -57,6 +60,7 @@ export class Store {
       this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM messages WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     })();
   }
@@ -180,6 +184,34 @@ export class Store {
       ts: r.ts,
       event: JSON.parse(r.payload),
     }));
+  }
+
+  addMessage(m: { projectId: number; ticketId?: number | null; from: string; to: string; text: string }): Message {
+    const { lastInsertRowid } = this.db
+      .prepare('INSERT INTO messages (project_id, ticket_id, from_name, to_name, text, at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(m.projectId, m.ticketId ?? null, m.from, m.to, m.text, Date.now());
+    return toMessage(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(lastInsertRowid) as Row);
+  }
+
+  listMessages(projectId: number): Message[] {
+    return (this.db.prepare('SELECT * FROM messages WHERE project_id = ? ORDER BY id').all(projectId) as Row[]).map(toMessage);
+  }
+
+  unreadFor(projectId: number, name: string): Message[] {
+    return (
+      this.db.prepare('SELECT * FROM messages WHERE project_id = ? AND to_name = ? AND read_at IS NULL ORDER BY id').all(projectId, name) as Row[]
+    ).map(toMessage);
+  }
+
+  markRead(ids: number[]): void {
+    const st = this.db.prepare('UPDATE messages SET read_at = ? WHERE id = ? AND read_at IS NULL');
+    const now = Date.now();
+    for (const id of ids) st.run(now, id);
+  }
+
+  getMessage(id: number): Message | undefined {
+    const r = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row | undefined;
+    return r && toMessage(r);
   }
 
   markRunningAsIdle(): number {
