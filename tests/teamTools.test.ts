@@ -134,10 +134,17 @@ test('a verdict error comes back as text', async () => {
 test('start_app needs an app command, and only devs and QA run apps', async () => {
   const { ctx } = setup({ startApp: async () => { throw new Error("the app command isn't set. Ask the user (ask_human) to set it on the Board."); } });
   expect(await handlers.start_app(ctx({ role: 'dev', ticketId: 1 }), {})).toMatch(/^Error: the app command isn't set/);
-  expect(await handlers.start_app(ctx({ role: 'lead' }), {})).toMatch(/^Error: only devs and QA/);
+  expect(await handlers.start_app(ctx({ role: 'lead' }), {})).toMatch(/^Error: only devs, reviewers and QA/);
 });
 
 test('start_app returns the URL to open', async () => {
   const { ctx } = setup({ startApp: async () => 'http://localhost:4105' });
   expect(await handlers.start_app(ctx({ role: 'qa', ticketId: 1 }), {})).toMatch(/http:\/\/localhost:4105/);
+});
+
+test('reviewers can start the app (they must run it before their verdict)', async () => {
+  const calls: unknown[] = [];
+  const { ctx } = setup({ startApp: async (c: any) => { calls.push(c.role); return 'http://localhost:4107'; } });
+  expect(await handlers.start_app(ctx({ role: 'reviewer', ticketId: 1 }), {})).toMatch(/http:\/\/localhost:4107/);
+  expect(calls).toEqual(['reviewer']);
 });

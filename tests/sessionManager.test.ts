@@ -281,3 +281,29 @@ test('a session left taken over by a restart comes back idle', () => {
   mgr.recoverOnStartup();
   expect(store.getSession(s.id)!.status).toBe('idle');
 });
+
+test('closing then waking a session keeps the new live session (the old one ends later)', async () => {
+  const chars = fs.mkdtempSync(path.join(os.tmpdir(), 'chars-'));
+  fs.writeFileSync(path.join(chars, 'Amine.md'), '---\nname: Amine\n---\nBe Amine.');
+  const store = new Store(openDb(':memory:'));
+  const project = store.addProject('/tmp/proj');
+  const opened: any[] = [];
+  const mgr = new SessionManager(store, {
+    charactersDir: chars,
+    createSession: (opts) => {
+      // Like the real session: close() aborts, and onEnd arrives on a later tick.
+      const f = { opts, send: vi.fn(), interrupt: vi.fn(async () => {}), close: vi.fn(() => setTimeout(() => opts.onEnd(), 5)) };
+      opened.push(f);
+      return f as any;
+    },
+  });
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'session_started', nativeId: 'n1', model: 'm' });
+  mgr.close(s.id);
+  mgr.deliver(s.id, 'Lea', 'changes needed', { wake: true });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(mgr.isLive(s.id)).toBe(true);
+  expect(store.getSession(s.id)!.status).toBe('running');
+  mgr.deliver(s.id, 'Lea', 'one more thing', { wake: true });
+  expect(opened).toHaveLength(2);
+});
