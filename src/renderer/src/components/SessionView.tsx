@@ -47,7 +47,7 @@ export function SessionView({ session, events, permissions }: { session: Session
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
       }}>
-        {events.map((se) => <EventItem key={se.id} se={se} character={session.character} results={results} />)}
+        {events.map((se) => <EventItem key={se.id} se={se} character={session.character} results={results} active={session.status === 'running' || session.status === 'waiting'} />)}
         {permissions.map((r) => <PermissionCard key={r.requestId} r={r} />)}
       </div>
       <Composer
