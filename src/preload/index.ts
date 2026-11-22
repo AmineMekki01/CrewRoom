@@ -36,6 +36,8 @@ const api: SwarmApi = {
   deleteTicket: invoke('deleteTicket'),
   setMaxConcurrent: invoke('setMaxConcurrent'),
   merge: invoke('merge'),
+  retryTicket: invoke('retryTicket'),
+  abandonTicket: invoke('abandonTicket'),
   onTicket: on('ticket'),
   onTicketDeleted: on('ticketDeleted'),
   onProject: on('project'),

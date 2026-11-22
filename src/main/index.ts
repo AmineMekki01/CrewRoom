@@ -175,6 +175,13 @@ function setup(): SessionManager {
       await mgr.stop(sessionId);
       mgr.send(sessionId, text);
     },
+    retryTicket: (id: number, note?: string) => team.retryTicket(id, note),
+    abandonTicket: async (id: number) => {
+      const t = store.getTicket(id)!;
+      if (!(await confirm(`Abandon "${t.title}"?`, `Its agent stops, and its worktree and branch ${t.branch ?? ''} are deleted with any work not merged. Tickets that depend on it no longer wait for it.`, 'Abandon'))) return false;
+      await team.abandonTicket(id);
+      return true;
+    },
     ptySpawn: (cwd: string) =>
       spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code })),
     ptyWrite: writePty,

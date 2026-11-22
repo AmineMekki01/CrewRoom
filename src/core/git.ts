@@ -56,9 +56,14 @@ export async function setupRepo(dir: string): Promise<string> {
   return git(dir, ['symbolic-ref', '--short', 'HEAD']);
 }
 
+/** Creates the ticket's worktree; reuses one left from an interrupted start, or an existing branch (keeps its work). */
 export async function createWorktree(repo: string, wt: string, branch: string, base: string): Promise<void> {
   fs.mkdirSync(path.dirname(wt), { recursive: true });
-  await git(repo, ['worktree', 'add', '-q', '-b', branch, wt, base]);
+  const list = await git(repo, ['worktree', 'list', '--porcelain']);
+  const real = fs.existsSync(wt) ? fs.realpathSync(wt) : null;
+  if (real && list.split('\n').some((l) => l === `worktree ${real}` || l === `worktree ${wt}`)) return;
+  const branchExists = await ok(git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]));
+  await git(repo, branchExists ? ['worktree', 'add', '-q', wt, branch] : ['worktree', 'add', '-q', '-b', branch, wt, base]);
 }
 
 /** Removes the worktree and its branch. Anything already gone is fine. */
