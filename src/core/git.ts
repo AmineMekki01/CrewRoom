@@ -95,6 +95,11 @@ export async function createDetachedWorktree(repo: string, wt: string, ref: stri
   await git(repo, ['worktree', 'add', '-q', '--detach', wt, ref]);
 }
 
+/** Updates origin/<branch> (only the remote-tracking ref; the user's own branches and checkout are untouched). */
+export async function fetchBranch(repo: string, branch: string): Promise<void> {
+  await git(repo, ['fetch', '-q', 'origin', branch]);
+}
+
 /** After a PR merged on GitHub: fast-forward the project's branch, only when it's checked out and clean. */
 export async function pullFastForward(repo: string, branch: string): Promise<{ updated: boolean; note?: string }> {
   const current = await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '');
