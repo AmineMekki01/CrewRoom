@@ -1,0 +1,110 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { HistoryHit, MemoryNote, NoteScope } from '../../../shared/types';
+import { swarm } from '../api';
+
+type Filter = 'all' | NoteScope;
+const FILTERS: { key: Filter; label: string }[] = [
+  { key: 'all', label: 'All' }, { key: 'project', label: 'This project' }, { key: 'character', label: 'Characters' }, { key: 'user', label: 'Your preferences' },
+];
+const KIND: Record<MemoryNote['kind'], string> = { work: 'Work', fix: 'Fix', decision: 'Decision', convention: 'Convention', preference: 'Preference', lesson: 'Lesson' };
+
+const owner = (n: MemoryNote) => (n.scope === 'user' ? 'You' : n.scope === 'character' ? n.character : 'Project');
+const day = (ms: number) => new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' });
+
+function NoteRow({ n, byId, onOpen, onChanged }: { n: MemoryNote; byId: Map<number, MemoryNote>; onOpen: (eventId: number) => void; onChanged: () => void }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const replaced = n.supersededBy != null;
+  return (
+    <li className={`memory-note${replaced ? ' replaced' : ''}`}>
+      <span className={`kind kind-${n.kind}`}>{KIND[n.kind]}</span>
+      <div className="memory-body">
+        {editing != null ? (
+          <div className="memory-edit">
+            <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={2} autoFocus aria-label="Note text" />
+            <div className="row">
+              <button className="primary" disabled={!editing.trim()} onClick={async () => { await swarm.memoryUpdate(n.id, editing); setEditing(null); onChanged(); }}>Save</button>
+              <button onClick={() => setEditing(null)}>Cancel</button>
+            </div>
+          </div>
+        ) : <p>{n.text}</p>}
+        <div className="memory-meta">
+          <span>{owner(n)}</span>
+          <span>{day(n.updatedAt)}</span>
+          {n.sources.length > 0 && (
+            <button className="linkish" onClick={() => onOpen(n.sources[0])}>
+              {n.ticketId ? `from #${n.ticketId}` : 'see where it came from'}
+            </button>
+          )}
+          {replaced && <span>replaced by n{n.supersededBy}{byId.get(n.supersededBy!) ? '' : ' (deleted)'}</span>}
+        </div>
+      </div>
+      {!replaced && editing == null && (
+        <div className="memory-actions">
+          <button onClick={() => setEditing(n.text)}>Edit</button>
+          <button onClick={async () => { await swarm.memoryDelete(n.id); onChanged(); }}>Delete</button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** Memory (spec §22): what the crew remembers, where each note came from, and the user's edits. */
+export function MemoryView({ projectId, onOpenEvent }: { projectId: number; onOpenEvent: (eventId: number) => void }) {
+  const [notes, setNotes] = useState<MemoryNote[]>([]);
+  const [filter, setFilter] = useState<Filter>('all');
+  const [showReplaced, setShowReplaced] = useState(false);
+  const [query, setQuery] = useState('');
+  const [found, setFound] = useState<{ notes: MemoryNote[]; history: HistoryHit[] } | null>(null);
+
+  const reload = () => { swarm.memoryList(projectId, true).then(setNotes); if (query.trim()) swarm.memorySearch(projectId, query).then(setFound); };
+  useEffect(() => { swarm.memoryList(projectId, true).then(setNotes); }, [projectId]);
+  useEffect(() => {
+    if (!query.trim()) { setFound(null); return; }
+    const t = setTimeout(() => swarm.memorySearch(projectId, query).then(setFound), 300);
+    return () => clearTimeout(t);
+  }, [projectId, query]);
+
+  const byId = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
+  const shown = (found ? found.notes : notes)
+    .filter((n) => filter === 'all' || n.scope === filter)
+    .filter((n) => showReplaced || n.supersededBy == null);
+
+  return (
+    <div className="memory">
+      <div className="board-head">
+        <h1>Memory</h1>
+        <input className="memory-search" type="search" placeholder="Search notes and history" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search memory" />
+      </div>
+      <div className="memory-filters" role="tablist">
+        {FILTERS.map((f) => (
+          <button key={f.key} role="tab" aria-selected={filter === f.key} className={filter === f.key ? 'on' : ''} onClick={() => setFilter(f.key)}>{f.label}</button>
+        ))}
+        <label className="note"><input type="checkbox" checked={showReplaced} onChange={(e) => setShowReplaced(e.target.checked)} /> Show replaced</label>
+      </div>
+      {!notes.length && !found ? (
+        <div className="empty">Nothing remembered yet. Notes appear here after a ticket is merged.</div>
+      ) : (
+        <>
+          {shown.length ? (
+            <ul className="memory-list">{shown.map((n) => <NoteRow key={n.id} n={n} byId={byId} onOpen={onOpenEvent} onChanged={reload} />)}</ul>
+          ) : <p className="note">No notes match.</p>}
+          {found && found.history.length > 0 && (
+            <>
+              <h2 className="memory-h2">From history</h2>
+              <ul className="memory-list">
+                {found.history.map((h) => (
+                  <li key={h.chunkId} className="memory-note history">
+                    <span className="kind">{h.character}</span>
+                    <div className="memory-body"><p>{h.text.replace(/\s+/g, ' ').slice(0, 280)}</p>
+                      <div className="memory-meta"><button className="linkish" onClick={() => onOpenEvent(h.firstEvent)}>Open the conversation</button></div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -22,6 +22,7 @@ Everything is in `~/.crewroom/` (set `CREWROOM_HOME` to use another folder):
 - `characters/*.md`: one file per character
 - `worktrees/<project>/<ticket>/`: each ticket's own copy of the code while a dev works on it
 - `tmp/<project>/<ticket>/`: each dev's scratch folder
+- `models/`: the small search model for memory (about 25 MB, downloaded once on first use)
 
 ## Characters
 
@@ -87,6 +88,19 @@ A broken file shows its error in the sidebar instead of stopping the app.
    Worktrees get a fast copy of your project's installed `node_modules`. QA's browser is Google Chrome if installed,
    otherwise Playwright's own Chromium (`npx playwright install chromium`), headless and in a fresh profile each time.
 
+**Memory.** The crew remembers across tickets:
+- When a ticket is merged, a cheap model (Haiku) reads what the dev, reviewer and QA did and what you said, and
+  writes a few short notes: what was built, bugs and their fixes, decisions, conventions, your preferences, and
+  lessons (a blocking review finding or failed QA check, for the character who got it). Your inbox shows
+  "The crew learned N things". If a new fact changes an old note, the old one is replaced (kept, but no longer used).
+- Only your own words become preferences, and agents can't write or change them.
+- Agents start each ticket with your preferences, their own lessons and the project notes related to it, marked as
+  hints to check against the code. They can `remember` and `recall` (search notes and all past history, by keyword
+  and by meaning) at any time.
+- **Memory** in the sidebar lists every note: search it, edit or delete any note, and click "from #3" to open the
+  exact moment it came from.
+- A repo's `AGENTS.md` is given to agents too (a `CLAUDE.md` is already read by Claude Code).
+
 **Inbox** (right column) collects what needs you: agents' questions, permission requests, blocked tickets, plans
 and proposals to review, work ready to merge. Each one also shows a Mac notification; clicking it opens the
 right place. Agent chat never notifies.
@@ -109,4 +123,4 @@ work with it yourself. **Hand back** closes the tab and the agent continues from
 - The lead and helpers can't edit files.
 - Agent commits carry no tool co-author line.
 
-Not yet: long-term memory (Stage 4), Codex, OpenCode and switching between accounts (Stage 5).
+Not yet: Codex, OpenCode and switching between accounts (Stage 5).

@@ -1,4 +1,6 @@
-import type { Character, Project, Role, Ticket } from '../shared/types';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Character, MemoryNote, Project, Role, Ticket } from '../shared/types';
 
 const ROLE_TEXT: Record<Role, string> = {
   lead: `You are the lead. Read the codebase and the spec, then split the work into small tickets that can each be
@@ -91,6 +93,30 @@ export interface PromptInput {
   hasBrowserTests?: boolean;
   /** Whether this agent can run the app and take screenshots (an app command and a browser). */
   canProve?: boolean;
+  /** What the team remembers (spec §22): the user's preferences, this character's lessons, related project notes. */
+  memory?: { preferences: MemoryNote[]; lessons: MemoryNote[]; project: MemoryNote[] };
+  /** The repo's AGENTS.md, when it has one and no CLAUDE.md (Claude Code loads that one itself). */
+  agentsMd?: string;
+}
+
+/** The repo's AGENTS.md (first 8000 characters), unless a CLAUDE.md is there too. */
+export function readAgentsMd(dir: string): string | undefined {
+  if (fs.existsSync(path.join(dir, 'CLAUDE.md'))) return undefined;
+  try {
+    return fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8').slice(0, 8000);
+  } catch {
+    return undefined;
+  }
+}
+
+function memoryText(m: NonNullable<PromptInput['memory']>): string | null {
+  const group = (title: string, notes: MemoryNote[]) => (notes.length ? `${title}\n${notes.map((n) => `- [n${n.id}] ${n.text}`).join('\n')}` : null);
+  const groups = [group("The user's preferences:", m.preferences), group('Your lessons:', m.lessons), group('This project:', m.project)].filter(Boolean);
+  if (!groups.length) return null;
+  return `## What the team remembers
+Hints from past work, not facts: check the code before relying on one. If one is wrong or out of date, fix it with
+remember (replaces: its id). Search for more with recall.
+${groups.join('\n')}`;
 }
 
 /** The text appended to the agent's system prompt: who they are, their role, the project, their ticket, the team. */
@@ -109,6 +135,9 @@ export function buildSystemPrompt(o: PromptInput): string {
       parts.push(`## Previously proposed and not picked\nDon't propose these again unless something changed:\n${i.notPicked.map((t) => `- ${t}`).join('\n')}`);
     }
   }
+  if (o.agentsMd) parts.push(`## Project rules (AGENTS.md)\n${o.agentsMd.trim()}`);
+  const remembered = o.memory && memoryText(o.memory);
+  if (remembered) parts.push(remembered);
   if (o.role === 'lead' && o.hasBrowserTests === false) parts.push(NO_BROWSER_TESTS);
   if (o.role === 'dev' && o.hasBrowserTests) parts.push(WRITE_BROWSER_TESTS);
   if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa') parts.push(STYLE);

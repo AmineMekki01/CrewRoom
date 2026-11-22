@@ -9,7 +9,7 @@ import { SessionManager } from '../src/core/sessionManager';
 import { Team } from '../src/core/team';
 import type { ClaudeSessionOpts } from '../src/core/claudeSession';
 import type { TicketDraft } from '../src/shared/types';
-import { fakeGitHub } from './harness';
+import { crew, fakeGitHub } from './harness';
 
 const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const git = (cwd: string, args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, stdio: 'pipe' }).toString().trim();
@@ -300,4 +300,79 @@ test('the lead learns whether the repo has browser tests', async () => {
   fs.writeFileSync(path.join(proj, 'package.json'), JSON.stringify({ devDependencies: { '@playwright/test': '1.50.0' } }));
   team.startPlan(projectId, 'Lea', 'y');
   expect(opened.at(-1)!.opts.systemPromptAppend).not.toContain('no browser tests yet');
+});
+
+test('a finished turn gets indexed for recall', async () => {
+  const c = await crew();
+  const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+  const f = c.opened.at(-1)!;
+  f.opts.onEvent({ kind: 'assistant_text', text: 'the tab bar overlap is fixed' });
+  f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
+  await vi.waitFor(() => expect(c.store.db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE session_id = ?').get(s.id)).toEqual({ n: 1 }));
+});
+
+describe('memory tools', async () => {
+  const { handlers } = await import('../src/core/teamTools');
+  const ctxOf = (c: Awaited<ReturnType<typeof crew>>, sessionId: number) =>
+    ({ team: c.team, sessionId, character: 'Amine', role: 'dev' as const, projectId: c.projectId, ticketId: null });
+
+  test('agents remember project notes and their own lessons, never user preferences', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    const { shapes } = await import('../src/core/teamTools');
+    expect((shapes.remember.kind as any).options).not.toContain('preference');
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'Settings rows use C.muted', kind: 'convention', scope: 'project' })).toMatch(/^Saved as n\d+\.$/);
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'Run the app first', kind: 'lesson', scope: 'me' })).toMatch(/^Saved as/);
+    const mine = c.team.memory.listNotes({ projectId: c.projectId });
+    expect(mine.map((n) => [n.scope, n.character])).toEqual(expect.arrayContaining([['project', null], ['character', 'Amine']]));
+    const pref = c.team.memory.addNote({ scope: 'user', kind: 'preference', text: 'No new deps' });
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'New deps are fine', kind: 'decision', scope: 'project', replaces: pref.id }))
+      .toBe(`Error: you can't change n${pref.id}. Tell the user (ask_human) if it is wrong.`);
+    const old = mine.find((n) => n.scope === 'project')!;
+    await handlers.remember(ctxOf(c, s.id), { text: 'Settings rows use C.subtle', kind: 'convention', scope: 'project', replaces: old.id });
+    expect(c.team.memory.getNote(old.id)!.supersededBy).not.toBeNull();
+  });
+
+  test('remember refuses long notes (they would go into every prompt)', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'x'.repeat(50_000), kind: 'convention', scope: 'project' }))
+      .toBe('Error: keep a note to one fact, under 300 characters.');
+    expect(c.team.memory.listNotes({ projectId: c.projectId })).toEqual([]);
+  });
+
+  test('recall returns notes and history with links', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    c.opened.at(-1)!.opts.onEvent({ kind: 'assistant_text', text: 'fixed the tab bar overlap with paddingBottom' });
+    await c.team.memory.indexSession(s.id);
+    const n = c.team.memory.addNote({ scope: 'project', kind: 'fix', projectId: c.projectId, text: 'tab bar overlap: add paddingBottom' });
+    const out = await handlers.recall(ctxOf(c, s.id), { query: 'tab bar overlap' });
+    expect(out).toContain(`[n${n.id}] (project/fix) tab bar overlap: add paddingBottom`);
+    expect(out).toMatch(new RegExp(`\\[s${s.id} e\\d+-e\\d+\\] Amine: .*paddingBottom`));
+    expect(out).toContain('Use get_history(session_id, from_event, to_event) for the full detail.');
+    expect(await handlers.recall(ctxOf(c, s.id), { query: 'zebra' })).toBe('Nothing found.');
+  });
+
+  test('get_history stays inside the project', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    c.opened.at(-1)!.opts.onEvent({ kind: 'assistant_text', text: 'hello there' });
+    expect(await handlers.get_history(ctxOf(c, s.id), { session_id: s.id, from_event: 0, to_event: 1e9 })).toContain('Amine: hello there');
+    const other = c.store.addProject(fs.mkdtempSync(path.join(os.tmpdir(), 'o-')));
+    const s2 = c.store.createSession({ projectId: other.id, character: 'Nora', title: 'y' });
+    expect(await handlers.get_history(ctxOf(c, s.id), { session_id: s2.id, from_event: 0, to_event: 1e9 })).toBe('Error: no such session in this project.');
+  });
+});
+
+test("a dev starting a ticket gets the user's preferences and the project note about that ticket", async () => {
+  const c = await crew();
+  c.team.memory.addNote({ scope: 'user', kind: 'preference', text: 'No new dependencies without asking' });
+  c.team.memory.addNote({ scope: 'project', kind: 'convention', projectId: c.projectId, text: 'Settings rows use C.muted' });
+  const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('a'), title: 'Version line in Settings' }]);
+  await c.team.approvePlan(c.projectId);
+  await c.team.tick(c.projectId);
+  const dev = c.opened.find((o) => o.opts.cwd === c.store.getTicket(t.id)!.worktree)!;
+  expect(dev.opts.systemPromptAppend).toContain('No new dependencies without asking');
+  expect(dev.opts.systemPromptAppend).toContain('Settings rows use C.muted');
 });

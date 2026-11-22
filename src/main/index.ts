@@ -8,6 +8,9 @@ import { Store } from '../core/store';
 import { SessionManager } from '../core/sessionManager';
 import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
 import { charactersDir, dbPath, swarmHome } from '../core/paths';
+import { Memory } from '../core/memory';
+import { localEmbedder } from '../core/embedder';
+import { haikuComplete } from '../core/noteWriter';
 import { Team } from '../core/team';
 import type { InboxItem } from '../shared/types';
 import { gitState, installHooks } from '../core/git';
@@ -69,7 +72,12 @@ function setup(): SessionManager {
   ensureDefaultCharacter(dir);
   let team!: Team;
   const mgr = new SessionManager(store, { charactersDir: dir, sessionSetup: (s) => team.sessionSetup(s) });
-  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir });
+  const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
+  // Notes are written by the cheapest model, from a scratch folder outside every project.
+  const notesDir = path.join(swarmHome(), 'tmp');
+  fs.mkdirSync(notesDir, { recursive: true });
+  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, complete: haikuComplete(notesDir) });
+  void memory.indexAll().catch((e) => console.error('memory backfill failed:', e));
   mgr.recoverOnStartup();
   team.recover();
   // GitHub: PRs merged or closed on github.com (also while Crewroom was closed) are picked up here.
@@ -105,9 +113,10 @@ function setup(): SessionManager {
   // Only things that need the user notify (spec §11); agent chat never does.
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something',
   };
   function notify(item: InboxItem): void {
+    if (item.kind === 'memory') return; // for your information: no Mac notification
     if (!Notification.isSupported() || process.env.CREWROOM_SMOKE) return;
     const n = new Notification({ title: TITLES[item.kind], body: item.text });
     shown.add(n);
@@ -204,6 +213,11 @@ function setup(): SessionManager {
     setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
+    memoryList: (projectId: number, includeReplaced?: boolean) => team.memory.listNotes({ projectId, includeReplaced }),
+    memorySearch: (projectId: number, query: string) => team.memory.search(query, { projectId, limit: 20 }),
+    memoryUpdate: (id: number, text: string) => team.memory.updateNote(id, { text }),
+    memoryDelete: (id: number) => team.memory.deleteNote(id),
+    eventSession: (eventId: number) => (store.db.prepare('SELECT e.session_id AS sessionId, s.project_id AS projectId FROM events e JOIN sessions s ON s.id = e.session_id WHERE e.id = ?').get(eventId) as { sessionId: number; projectId: number } | undefined) ?? null,
     ticketProof: (ticketId: number) => {
       const t = store.getTicket(ticketId);
       if (!t) return [];

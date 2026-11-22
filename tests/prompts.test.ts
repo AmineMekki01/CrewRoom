@@ -60,3 +60,29 @@ test('agents are only asked for proof when they can make it, and told to screens
     expect(cant).not.toContain('start_app');
   }
 });
+
+test('memory goes in grouped, with ids and the hint rule; nothing when empty', () => {
+  const note = (id: number, text: string) => ({ id, text } as any);
+  const p = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [],
+    memory: { preferences: [note(3, 'No new dependencies without asking.')], lessons: [], project: [note(12, 'Settings rows use C.muted')] } });
+  expect(p).toContain('## What the team remembers');
+  expect(p).toContain('Hints from past work, not facts: check the code before relying on one.');
+  expect(p).toContain("The user's preferences:\n- [n3] No new dependencies without asking.");
+  expect(p).toContain('This project:\n- [n12] Settings rows use C.muted');
+  expect(p).not.toContain('Your lessons:');
+  const none = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], memory: { preferences: [], lessons: [], project: [] } });
+  expect(none).not.toContain('What the team remembers');
+});
+
+test('AGENTS.md is included only when there is no CLAUDE.md', async () => {
+  const { readAgentsMd } = await import('../src/core/prompts');
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/agents-`);
+  expect(readAgentsMd(dir)).toBeUndefined();
+  fs.writeFileSync(`${dir}/AGENTS.md`, 'Use pnpm.');
+  expect(readAgentsMd(dir)).toBe('Use pnpm.');
+  const p = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], agentsMd: 'Use pnpm.' });
+  expect(p).toContain('## Project rules (AGENTS.md)\nUse pnpm.');
+  fs.writeFileSync(`${dir}/CLAUDE.md`, 'Claude Code loads this itself.');
+  expect(readAgentsMd(dir)).toBeUndefined();
+});

@@ -52,7 +52,7 @@ const toSession = (r: Row): Session => ({
 const sessionColumns = { nativeId: 'native_id', model: 'model', status: 'status', title: 'title' } as const;
 
 export class Store {
-  constructor(private db: Db) {}
+  constructor(readonly db: Db) {}
 
   addProject(dir: string): Project {
     this.db
@@ -69,6 +69,8 @@ export class Store {
   /** Deletes the project and all its sessions and history from the app (never touches the folder). */
   removeProject(id: number): void {
     this.db.transaction(() => {
+      this.db.prepare('DELETE FROM chunks WHERE project_id = ?').run(id);
+      this.db.prepare("DELETE FROM memory_notes WHERE project_id = ? AND scope = 'project'").run(id);
       this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);

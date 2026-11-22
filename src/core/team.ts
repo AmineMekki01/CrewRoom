@@ -4,8 +4,10 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
+import { Memory } from './memory';
+import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
-import { buildSystemPrompt } from './prompts';
+import { buildSystemPrompt, readAgentsMd } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
 import { AppRunner, detectDevCommand } from './apps';
@@ -13,7 +15,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -79,14 +81,20 @@ export class Team extends EventEmitter implements TeamPort {
   readonly pipeline: Pipeline;
 
   readonly browser: Browser | null;
+  /** Long-term memory (spec §10, §22). */
+  readonly memory: Memory;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
-    mgr.on('event', (se: StoredEvent) => this.watch(se));
+    this.memory = o.memory ?? new Memory(store.db, null);
+    mgr.on('event', (se: StoredEvent) => {
+      if (se.event.kind === 'turn_done') this.memory.queueIndex(se.sessionId);
+      this.watch(se);
+    });
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
       if (!s) return;
@@ -480,6 +488,7 @@ export class Team extends EventEmitter implements TeamPort {
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
       this.resolveTicketItems(t.id);
+      void this.learnFrom(t.id);
       const s = this.store.sessionForTicket(t.id);
       try {
         if (s) this.mgr.close(s.id);
@@ -493,6 +502,67 @@ export class Team extends EventEmitter implements TeamPort {
     });
     void this.tick(p.id);
     return merged;
+  }
+
+  private learned = new Set<number>();
+
+  /** An agent's own note (spec §22): never at user scope; it may only correct notes it can see that aren't the user's. */
+  remember(ctx: ToolCtx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }): MemoryNote {
+    // Notes go into every later prompt: one fact, short (same limit as the note writer).
+    if (!i.text.trim() || i.text.trim().length > 300) throw new Error('keep a note to one fact, under 300 characters.');
+    if (i.replaces != null) {
+      const old = this.memory.getNote(i.replaces);
+      if (!old || old.scope === 'user' || !this.memory.visible(old.id, ctx.projectId, ctx.character)) {
+        throw new Error(`you can't change n${i.replaces}. Tell the user (ask_human) if it is wrong.`);
+      }
+    }
+    const events = this.store.listEvents(ctx.sessionId);
+    const n = { scope: i.scope === 'me' ? 'character' as const : 'project' as const, kind: i.kind, text: i.text, projectId: ctx.projectId,
+      character: ctx.character, ticketId: ctx.ticketId, sources: events.length ? [events[events.length - 1].id] : [] };
+    const note = i.replaces != null ? this.memory.replaceNote(i.replaces, n) : this.memory.addNote(n);
+    void this.memory.embedPending().catch(() => undefined);
+    return note;
+  }
+
+  recall(ctx: ToolCtx, query: string): Promise<RecallResult> {
+    return this.memory.search(query, { projectId: ctx.projectId, character: ctx.character });
+  }
+
+  history(ctx: ToolCtx, sessionId: number, from: number, to: number): string | null {
+    const s = this.store.getSession(sessionId);
+    return s && s.projectId === ctx.projectId ? this.memory.history(sessionId, from, to) : null;
+  }
+
+  /**
+   * Spec §22: after a merge, the note writer turns the ticket's sessions, verdicts and the user's words into memory
+   * notes. Once per ticket; never throws (a merge must not depend on it). No model configured = no learning.
+   */
+  async learnFrom(ticketId: number): Promise<MemoryNote[]> {
+    if (!this.o.complete || this.learned.has(ticketId)) return [];
+    this.learned.add(ticketId);
+    try {
+      const t = this.store.getTicket(ticketId)!;
+      const participants = [t.assignee, t.reviewer, t.qa].filter((x): x is string => !!x);
+      const transcript = (['dev', 'reviewer', 'qa'] as const).flatMap((role) => {
+        const s = this.store.sessionForTicket(t.id, role);
+        return s ? [{ sessionId: s.id, character: s.character, role, events: this.store.listEvents(s.id) }] : [];
+      });
+      // The user's answers to questions are stored as their messages too.
+      const userWords = this.store.listMessages(t.projectId).filter((m) => m.ticketId === t.id && m.from === USER).map((m) => m.text);
+      const existing = [...this.memory.keywordNotes(`${t.title} ${t.spec}`, t.projectId, undefined, 20),
+        ...participants.flatMap((c) => this.memory.listNotes({ scope: 'character', character: c }).slice(0, 5))];
+      const input: LearnInput = { projectId: t.projectId, ticket: t, userWords, participants, transcript,
+        existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
+      const notes = applyOps(this.memory, parseOps(await this.o.complete(notePrompt(input))), input);
+      if (notes.length) {
+        this.addItem({ projectId: t.projectId, kind: 'memory', ticketId: t.id,
+          text: `The crew learned ${notes.length} thing${notes.length === 1 ? '' : 's'} from #${t.id}: ${t.title}` });
+      }
+      return notes;
+    } catch (e) {
+      console.error(`memory: learning from #${ticketId} failed:`, (e as Error).message);
+      return [];
+    }
   }
 
   /** Spec §9: a ticket that conflicts with main goes back to its dev to rebase, then comes back for review. */
@@ -651,7 +721,9 @@ export class Team extends EventEmitter implements TeamPort {
     const hasBrowserTests = hasPlaywrightTests(p.path);
     // Proof is only asked for when the agent can make it: an app command and a browser (devs: on GitHub projects).
     const canProve = !!p.devCommand && !!this.browser && (s.role !== 'dev' || !!p.githubRepo);
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve });
+    const memory = this.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
+    const agentsMd = readAgentsMd(s.cwd ?? p.path);
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd });
     const mcpServers = { crew: crewServer(ctx) };
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };

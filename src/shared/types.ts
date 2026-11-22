@@ -110,7 +110,7 @@ export interface CharacterError { file: string; message: string }
 /** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
 export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
 
-export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission';
+export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory';
 
 /** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
 export interface InboxItem {
@@ -171,6 +171,14 @@ export interface SwarmApi {
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */
   pollGitHub(projectId: number): Promise<void>;
+  /** Memory notes for a project: its notes, every character's and the user's (spec §22). */
+  memoryList(projectId: number, includeReplaced?: boolean): Promise<MemoryNote[]>;
+  /** Hybrid search over notes and this project's history. */
+  memorySearch(projectId: number, query: string): Promise<RecallResult>;
+  memoryUpdate(id: number, text: string): Promise<MemoryNote>;
+  memoryDelete(id: number): Promise<void>;
+  /** The session an event belongs to (to open a note's source). */
+  eventSession(eventId: number): Promise<{ sessionId: number; projectId: number } | null>;
   /** Proof files of a ticket, per round and role folder (e.g. r1-dev). */
   ticketProof(ticketId: number): Promise<{ folder: string; proofs: ProofLink[] }[]>;
   /** Try a blocked ticket again (wakes its dev with the note, or puts it back in the queue). */
@@ -214,3 +222,18 @@ export interface SwarmApi {
 }
 
 export type ClaudeAccount = { email?: string; subscriptionType?: string } | { error: string };
+
+export type NoteScope = 'project' | 'character' | 'user';
+export type NoteKind = 'work' | 'fix' | 'decision' | 'convention' | 'preference' | 'lesson';
+
+/** A memory note (spec §22): one fact, where it came from, and whether a newer note replaced it. */
+export interface MemoryNote {
+  id: number; projectId: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
+  sources: number[]; ticketId: number | null; supersededBy: number | null; createdAt: number; updatedAt: number;
+}
+export interface NoteInput {
+  scope: NoteScope; kind: NoteKind; text: string; projectId?: number | null; character?: string | null; sources?: number[]; ticketId?: number | null;
+}
+/** A piece of a session's history: events firstEvent..lastEvent. */
+export interface HistoryHit { chunkId: number; sessionId: number; character: string; firstEvent: number; lastEvent: number; text: string }
+export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }

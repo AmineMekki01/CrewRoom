@@ -669,3 +669,47 @@ describe('review fixes', () => {
     }
   });
 });
+
+describe('the crew learns at merge', () => {
+  const learned = JSON.stringify({ ops: [{ op: 'add', scope: 'project', kind: 'convention', text: 'Settings rows use C.muted' }] });
+
+  test('a merged ticket teaches the crew, once', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    await c.team.userMessage(c.projectId, 'Amine', 'Please keep it to one file.', 'nudge');
+    c.complete.mockResolvedValue(learned);
+    await c.team.pipeline.closeOut(t.id);
+    await c.team.pipeline.closeOut(t.id);
+    await vi.waitFor(() => expect(c.team.memory.listNotes({ projectId: c.projectId })).toHaveLength(1));
+    expect(c.complete).toHaveBeenCalledTimes(1);
+    expect(c.complete.mock.calls[0][0]).toContain('Please keep it to one file.');
+    expect(c.team.memory.listNotes({ projectId: c.projectId })[0].ticketId).toBe(t.id);
+    expect(c.store.openInbox(c.projectId).map((i) => [i.kind, i.text])).toContainEqual(['memory', `The crew learned 1 thing from #${t.id}: Ticket a`]);
+  });
+
+  test('learning failing never affects the merge', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    c.complete.mockRejectedValue(new Error('rate limited'));
+    const done = await c.team.pipeline.closeOut(t.id);
+    expect(done.status).toBe('merged');
+    await vi.waitFor(() => expect(c.complete).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(c.store.openInbox(c.projectId).some((i) => i.kind === 'memory')).toBe(false);
+  });
+
+  test('a local merge teaches the crew too', async () => {
+    const c = await crew();
+    const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    const wt = c.store.getTicket(t.id)!.worktree!;
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'a');
+    git(wt, ['add', '-A']);
+    git(wt, ['commit', '-qm', 'a']);
+    await c.team.setTicketStatus(t.id, 'in_review', 'done', 'Amine');
+    c.complete.mockResolvedValue(learned);
+    await c.team.merge(t.id);
+    await vi.waitFor(() => expect(c.team.memory.listNotes({ projectId: c.projectId })).toHaveLength(1));
+  });
+});

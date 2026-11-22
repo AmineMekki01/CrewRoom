@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Character, CharacterError, ClaudeAccount, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar } from './components/Sidebar';
+import { MemoryView } from './components/MemoryView';
 import { SessionView } from './components/SessionView';
 import { NewSessionDialog } from './components/NewSessionDialog';
 import { PlanDialog } from './components/PlanDialog';
@@ -14,7 +15,7 @@ import { ProposalView } from './components/ProposalView';
 import { useTheme } from './theme';
 import './styles.css';
 
-export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal';
+export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory';
 
 /** IPC errors arrive as "Error invoking remote method 'swarm:x': Error: <message>"; keep the message. */
 const message = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
@@ -32,6 +33,7 @@ export function App() {
   const [ticketId, setTicketId] = useState<number | null>(null);
   const [git, setGit] = useState<GitState | null>(null);
   const [view, setView] = useState<View>('board');
+  const [focusEventId, setFocusEventId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [account, setAccount] = useState<ClaudeAccount | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -146,7 +148,16 @@ export function App() {
   const session = sessions.find((s) => s.id === sessionId);
   const ticket = tickets.find((t) => t.id === ticketId);
 
-  const openSession = (id: number) => { setSessionId(id); setView('session'); };
+  const openSession = (id: number) => { setSessionId(id); setFocusEventId(null); setView('session'); };
+  /** Opens the session an event belongs to, scrolled to that event (a memory note's source). */
+  const openEvent = async (eventId: number) => {
+    const at = await swarm.eventSession(eventId);
+    if (!at) return setError("That conversation isn't here any more.");
+    setProjectId(at.projectId);
+    setSessionId(at.sessionId);
+    setFocusEventId(eventId);
+    setView('session');
+  };
   const openBoard = () => { setView('board'); setSessionId(null); };
 
   const selectProject = (id: number) => { setProjectId(id); setSessionId(null); setTicketId(null); setView('board'); };
@@ -211,8 +222,10 @@ export function App() {
     const p = proposals[0];
     body = <ProposalView key={p.id} proposal={p} onAccept={(picked, note) => acceptProposal(p, picked, note)}
       onDismiss={() => { attempt(() => swarm.dismissProposal(p.id)); openBoard(); }} onClose={openBoard} />;
+  } else if (view === 'memory') {
+    body = <MemoryView key={project.id} projectId={project.id} onOpenEvent={openEvent} />;
   } else if (view === 'session' && session) {
-    body = <SessionView session={session} events={events} permissions={permissions.filter((p) => p.sessionId === session.id)}
+    body = <SessionView session={session} events={events} permissions={permissions.filter((p) => p.sessionId === session.id)} focusEventId={focusEventId}
       takenOver={takeOvers.some((t) => t.sessionId === session.id)}
       onTakeOver={async () => {
         const r = await attempt(() => swarm.takeOver(session.id));
@@ -260,7 +273,7 @@ export function App() {
           projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject}
           onRemoveProject={removeProject} account={account}
           characters={characters} characterErrors={characterErrors} onOpenCharacters={() => swarm.openCharactersFolder()}
-          view={view} onBoard={openBoard}
+          view={view} onBoard={openBoard} onMemory={() => setView('memory')}
           openTickets={tickets.filter((t) => t.status !== 'merged').length}
           sessions={sessions} sessionId={view === 'session' ? sessionId : null} onSession={openSession} onNewSession={() => setView('new-session')}
         />
@@ -285,6 +298,7 @@ export function App() {
                 onPermission={(rid, d) => attempt(() => swarm.resolvePermission(rid, d))}
                 onOpen={(i) => {
                   if (i.kind === 'proposal') { setProjectId(i.projectId); setView('proposal'); return; }
+                  if (i.kind === 'memory') { setProjectId(i.projectId); setView('memory'); return; }
                   setOpenTarget({ projectId: i.projectId, ticketId: i.ticketId, sessionId: i.kind === 'plan' || i.kind === 'review' ? null : i.sessionIds[0] ?? null });
                 }}
               />
