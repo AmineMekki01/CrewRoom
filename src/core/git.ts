@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 
 import type { GitState } from '../shared/types';
@@ -56,9 +56,14 @@ export async function setupRepo(dir: string): Promise<string> {
   return git(dir, ['symbolic-ref', '--short', 'HEAD']);
 }
 
+/** Creates the ticket's worktree; reuses one left from an interrupted start, or an existing branch (keeps its work). */
 export async function createWorktree(repo: string, wt: string, branch: string, base: string): Promise<void> {
   fs.mkdirSync(path.dirname(wt), { recursive: true });
-  await git(repo, ['worktree', 'add', '-q', '-b', branch, wt, base]);
+  const list = await git(repo, ['worktree', 'list', '--porcelain']);
+  const real = fs.existsSync(wt) ? fs.realpathSync(wt) : null;
+  if (real && list.split('\n').some((l) => l === `worktree ${real}` || l === `worktree ${wt}`)) return;
+  const branchExists = await ok(git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]));
+  await git(repo, branchExists ? ['worktree', 'add', '-q', wt, branch] : ['worktree', 'add', '-q', '-b', branch, wt, base]);
 }
 
 /** Removes the worktree and its branch. Anything already gone is fine. */
@@ -69,12 +74,20 @@ export async function removeWorktree(repo: string, wt: string, branch: string): 
   await git(repo, ['branch', '-D', branch]).catch(() => undefined);
 }
 
-export async function branchStatus(wt: string, base: string): Promise<{ dirty: boolean; ahead: number }> {
-  const [status, ahead] = await Promise.all([
+/**
+ * The ticket branch's state as Merge will see it: commits on `branch` itself (not on HEAD), uncommitted changes,
+ * and whether the worktree is really on that branch with no rebase or merge left half done.
+ */
+export async function branchStatus(wt: string, base: string, branch?: string): Promise<{ dirty: boolean; ahead: number; onBranch: boolean; midOperation: boolean }> {
+  const target = branch ?? 'HEAD';
+  const [status, ahead, head, own] = await Promise.all([
     git(wt, ['status', '--porcelain']),
-    git(wt, ['rev-list', '--count', `${base}..HEAD`]),
+    git(wt, ['rev-list', '--count', `${base}..${target}`]),
+    git(wt, ['symbolic-ref', '-q', 'HEAD']).catch(() => ''),
+    git(wt, ['rev-parse', '--path-format=absolute', '--git-dir']),
   ]);
-  return { dirty: status !== '', ahead: Number(ahead) };
+  const midOperation = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD'].some((f) => fs.existsSync(path.join(own, f)));
+  return { dirty: status !== '', ahead: Number(ahead), onBranch: !branch || head === `refs/heads/${branch}`, midOperation };
 }
 
 /** Merges a ticket branch into `into` in the project folder, refusing rather than touching the user's work. */
@@ -92,6 +105,17 @@ export async function mergeBranch(repo: string, branch: string, into: string): P
     if (files) throw new MergeConflictError(files.split('\n'));
     throw new CrewGitError(`The merge of ${branch} failed and was undone: ${(e as Error).message.split('\n').slice(-3).join(' ')}`);
   }
+}
+
+/**
+ * A worktree's shared git folder and its own admin folder (absolute; works when .git is a file too), and the user's
+ * local branches: every branch outside swarm/, plus the default branch even if it has no commits yet.
+ */
+export function gitDirsSync(worktree: string, defaultBranch: string): { common: string; own: string; userBranches: string[] } {
+  const run = (args: string[]) => execFileSync('git', args, { cwd: worktree }).toString().trim();
+  const [common, own] = run(['rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir']).split('\n');
+  const branches = run(['for-each-ref', '--format=%(refname:short)', 'refs/heads']).split('\n').filter((b) => b && !b.startsWith('swarm/'));
+  return { common, own, userBranches: [...new Set([defaultBranch, ...branches])] };
 }
 
 export const HOOK_MARK = '# crewroom-hook';
@@ -132,6 +156,11 @@ exit 0
 
 /** Installs the guard hooks in the shared .git, leaving any hook the user already has alone. */
 export async function installHooks(repo: string): Promise<{ installed: boolean; note?: string }> {
+  const hooksPath = await git(repo, ['config', '--get', 'core.hooksPath']).catch(() => '');
+  if (hooksPath) {
+    // Git runs the project's own hooks folder (e.g. husky) instead of .git/hooks; don't write into the user's tracked files.
+    return { installed: false, note: `This project sets core.hooksPath (${hooksPath}), so Crewroom's git hooks can't run here. Agents are still limited by the sandbox and command guard.` };
+  }
   const dir = path.resolve(repo, await git(repo, ['rev-parse', '--git-common-dir']), 'hooks');
   fs.mkdirSync(dir, { recursive: true });
   const skipped: string[] = [];

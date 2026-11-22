@@ -48,7 +48,7 @@ test('worktree round trip', async () => {
   const wt = path.join(tmp(), 'w1');
   await createWorktree(dir, wt, 'swarm/1-x', 'main');
   commitIn(wt, 'b.txt');
-  expect(await branchStatus(wt, 'main')).toEqual({ dirty: false, ahead: 1 });
+  expect(await branchStatus(wt, 'main', 'swarm/1-x')).toEqual({ dirty: false, ahead: 1, onBranch: true, midOperation: false });
   await mergeBranch(dir, 'swarm/1-x', 'main');
   expect(fs.existsSync(path.join(dir, 'b.txt'))).toBe(true);
   await removeWorktree(dir, wt, 'swarm/1-x');
@@ -130,4 +130,12 @@ test('agent commits lose tool co-author trailers; the user commits keep theirs',
   expect(agent).toContain('Co-Authored-By: Sam <sam@x.dev>');
   expect(agent).toContain('Body line.');
   expect(commitMsg(dir, {})).toContain('Co-Authored-By: Claude Haiku');
+});
+
+test('a project that sets core.hooksPath gets a note instead of a false "installed"', async () => {
+  const dir = await repo();
+  git(dir, ['config', 'core.hooksPath', '.husky']);
+  const r = await installHooks(dir);
+  expect(r.installed).toBe(false);
+  expect(r.note).toMatch(/core\.hooksPath/);
 });

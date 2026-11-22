@@ -76,7 +76,8 @@ test('nothing runs before approval', async () => {
   const { team, opened, store, projectId } = await setup();
   const lead = team.startPlan(projectId, 'Lea', 'Add search and word count');
   expect(lead.role).toBe('lead');
-  expect(opened[0].opts).toMatchObject({ permissionMode: 'default', disallowedTools: ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'] });
+  expect(opened[0].opts).toMatchObject({ permissionMode: 'default' });
+  expect(opened[0].opts.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']));
   expect(opened[0].opts.systemPromptAppend).toContain('Amine, Nora');
   team.proposePlan(projectId, lead.id, [d('a'), d('b'), d('c')]);
   await team.tick(projectId);
@@ -98,6 +99,12 @@ test('approve dispatches up to the limit', async () => {
   expect(devs[0].opts.env!.TMPDIR).toBe(path.join(home, 'tmp', String(projectId), devs[0].opts.cwd.split('/').at(-1)!));
   expect(fs.existsSync(devs[0].opts.env!.TMPDIR)).toBe(true);
   expect(devs[0].opts.additionalDirectories).toEqual([devs[0].opts.env!.TMPDIR]);
+  const allow = devs[0].opts.sandbox!.filesystem!.allowWrite!;
+  const common = fs.realpathSync(path.join(store.getProject(projectId)!.path, '.git'));
+  expect(allow).toContain(`${common}/objects`);
+  expect(allow.some((p) => p.startsWith(`${common}/worktrees/`))).toBe(true);
+  expect(allow).not.toContain(common);
+  expect(devs[0].opts.sandbox!.filesystem!.denyWrite).toContain(`${common}/refs/heads/main`);
   expect(store.listTickets(projectId).map((t) => t.status)).toEqual(['in_progress', 'in_progress', 'approved']);
 });
 
@@ -223,4 +230,64 @@ test('a merge conflict sends the ticket back to its dev with the conflicting fil
   expect(store.getTicket(b.id)).toMatchObject({ status: 'in_progress' });
   const nora = opened.find((o) => o.opts.cwd === store.getTicket(b.id)!.worktree)!;
   expect(nora.send).toHaveBeenLastCalledWith(expect.stringMatching(/App\.js.*git rebase main/s));
+});
+
+test('in_review refuses work that is not on the ticket branch (detached HEAD)', async () => {
+  const { team, store, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  const wt = store.getTicket(a.id)!.worktree!;
+  git(wt, ['checkout', '-q', '--detach']);
+  commitIn(wt, 'lost.txt');
+  await expect(team.setTicketStatus(a.id, 'in_review', 'done', 'Amine')).rejects.toThrow(/not on your branch/);
+  expect(store.getTicket(a.id)!.status).toBe('in_progress');
+});
+
+test('a ticket whose worktree already exists (crash before it started) is reused, not blocked', async () => {
+  const { team, store, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  store.updateTicket(a.id, { status: 'approved', worktree: null, branch: null, port: null }); // as if the app died here
+  await team.tick(projectId);
+  expect(store.getTicket(a.id)).toMatchObject({ status: 'in_progress', worktree: expect.any(String) });
+});
+
+test('retry puts a ticket blocked before it started back in the queue', async () => {
+  const { team, store, opened, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  store.updateTicket(a.id, { status: 'blocked', notes: 'Could not create the worktree' });
+  team.retryTicket(a.id);
+  await team.tick(projectId);
+  expect(store.getTicket(a.id)!.status).toBe('in_progress');
+  expect(devSessions(opened)).toHaveLength(1);
+});
+
+test('retry wakes the dev of a ticket it blocked itself', async () => {
+  const { team, store, opened, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  await team.setTicketStatus(a.id, 'blocked', 'need the API shape', 'Amine');
+  devSessions(opened)[0].opts.onEnd();
+  team.retryTicket(a.id, 'Use { id, title }.');
+  expect(store.getTicket(a.id)!.status).toBe('in_progress');
+  expect(opened.at(-1)!.send).toHaveBeenCalledWith(expect.stringMatching(/try again.*Use \{ id, title \}/s));
+  expect(team.inbox(projectId).filter((i) => i.kind === 'alert')).toEqual([]);
+});
+
+test('abandon removes the worktree and branch and frees dependents', async () => {
+  const { team, store, proj, opened, projectId } = await setup();
+  const [a, b] = team.proposePlan(projectId, 0, [d('a'), d('b', 'Nora', ['a'])]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  const { worktree, branch } = store.getTicket(a.id)!;
+  await team.abandonTicket(a.id);
+  expect(store.getTicket(a.id)).toBeUndefined();
+  expect(fs.existsSync(worktree!)).toBe(false);
+  expect(git(proj, ['branch', '--list', branch!])).toBe('');
+  await team.tick(projectId);
+  expect(store.getTicket(b.id)).toMatchObject({ dependsOn: [], status: 'in_progress' });
+  expect(devSessions(opened)).toHaveLength(2);
 });

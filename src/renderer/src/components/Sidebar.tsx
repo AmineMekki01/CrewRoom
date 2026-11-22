@@ -52,7 +52,7 @@ export function Sidebar(p: Props) {
 
       {p.projectId != null && (
         <section>
-          <div className={`item ${p.view === 'board' || p.view === 'plan' ? 'selected' : ''}`} onClick={p.onBoard}
+          <div className={`item ${p.view === 'board' || p.view === 'plan' || p.view === 'proposal' ? 'selected' : ''}`} onClick={p.onBoard}
             role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onBoard()}>
             <span className="title">Board</span>
             <span className="note">{p.openTickets ? `${p.openTickets} open` : ''}</span>

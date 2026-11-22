@@ -13,7 +13,22 @@ export type SwarmEvent =
 export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number }
 
 export type TicketStatus = 'planned' | 'approved' | 'in_progress' | 'in_review' | 'merged' | 'blocked';
-export type Role = 'lead' | 'dev' | 'helper';
+/** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper';
+
+export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
+
+/** The ranked outcome of an Improve run; the user picks features to turn into a plan. */
+export interface Proposal {
+  id: number;
+  projectId: number;
+  question: string;
+  lead: string;
+  features: Feature[];
+  picked: number[] | null;
+  status: 'open' | 'accepted' | 'dismissed';
+  createdAt: number;
+}
 
 export interface Ticket {
   id: number;
@@ -70,6 +85,26 @@ export interface Character {
 
 export interface CharacterError { file: string; message: string }
 
+/** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
+export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
+
+export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission';
+
+/** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
+export interface InboxItem {
+  id: number;
+  projectId: number;
+  kind: InboxKind;
+  sessionIds: number[];
+  ticketId: number | null;
+  requestId: string | null;
+  text: string;
+  options: string[] | null;
+  answer: string | null;
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
 export interface GitState { repo: boolean; hasCommit: boolean; branch: string | null; dirty: boolean; fileCount: number }
 
 export interface PermissionRequest { requestId: string; sessionId: number; toolName: string; input: unknown }
@@ -109,9 +144,32 @@ export interface SwarmApi {
   setMaxConcurrent(projectId: number, n: number): Promise<Project>;
   /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
   merge(ticketId: number): Promise<boolean>;
+  /** Try a blocked ticket again (wakes its dev with the note, or puts it back in the queue). */
+  retryTicket(ticketId: number, note?: string): Promise<Ticket>;
+  /** Asks to confirm, then removes the ticket's worktree, branch and session and frees its dependents. */
+  abandonTicket(ticketId: number): Promise<boolean>;
   onTicket(cb: (t: Ticket) => void): Unsubscribe;
   onTicketDeleted(cb: (id: number) => void): Unsubscribe;
   onProject(cb: (p: Project) => void): Unsubscribe;
+  // Team talk (Stage 2b)
+  inbox(projectId: number): Promise<InboxItem[]>;
+  answer(itemId: number, answer: string): Promise<void>;
+  dismiss(itemId: number): Promise<void>;
+  resume(itemId: number): Promise<void>;
+  listMessages(projectId: number): Promise<Message[]>;
+  /** The user messages an agent from the team chat. */
+  userMessage(i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect' }): Promise<Message>;
+  /** Interrupt the session now, then send this message. */
+  redirect(sessionId: number, text: string): Promise<void>;
+  onInbox(cb: (i: InboxItem) => void): Unsubscribe;
+  onMessage(cb: (m: Message) => void): Unsubscribe;
+  /** A notification was clicked: show this project, ticket or session. */
+  startImprove(i: { projectId: number; lead: string; helpers: string[]; question: string }): Promise<Session>;
+  listProposals(projectId: number): Promise<Proposal[]>;
+  acceptProposal(proposalId: number, picked: number[], note?: string): Promise<Session>;
+  dismissProposal(proposalId: number): Promise<void>;
+  onProposal(cb: (p: Proposal) => void): Unsubscribe;
+  onOpen(cb: (target: { projectId: number; ticketId: number | null; sessionId: number | null }) => void): Unsubscribe;
   pty: {
     spawn(cwd: string): Promise<string>;
     write(id: string, data: string): Promise<void>;

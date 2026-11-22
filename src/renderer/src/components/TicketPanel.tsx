@@ -12,6 +12,8 @@ export function TicketPanel(p: {
   onSave: (patch: Patch) => void;
   onDelete: () => void;
   onMerge: () => void;
+  onRetry: (note: string) => void;
+  onAbandon: () => void;
   onOpenSession: (id: number) => void;
   onClose: () => void;
 }) {
@@ -19,6 +21,7 @@ export function TicketPanel(p: {
   const [draft, setDraft] = useState({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee });
   useEffect(() => setDraft({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee }), [t]);
   const devs = p.characters.filter((c) => c.roles.includes('dev') && !c.unsupported);
+  const [retryNote, setRetryNote] = useState('');
   const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee;
 
   return (
@@ -60,9 +63,16 @@ export function TicketPanel(p: {
           <h3>Acceptance criteria</h3>
           <ul className="checklist">{t.acceptance.map((a) => <li key={a}>{a}</li>)}</ul>
           {t.dependsOn.length > 0 && <div className="note">Depends on {t.dependsOn.map((d) => `#${d}`).join(', ')}</div>}
+          {t.status === 'blocked' && (
+            <label className="field">A note for {t.assignee} (optional)
+              <textarea rows={2} value={retryNote} onChange={(e) => setRetryNote(e.target.value)} placeholder="e.g. the answer to what blocked them" />
+            </label>
+          )}
           <div className="row-actions">
             {t.status === 'in_review' && <button className="primary" onClick={p.onMerge}>Merge</button>}
+            {t.status === 'blocked' && <button className="primary" onClick={() => { p.onRetry(retryNote); setRetryNote(''); }}>Retry</button>}
             {p.session && <button onClick={() => p.onOpenSession(p.session!.id)}>Open session</button>}
+            {t.status !== 'merged' && <button className="linkish" onClick={p.onAbandon}>Abandon</button>}
           </div>
         </div>
       )}

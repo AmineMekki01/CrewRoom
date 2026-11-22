@@ -1,14 +1,12 @@
 # Crewroom
 
-A desktop app where named AI agent characters work on your code as a team. Each character has its own
-personality, model and memory, and runs on the coding tools you already pay for (Claude Code now, Codex and
-OpenCode later).
-
-Design: [`docs/superpowers/specs/2026-11-21-ai-swarm-design.md`](docs/superpowers/specs/2026-11-21-ai-swarm-design.md)
+A desktop app where named AI agent characters work on your code as a team. A lead plans, devs build in parallel,
+they talk to each other, and you approve, answer and merge. Each character has its own personality and model,
+and runs on the coding tools you already pay for (Claude Code now, Codex and OpenCode later).
 
 ## Run it
 
-Needs Node 22+ and Claude Code installed and logged in (`claude` in your terminal).
+Needs Node 22+, git, and Claude Code installed and logged in (`claude` in your terminal).
 
 ```bash
 npm install
@@ -20,33 +18,65 @@ npm test        # core tests
 
 Everything is in `~/.crewroom/` (set `CREWROOM_HOME` to use another folder):
 
-- `swarm.db`: projects, sessions and the full history of every session
+- `swarm.db`: projects, sessions, tickets, messages, inbox and the full history of every session
 - `characters/*.md`: one file per character
+- `worktrees/<project>/<ticket>/`: each ticket's own copy of the code while a dev works on it
+- `tmp/<project>/<ticket>/`: each dev's scratch folder
 
 ## Characters
 
-Click **Edit** next to Characters to open the folder. Copy `Amine.md` to add someone:
+Click **Edit** next to Characters to open the folder. One file per character:
 
 ```markdown
 ---
-name: Josh
+name: Lea
 tool: claude-code   # codex and opencode arrive in Stage 5
-model: opus         # optional
-roles: [dev]
+model: sonnet       # optional: haiku is cheaper, opus is stronger
+roles: [lead]
 ---
-Josh is a backend dev who likes small, well-tested changes.
+Lea is a calm, organized lead who writes small, clear tickets.
 ```
 
-The text under the header is their personality, added to Claude Code's own system prompt.
+The text under the header is their personality. `roles` says what they do:
+
+- `lead`: plans the work into tickets (any character can be picked as lead, leads come first in the list)
+- `dev`: builds tickets; the lead may only assign tickets to devs
+
 A broken file shows its error in the sidebar instead of stopping the app.
 
-## What Stage 1 does
+## Working with the crew
 
-- Add a project folder, start a session with a character, and follow its work live: messages, tool calls and
-  results, cost, and your Claude usage limit.
-- Chat with it, stop it, and approve or deny anything it wants to do beyond editing files in the project.
-- Every session is saved. Quit any time; on relaunch you can continue a session where it left off.
-- A shell terminal in the project folder at the bottom (drag its top edge to resize).
+1. **Set up git.** The project needs a git repo with a first commit. If it has none, the Board offers
+   **Set up git** (it asks first, then commits your files).
+2. **New plan.** Two ways to start:
+   - **From a spec:** pick a lead and describe the work. The lead reads the code and proposes tickets.
+   - **Improve the app:** ask an open question. The lead and up to 3 helpers explore the app (they never edit)
+     and propose ranked features. Tick the ones you want; they become the spec for a plan.
+3. **Approve.** Edit or delete proposed tickets on the Board, then **Approve plan**. Nothing runs before that.
+4. **Watch.** Devs start in parallel (set **Agents at once**), each in its own worktree and branch
+   `swarm/<id>-<title>`. A ticket waits until the tickets it depends on are merged.
+5. **Merge.** When a dev finishes, the ticket shows in **Waiting on you**. **Merge** merges its branch into your
+   project's branch. If it conflicts, the ticket goes back to its dev to rebase, then comes back to you.
+   Push your branch yourself when you're happy (GitHub PRs arrive in Stage 3).
 
-Not yet: teams, tickets, worktrees, PRs, memory, other tools and account switching. Those are Stages 2–5 in the
-design doc.
+**Inbox** (right column) collects what needs you: agents' questions, permission requests, blocked tickets, plans
+and proposals to review, work ready to merge. Each one also shows a Mac notification; clicking it opens the
+right place. Agent chat never notifies.
+
+**Team chat** shows every message between agents and with you. Pick an agent and write to them: they read it at
+their next step. In a session, **Stop & send** interrupts the agent first.
+
+If two agents trade 6 messages without editing or running anything, both pause and the inbox offers
+**Resume both**.
+
+## Safety
+
+- Devs run in Claude Code's sandbox, inside their worktree and scratch folder. Commands there run without asking;
+  anything outside asks you.
+- Agents never push, delete or move branches, or touch worktrees: those commands are denied, and git hooks in the
+  project reject branch changes outside the agent's own branch. Your own git commands are not affected.
+- The lead and helpers can't edit files.
+- Agent commits carry no tool co-author line.
+
+Not yet: GitHub PRs with reviewer and QA agents (Stage 3), long-term memory (Stage 4), Codex, OpenCode and
+switching between accounts (Stage 5).

@@ -11,8 +11,9 @@ const ticket: Ticket = {
 test('dev prompt has personality, ticket checklist, branch and roster', () => {
   const p = buildSystemPrompt({
     character: ch('Amine'), role: 'dev', project, ticket, devs: ['Amine', 'Nora'],
-    roster: [{ name: 'Nora', ticket: '#3 "Word count"', status: 'in_progress' }],
+    roster: [{ name: 'Nora', ticket: '#3 "Word count"', status: 'in_progress' }], scratchDir: '/h/tmp/1/7',
   });
+  expect(p).toContain('/h/tmp/1/7');
   expect(p).toContain('Amine likes small diffs.');
   expect(p).toContain('in_review');
   expect(p).toContain('- [ ] filters notes');

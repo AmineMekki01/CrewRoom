@@ -2,19 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
+import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox } from './guard';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Project, Session, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
 const MAX_SLOTS = 50;
-const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+// Claude Code's own cross-session tools reach every Claude session on the machine: crew agents talk through the crew tools only.
+const NO_CROSS_SESSION = ['SendMessage', 'ListAgents'];
+const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_SESSION];
 const ACTIVE: Ticket['status'][] = ['in_progress', 'in_review', 'blocked'];
+const LOOP_LIMIT = 6;
+const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
+const USER = 'you';
+const BROADCAST = 'all';
 
 const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '') || 'ticket';
 
@@ -22,14 +28,139 @@ type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'ass
 
 /**
  * The team orchestrator: plan runs, approval, the scheduler, worktrees and local merge.
- * Events: 'ticket' (Ticket), 'ticketDeleted' (id), 'project' (Project).
+ * Events: 'ticket' (Ticket), 'ticketDeleted' (id), 'project' (Project), 'message' (Message),
+ * 'alert' ({ projectId, text, sessionIds }), 'inbox' (InboxItem, new or resolved), 'proposal' (Proposal).
  */
 export class Team extends EventEmitter implements TeamPort {
   private locks = new Map<number, GitLock>();
   private ticks = new Map<number, Promise<void>>();
+  /** Loop guard: messages per pair of agents (per ticket) since either did real work. */
+  private chatter = new Map<string, number>();
+  private paused = new Set<string>();
+  // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
+  private runs = new Map<number, {
+    question: string; lead: string; helpers: string[]; sessionIds: number[];
+    /** Helpers who sent the lead their ideas, and helper sessions that finished a turn. */
+    sent: Set<string>; done: Set<number>;
+  }>();
 
   constructor(public store: Store, private mgr: SessionManager, private o: { home: string; charactersDir: string }) {
     super();
+    mgr.on('event', (se: StoredEvent) => this.watch(se));
+    mgr.on('permission', (r: PermissionRequest) => {
+      const s = this.store.getSession(r.sessionId);
+      if (!s) return;
+      const i = (r.input ?? {}) as Record<string, unknown>;
+      const what = String(i.command ?? i.file_path ?? i.url ?? '').split('\n')[0].slice(0, 160);
+      this.addItem({ projectId: s.projectId, kind: 'permission', sessionIds: [s.id], ticketId: s.ticketId, requestId: r.requestId,
+        text: `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}` });
+    });
+    mgr.on('permissionResolved', (requestId: string) => this.resolveWhere((i) => i.requestId === requestId));
+  }
+
+  /** Open inbox items for a project, newest first. */
+  inbox(projectId: number): InboxItem[] {
+    return this.store.openInbox(projectId);
+  }
+
+  /** ask_human: a question for the user's inbox. Non-blocking: the answer arrives later as a message. */
+  askHuman(projectId: number, sessionId: number, from: string, text: string, options?: string[]): number {
+    const s = this.store.getSession(sessionId);
+    return this.addItem({ projectId, kind: 'question', sessionIds: [sessionId], ticketId: s?.ticketId ?? null, text: `${from} asks: ${text}`, options }).id;
+  }
+
+  /** The user's answer to a question: resolves it and wakes the asker with the answer. */
+  answer(itemId: number, answer: string): void {
+    const item = this.store.getInbox(itemId);
+    if (!item || item.resolvedAt) return;
+    this.emit('inbox', this.store.resolveInbox(itemId, answer));
+    const s = this.store.getSession(item.sessionIds[0]);
+    if (!s) return;
+    const question = item.text.replace(/^\w+ asks: /, '');
+    this.emit('message', this.store.addMessage({ projectId: item.projectId, ticketId: item.ticketId, from: USER, to: s.character, text: answer }));
+    this.mgr.deliver(s.id, USER, `Answer to your question "${question}": ${answer}`, { wake: true });
+  }
+
+  dismiss(itemId: number): void {
+    const item = this.store.getInbox(itemId);
+    if (item && !item.resolvedAt) this.emit('inbox', this.store.resolveInbox(itemId));
+  }
+
+  /** Resume agents paused by the loop guard. */
+  resume(itemId: number): void {
+    const item = this.store.getInbox(itemId);
+    if (!item || item.resolvedAt) return;
+    this.emit('inbox', this.store.resolveInbox(itemId));
+    for (const id of item.sessionIds) {
+      this.mgr.send(id, 'Continue. Make the decision you need yourself and get back to the work; message teammates only when necessary.');
+    }
+  }
+
+  /**
+   * Sends a message from an agent (or the user, as 'you') to a character, 'all' or 'you'.
+   * Direct messages wake an idle recipient only when it has active work; 'all' reaches live sessions only.
+   */
+  sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message {
+    const names = this.characters().map((c) => c.name);
+    if (to !== USER && to !== BROADCAST && !names.includes(to)) throw new Error(`no character named ${to}. Team: ${names.join(', ')}.`);
+    const key = this.pairKey(projectId, from, to);
+    if (key && this.paused.has(key)) {
+      throw new Error(`you and ${from === to ? from : [from, to].find((n) => n !== from)} are paused after ${LOOP_LIMIT} messages without progress. The user was alerted; wait for them.`);
+    }
+    const run = this.runs.get(projectId);
+    if (run && to === run.lead && run.helpers.includes(from)) run.sent.add(from);
+    const m = this.store.addMessage({ projectId, ticketId, from, to, text });
+    // Count before delivering: the message that trips the loop guard is kept in the chat but not delivered.
+    if (key && this.countChatter(projectId, key, from, to, ticketId)) {
+      const held = this.store.getMessage(m.id)!;
+      this.emit('message', held);
+      return held;
+    }
+    const delivered: number[] = [];
+    if (to === BROADCAST) {
+      for (const s of this.store.listSessions(projectId)) {
+        if (s.character !== from && this.mgr.isLive(s.id)) {
+          this.mgr.deliver(s.id, from, text, { wake: false });
+          delivered.push(s.id);
+        }
+      }
+    } else if (to !== USER) {
+      const s = this.sessionOf(projectId, to, ticketId);
+      if (s) {
+        const wake = this.hasActiveWork(s);
+        if (wake || this.mgr.isLive(s.id)) {
+          this.mgr.deliver(s.id, from, text, { wake });
+          delivered.push(s.id);
+        }
+      }
+    }
+    if (delivered.length && to !== BROADCAST) this.store.markRead([m.id]);
+    const stored = this.store.getMessage(m.id)!;
+    this.emit('message', stored);
+    return stored;
+  }
+
+  /**
+   * The user writing to an agent from the team chat. Nudge: delivered at its next step (waking it if idle).
+   * Redirect: interrupt now, then send.
+   */
+  async userMessage(projectId: number, to: string, text: string, mode: 'nudge' | 'redirect'): Promise<Message> {
+    const s = this.sessionOf(projectId, to);
+    if (!s) throw new Error(`${to} has no session in this project yet.`);
+    const m = this.store.addMessage({ projectId, ticketId: s.ticketId, from: USER, to, text });
+    this.store.markRead([m.id]);
+    const stored = this.store.getMessage(m.id)!;
+    this.emit('message', stored);
+    if (mode === 'redirect') await this.mgr.stop(s.id);
+    this.mgr.send(s.id, text);
+    return stored;
+  }
+
+  /** Unread direct messages for a character; reading marks them read. */
+  readMessages(projectId: number, name: string): Message[] {
+    const unread = this.store.unreadFor(projectId, name);
+    this.store.markRead(unread.map((m) => m.id));
+    return unread;
   }
 
   characters(): Character[] {
@@ -48,6 +179,73 @@ export class Team extends EventEmitter implements TeamPort {
     });
   }
 
+  /** Improve: the lead and up to 3 helpers explore the app and propose ranked features for the user to pick. */
+  startImprove(projectId: number, lead: string, helpers: string[], question: string): { lead: Session; helpers: Session[] } {
+    if (helpers.length > 3) throw new Error('Pick up to 3 helpers.');
+    this.project(projectId);
+    const run = { question: question.trim(), lead, helpers, sessionIds: [] as number[], sent: new Set<string>(), done: new Set<number>() };
+    this.runs.set(projectId, run);
+    const title = `Improve: ${run.question.split('\n')[0].slice(0, 45)}`;
+    const leadSession = this.mgr.start({ projectId, character: lead, role: 'ideator', title, prompt: `The user asks: ${run.question}` });
+    run.sessionIds.push(leadSession.id);
+    const helperSessions = helpers.map((h) => {
+      const s = this.mgr.start({ projectId, character: h, role: 'helper', title, prompt: `Help ${lead} answer this question from the user: ${run.question}` });
+      run.sessionIds.push(s.id);
+      return s;
+    });
+    return { lead: leadSession, helpers: helperSessions };
+  }
+
+  /** The ideation lead's ranked proposal: stored for the user to pick from; the run's helpers are done. */
+  proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal {
+    const run = this.runs.get(projectId);
+    if (run) {
+      const waiting = run.sessionIds
+        .map((id) => this.store.getSession(id)!)
+        .filter((s) => s.role === 'helper' && !run.sent.has(s.character) && !run.done.has(s.id))
+        .filter((s) => this.mgr.isLive(s.id) || s.status === 'running' || s.status === 'waiting') // crashed or closed: not coming
+        .map((s) => s.character);
+      if (waiting.length) {
+        throw new Error(`${waiting.join(' and ')} ${waiting.length === 1 ? 'is' : 'are'} still exploring. Their ideas will arrive as messages: wait for them, then propose.`);
+      }
+    }
+    const lead = this.store.getSession(sessionId)?.character ?? run?.lead ?? 'The lead';
+    const p = this.store.addProposal({ projectId, question: run?.question ?? '', lead, features });
+    for (const id of run?.sessionIds ?? []) if (id !== sessionId) this.mgr.close(id);
+    this.runs.delete(projectId);
+    this.emit('proposal', p);
+    this.addItem({ projectId, kind: 'proposal', sessionIds: [sessionId],
+      text: `${lead} proposed ${features.length} feature${features.length === 1 ? '' : 's'}. Pick the ones to build.` });
+    return p;
+  }
+
+  listProposals(projectId: number): Proposal[] {
+    return this.store.listProposals(projectId).filter((p) => p.status === 'open');
+  }
+
+  /** The picked features become the spec of a normal plan run with the same lead. */
+  acceptProposal(proposalId: number, picked: number[], note?: string): Session {
+    const p = this.store.getProposal(proposalId);
+    if (!p || p.status !== 'open') throw new Error('This proposal is no longer open.');
+    const chosen = picked.map((i) => p.features[i]).filter(Boolean);
+    if (!chosen.length) throw new Error('Pick at least one feature.');
+    const spec = [
+      p.question ? `The user asked: ${p.question}\nThey picked these features to build:` : 'Build these features:',
+      ...chosen.map((f, i) => `\n${i + 1}. ${f.title}\nProblem: ${f.problem}\nApproach: ${f.approach}\nEffort: ${f.effort}. Risks: ${f.risks}`),
+      ...(note?.trim() ? [`\nNote from the user: ${note.trim()}`] : []),
+    ].join('\n');
+    this.emit('proposal', this.store.closeProposal(proposalId, 'accepted', picked));
+    this.resolveWhere((i) => i.projectId === p.projectId && i.kind === 'proposal');
+    return this.startPlan(p.projectId, p.lead, spec);
+  }
+
+  dismissProposal(proposalId: number): void {
+    const p = this.store.getProposal(proposalId);
+    if (!p || p.status !== 'open') return;
+    this.emit('proposal', this.store.closeProposal(proposalId, 'dismissed'));
+    this.resolveWhere((i) => i.projectId === p.projectId && i.kind === 'proposal');
+  }
+
   startPlan(projectId: number, lead: string, spec: string): Session {
     if (!this.project(projectId).defaultBranch) throw new Error('Set up git for this project first.');
     return this.mgr.start({
@@ -57,7 +255,7 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** The lead's plan. It replaces any earlier plan the user hasn't approved yet. */
-  proposePlan(projectId: number, _leadSessionId: number, drafts: TicketDraft[]): Ticket[] {
+  proposePlan(projectId: number, leadSessionId: number, drafts: TicketDraft[]): Ticket[] {
     for (const t of this.store.listTickets(projectId)) {
       if (t.status === 'planned') {
         this.store.deleteTicket(t.id);
@@ -66,17 +264,23 @@ export class Team extends EventEmitter implements TeamPort {
     }
     const made = this.store.createTickets(projectId, drafts);
     for (const t of made) this.emit('ticket', t);
+    this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
+    const lead = this.store.getSession(leadSessionId)?.character ?? 'The lead';
+    this.addItem({ projectId, kind: 'plan', sessionIds: leadSessionId ? [leadSessionId] : [],
+      text: `${lead} proposed ${made.length} ticket${made.length === 1 ? '' : 's'}. Review and approve the plan.` });
     return made;
   }
 
   approvePlan(projectId: number): Ticket[] {
     const approved = this.store.listTickets(projectId).filter((t) => t.status === 'planned').map((t) => this.setStatus(t.id, 'approved'));
+    this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
     void this.tick(projectId);
     return approved;
   }
 
   discardPlan(projectId: number): void {
     for (const t of this.store.listTickets(projectId)) if (t.status === 'planned') this.deleteTicket(t.id);
+    this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
   }
 
   editTicket(id: number, patch: EditablePatch): Ticket {
@@ -103,15 +307,23 @@ export class Team extends EventEmitter implements TeamPort {
   /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
   async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string): Promise<Ticket> {
     const t = this.ticket(ticketId);
+    if (t.status === status) return t; // repeated call: nothing new to tell the user
     if (status === 'in_review') {
       const p = this.project(t.projectId);
       if (!t.worktree || !p.defaultBranch) throw new Error('this ticket has no worktree');
-      const st = await branchStatus(t.worktree, p.defaultBranch);
+      const st = await branchStatus(t.worktree, p.defaultBranch, t.branch ?? undefined);
+      if (st.midOperation) throw new Error('finish or abort the rebase or merge in progress first');
+      if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
     }
     const updated = this.store.updateTicket(ticketId, { status, notes });
     this.emit('ticket', updated);
+    const s = this.store.sessionForTicket(ticketId);
+    this.resolveTicketItems(ticketId);
+    if (status === 'blocked') this.alertBlocked(updated);
+    else this.addItem({ projectId: t.projectId, kind: 'review', sessionIds: s ? [s.id] : [], ticketId,
+      text: `#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.` });
     void this.tick(t.projectId);
     return updated;
   }
@@ -131,6 +343,7 @@ export class Team extends EventEmitter implements TeamPort {
       // The merge is done: record it before any cleanup, so a cleanup error can never undo it.
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
+      this.resolveTicketItems(t.id);
       const s = this.store.sessionForTicket(t.id);
       try {
         if (s) this.mgr.close(s.id);
@@ -150,6 +363,7 @@ export class Team extends EventEmitter implements TeamPort {
   private sendBackForConflict(t: Ticket, p: Project, files: string[]): Error {
     const list = files.join(', ');
     this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', notes: `Sent back: conflicts with ${p.defaultBranch} in ${list}.` }));
+    this.resolveTicketItems(t.id);
     const s = this.store.sessionForTicket(t.id);
     if (s) {
       this.mgr.deliver(s.id, 'Crewroom', `${p.defaultBranch} changed and your branch now conflicts with it in ${list}. ` +
@@ -157,6 +371,45 @@ export class Team extends EventEmitter implements TeamPort {
         'run your checks again, commit, then call update_ticket with in_review.', { wake: true });
     }
     return new Error(`${list} conflict${files.length === 1 ? 's' : ''} with ${p.defaultBranch}, so the merge was undone. #${t.id} was sent back to ${t.assignee} to update the branch; it comes back to you when ready.`);
+  }
+
+  /**
+   * A blocked ticket, tried again: a dev that blocked itself is woken with your note; a ticket that never started
+   * goes back in the queue.
+   */
+  retryTicket(ticketId: number, note?: string): Ticket {
+    const t = this.ticket(ticketId);
+    if (t.status !== 'blocked') throw new Error('Only blocked tickets can be retried.');
+    this.resolveTicketItems(t.id);
+    const s = this.store.sessionForTicket(t.id);
+    if (s && t.worktree && fs.existsSync(t.worktree)) {
+      const updated = this.store.updateTicket(t.id, { status: 'in_progress', notes: '' });
+      this.emit('ticket', updated);
+      this.mgr.deliver(s.id, USER, `Please try again on your ticket.${note?.trim() ? ` ${note.trim()}` : ''} If something is still missing, block it again and say exactly what.`, { wake: true });
+      return updated;
+    }
+    const updated = this.store.updateTicket(t.id, { status: 'approved', notes: '', worktree: null, branch: null, port: null });
+    this.emit('ticket', updated);
+    void this.tick(t.projectId);
+    return updated;
+  }
+
+  /** Gives up on a started ticket: ends its session, removes its worktree and branch, and frees its dependents. */
+  async abandonTicket(ticketId: number): Promise<void> {
+    const t = this.ticket(ticketId);
+    if (t.status === 'planned' || t.status === 'merged') throw new Error('Delete planned tickets from the plan; merged tickets are done.');
+    const p = this.project(t.projectId);
+    const s = this.store.sessionForTicket(t.id);
+    if (s) this.mgr.close(s.id);
+    await this.lock(p.id).run(async () => {
+      if (t.worktree && t.branch) await removeWorktree(p.path, t.worktree, t.branch).catch((e) => console.error('abandon cleanup:', e));
+    });
+    fs.rmSync(path.join(this.o.home, 'tmp', String(p.id), String(t.id)), { recursive: true, force: true, maxRetries: 3 });
+    this.resolveTicketItems(t.id);
+    this.store.deleteTicket(t.id);
+    this.emit('ticketDeleted', t.id);
+    for (const o of this.store.listTickets(p.id)) this.emit('ticket', o);
+    void this.tick(p.id);
   }
 
   /** The scheduler: starts approved tickets whose dependencies are merged, up to the project's limit. */
@@ -171,10 +424,39 @@ export class Team extends EventEmitter implements TeamPort {
     for (const p of this.store.listProjects()) {
       for (const t of this.store.listTickets(p.id)) {
         if (t.status === 'in_progress' && (!t.worktree || !fs.existsSync(t.worktree))) {
-          this.emit('ticket', this.store.updateTicket(t.id, { status: 'blocked', notes: 'worktree missing: the ticket folder was deleted' }));
+          this.blockTicket(t.id, 'worktree missing: the ticket folder was deleted');
         }
       }
     }
+    // Permission requests die with the app; their items are stale after a restart.
+    for (const i of this.store.openInbox()) if (i.kind === 'permission') this.store.resolveInbox(i.id);
+  }
+
+  private blockTicket(id: number, notes: string): void {
+    const t = this.store.updateTicket(id, { status: 'blocked', notes });
+    this.emit('ticket', t);
+    this.alertBlocked(t);
+  }
+
+  private alertBlocked(t: Ticket): void {
+    const s = this.store.sessionForTicket(t.id);
+    this.addItem({ projectId: t.projectId, kind: 'alert', sessionIds: s ? [s.id] : [], ticketId: t.id,
+      text: `#${t.id} "${t.title}" is blocked: ${t.notes}` });
+  }
+
+  /** A ticket's state changed: its open review and alert items no longer apply. */
+  private resolveTicketItems(ticketId: number): void {
+    this.resolveWhere((i) => i.ticketId === ticketId && (i.kind === 'review' || i.kind === 'alert'));
+  }
+
+  private addItem(i: Parameters<Store['addInbox']>[0]): InboxItem {
+    const item = this.store.addInbox(i);
+    this.emit('inbox', item);
+    return item;
+  }
+
+  private resolveWhere(match: (i: InboxItem) => boolean): void {
+    for (const i of this.store.openInbox()) if (match(i)) this.emit('inbox', this.store.resolveInbox(i.id));
   }
 
   rosterText(projectId: number): string {
@@ -189,14 +471,19 @@ export class Team extends EventEmitter implements TeamPort {
     const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
     const ctx: ToolCtx = { team: this, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null };
     const roster = this.roster(p.id).filter((r) => r.name !== s.character || !ticket || r.ticket !== `#${ticket.id} "${ticket.title}"`);
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster });
+    const run = this.runs.get(p.id);
+    const improve = (s.role === 'ideator' || s.role === 'helper') && run
+      ? { question: run.question, lead: run.lead, helpers: run.helpers, notPicked: this.notPicked(p.id) }
+      : undefined;
+    const scratchDir = ticket ? path.join(this.o.home, 'tmp', String(p.id), String(ticket.id)) : undefined;
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir });
     const mcpServers = { crew: crewServer(ctx) };
-    if (s.role === 'lead') {
+    if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
     }
     if (ticket?.worktree) {
       // A scratch folder outside the worktree, so quick checks never end up in the commit.
-      const tmpDir = path.join(this.o.home, 'tmp', String(p.id), String(ticket.id));
+      const tmpDir = scratchDir!;
       fs.mkdirSync(tmpDir, { recursive: true });
       const env: Record<string, string> = { PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
@@ -204,15 +491,78 @@ export class Team extends EventEmitter implements TeamPort {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: path.join(p.path, '.git') }),
+        sandbox: (() => {
+          const dirs = gitDirsSync(ticket.worktree!, p.defaultBranch ?? 'main');
+          return devSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches });
+        })(),
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
+        disallowedTools: NO_CROSS_SESSION,
         env,
         mcpServers,
       };
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.
     return { cwd: s.cwd ?? p.path, systemPromptAppend: ch.personality };
+  }
+
+  /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
+  private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
+    const mine = this.store.listSessions(projectId).filter((s) => s.character === name);
+    return mine.find((s) => ticketId != null && s.ticketId === ticketId) ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
+  }
+
+  private hasActiveWork(s: Session): boolean {
+    if (this.runs.get(s.projectId)?.sessionIds.includes(s.id)) return true; // part of a live Improve run
+    return s.ticketId != null && this.store.getTicket(s.ticketId)?.status === 'in_progress';
+  }
+
+  /** Titles of features proposed before and not picked, so ideation doesn't repeat them blindly. */
+  private notPicked(projectId: number): string[] {
+    return this.store
+      .listProposals(projectId)
+      .filter((p) => p.status !== 'open')
+      .flatMap((p) => p.features.filter((_, i) => !(p.picked ?? []).includes(i)).map((f) => f.title));
+  }
+
+  /** One loop-guard counter per pair of agents in a project, whatever tickets they name. */
+  private pairKey(projectId: number, from: string, to: string): string | null {
+    if ([from, to].some((n) => n === USER || n === BROADCAST)) return null;
+    return `${projectId}:${[from, to].sort().join('|')}`;
+  }
+
+  /** Counts a message between two agents; at the limit it pauses both, alerts the user and returns true. */
+  private countChatter(projectId: number, key: string, a: string, b: string, ticketId?: number): boolean {
+    const n = (this.chatter.get(key) ?? 0) + 1;
+    this.chatter.set(key, n);
+    if (n < LOOP_LIMIT) return false;
+    this.chatter.delete(key);
+    this.paused.add(key);
+    const sessions = [a, b].map((name) => this.sessionOf(projectId, name)).filter((s): s is Session => !!s);
+    for (const s of sessions) void this.mgr.stop(s.id);
+    const [x, y] = [a, b].sort();
+    const text = `${x} and ${y} exchanged ${LOOP_LIMIT} messages without editing or running anything, so both are paused. Read the team chat, then resume them or message either one.`;
+    const sessionIds = sessions.map((s) => s.id);
+    this.emit('alert', { projectId, text, sessionIds });
+    this.addItem({ projectId, kind: 'alert', sessionIds, ticketId: ticketId ?? null, text });
+    return true;
+  }
+
+  /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
+  private watch(se: StoredEvent): void {
+    const e = se.event;
+    if (e.kind === 'turn_done') {
+      const s = this.store.getSession(se.sessionId);
+      if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
+      return;
+    }
+    const isWork = e.kind === 'tool_call' && WORK_TOOLS.has(e.name);
+    if (!isWork && e.kind !== 'user_text') return;
+    const name = this.store.getSession(se.sessionId)?.character;
+    if (!name) return;
+    const involves = (k: string) => k.split(':')[1].split('|').includes(name);
+    for (const k of [...this.chatter.keys()]) if (involves(k)) this.chatter.delete(k);
+    if (e.kind === 'user_text') for (const k of [...this.paused]) if (involves(k)) this.paused.delete(k);
   }
 
   private async dispatch(projectId: number): Promise<void> {
@@ -238,7 +588,7 @@ export class Team extends EventEmitter implements TeamPort {
     try {
       await this.lock(p.id).run(() => createWorktree(p.path, worktree, branch, p.defaultBranch!));
     } catch (e) {
-      this.emit('ticket', this.store.updateTicket(t.id, { status: 'blocked', notes: `Could not create the worktree: ${(e as Error).message}` }));
+      this.blockTicket(t.id, `Could not create the worktree: ${(e as Error).message}`);
       return;
     }
     this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', branch, worktree, port }));
@@ -248,7 +598,7 @@ export class Team extends EventEmitter implements TeamPort {
         prompt: `Start ticket #${t.id}: ${t.title}`,
       });
     } catch (e) {
-      this.emit('ticket', this.store.updateTicket(t.id, { status: 'blocked', notes: `Could not start ${t.assignee}: ${(e as Error).message}` }));
+      this.blockTicket(t.id, `Could not start ${t.assignee}: ${(e as Error).message}`);
     }
   }
 
