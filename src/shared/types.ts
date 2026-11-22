@@ -171,6 +171,14 @@ export interface SwarmApi {
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */
   pollGitHub(projectId: number): Promise<void>;
+  /** Memory notes for a project: its notes, every character's and the user's (spec §22). */
+  memoryList(projectId: number, includeReplaced?: boolean): Promise<MemoryNote[]>;
+  /** Hybrid search over notes and this project's history. */
+  memorySearch(projectId: number, query: string): Promise<RecallResult>;
+  memoryUpdate(id: number, text: string): Promise<MemoryNote>;
+  memoryDelete(id: number): Promise<void>;
+  /** The session an event belongs to (to open a note's source). */
+  eventSession(eventId: number): Promise<{ sessionId: number; projectId: number } | null>;
   /** Proof files of a ticket, per round and role folder (e.g. r1-dev). */
   ticketProof(ticketId: number): Promise<{ folder: string; proofs: ProofLink[] }[]>;
   /** Try a blocked ticket again (wakes its dev with the note, or puts it back in the queue). */
