@@ -61,3 +61,18 @@ test('setDevCommand stores a trimmed command, empty clears it', async () => {
   expect(team.setDevCommand(projectId, '  npm run dev -- --port $PORT ').devCommand).toBe('npm run dev -- --port $PORT');
   expect(team.setDevCommand(projectId, '  ').devCommand).toBeNull();
 });
+
+test('projects set up before Stage 3 get their GitHub repo and app command at startup', async () => {
+  const { team, store, projectId } = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
+  store.updateProject(projectId, { githubRepo: null, devCommand: null }); // as left by Stage 2
+  require('node:fs').writeFileSync(require('node:path').join(store.getProject(projectId)!.path, 'package.json'), JSON.stringify({ dependencies: { expo: '51' } }));
+  await team.refreshProjects();
+  expect(store.getProject(projectId)).toMatchObject({ githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' });
+});
+
+test('refreshing keeps a command the user set', async () => {
+  const { team, store, projectId } = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
+  team.setDevCommand(projectId, 'npm run web -- --port $PORT');
+  await team.refreshProjects();
+  expect(store.getProject(projectId)!.devCommand).toBe('npm run web -- --port $PORT');
+});
