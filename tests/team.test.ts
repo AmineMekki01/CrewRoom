@@ -76,7 +76,8 @@ test('nothing runs before approval', async () => {
   const { team, opened, store, projectId } = await setup();
   const lead = team.startPlan(projectId, 'Lea', 'Add search and word count');
   expect(lead.role).toBe('lead');
-  expect(opened[0].opts).toMatchObject({ permissionMode: 'default', disallowedTools: ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'] });
+  expect(opened[0].opts).toMatchObject({ permissionMode: 'default' });
+  expect(opened[0].opts.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']));
   expect(opened[0].opts.systemPromptAppend).toContain('Amine, Nora');
   team.proposePlan(projectId, lead.id, [d('a'), d('b'), d('c')]);
   await team.tick(projectId);

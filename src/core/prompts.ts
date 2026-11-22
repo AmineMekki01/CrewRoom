@@ -32,6 +32,8 @@ export interface PromptInput {
   roster: { name: string; ticket?: string; status: string }[];
   /** Improve runs: the question, who leads, who helps, and ideas the user didn't pick before. */
   improve?: { question: string; lead: string; helpers: string[]; notPicked: string[] };
+  /** A dev's scratch folder outside the repo, for throwaway checks. */
+  scratchDir?: string;
 }
 
 /** The text appended to the agent's system prompt: who they are, their role, the project, their ticket, the team. */
@@ -56,6 +58,9 @@ export function buildSystemPrompt(o: PromptInput): string {
     parts.push(
       `## Your ticket #${t.id}: ${t.title}\nBranch: ${t.branch ?? '(not created yet)'}${t.port ? ` · your ports: PORT=${t.port} and SWARM_PORT_1..9` : ''}\n\n${t.spec}\n\nAcceptance criteria:\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}`,
     );
+    if (o.scratchDir) {
+      parts.push(`## Scratch folder\nFor throwaway checks and harnesses, use ${o.scratchDir} (write this full path, not $TMPDIR). It is outside the repo, so nothing there ends up in your commit.`);
+    }
   }
   if (o.roster.length) {
     parts.push(`## Team right now\n${o.roster.map((r) => `- ${r.name}: ${r.ticket ?? 'no ticket'} (${r.status})`).join('\n')}`);
