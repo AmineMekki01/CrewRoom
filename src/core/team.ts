@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
+import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox } from './guard';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
@@ -437,7 +437,10 @@ export class Team extends EventEmitter implements TeamPort {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: path.join(p.path, '.git') }),
+        sandbox: (() => {
+          const dirs = gitDirsSync(ticket.worktree!, p.defaultBranch ?? 'main');
+          return devSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches });
+        })(),
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
