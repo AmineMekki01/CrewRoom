@@ -247,3 +247,17 @@ test('the browser server gets a short socket folder, and the personal Playwright
   expect((qo.mcpServers!.playwright as any).env.PWTEST_SOCKETS_DIR).toMatch(/^\/tmp\/crewroom-pw-\d+$/);
   expect(qo.disallowedTools).toContain('mcp__plugin_playwright_playwright');
 });
+
+test('reviewer and QA cannot touch shared git data, and the hooks treat them as agents', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  const ro = c.opened.at(-1)!.opts; // reviewer
+  const common = fs.realpathSync(path.join(c.proj, '.git'));
+  expect(ro.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([`${common}/hooks`, `${common}/config`, `${common}/HEAD`, `${common}/refs`]));
+  expect(ro.env!.CREWROOM_AGENT_BRANCH).toMatch(/^swarm\/none-/);
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  const qo = c.opened.at(-1)!.opts; // QA
+  expect(qo.env!.CREWROOM_AGENT_BRANCH).toMatch(/^swarm\/none-/);
+  expect(qo.sandbox!.filesystem!.allowWrite).not.toContain(`${common}/refs/heads/swarm`);
+  expect(qo.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([`${common}/refs`]));
+});

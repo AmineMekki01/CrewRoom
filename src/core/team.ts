@@ -598,9 +598,14 @@ export class Team extends EventEmitter implements TeamPort {
       fs.mkdirSync(tmpDir, { recursive: true });
       return {
         cwd: ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        sandbox: reviewSandbox({ worktree: ticket.worktree, tmpDir }), additionalDirectories: [tmpDir],
+        sandbox: (() => {
+          const dirs = gitDirsSync(ticket.worktree!, p.defaultBranch ?? 'main');
+          return reviewSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own });
+        })(),
+        additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
-        env: { TMPDIR: tmpDir },
+        // A branch that never exists: the hooks then refuse every ref change from this session.
+        env: { TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-review` },
       };
     }
     if (s.role === 'qa' && ticket && s.cwd) {
@@ -609,11 +614,11 @@ export class Team extends EventEmitter implements TeamPort {
       const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
       return {
         cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches }),
+        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true }),
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
-        env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir },
+        env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa` },
         mcpServers: { ...mcpServers, ...browserTools(ticket.id)?.mcpServers },
         allowedTools: browserTools(ticket.id)?.allowedTools ?? [],
       };
