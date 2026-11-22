@@ -2,6 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
 import type { Character, Feature, Message, Proposal, Role, Ticket, TicketDraft } from '../shared/types';
+import type { VerdictInput } from './pipeline';
 
 /** What the crew tools need from the team orchestrator (Team implements it; tests fake it). */
 export interface TeamPort {
@@ -14,6 +15,11 @@ export interface TeamPort {
   readMessages(projectId: number, name: string): Message[];
   askHuman(projectId: number, sessionId: number, from: string, text: string, options?: string[]): number;
   proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal;
+  submitVerdict(ctx: ToolCtx, v: VerdictInput): Promise<Ticket>;
+  /** Starts the caller's app on its port; resolves with the URL. */
+  startApp(ctx: ToolCtx): Promise<string>;
+  stopApp(ctx: ToolCtx): void;
+  appLogs(ctx: ToolCtx): string;
 }
 
 /** Who is calling: fixed per session, so an agent can't act as someone else. */
@@ -50,6 +56,15 @@ const shapes = {
       risks: z.string(),
     })).describe('Ranked, best first'),
   },
+  submit_review: {
+    verdict: z.enum(['approved', 'changes_needed']),
+    notes: z.string().describe('What you checked and found; for changes, exactly what to fix (and steps to reproduce)'),
+    scenarios_passed: z.number().optional().describe('QA: scenarios that passed'),
+    scenarios_total: z.number().optional().describe('QA: scenarios you ran'),
+  },
+  start_app: {},
+  stop_app: {},
+  app_logs: {},
 };
 
 const describe: Record<keyof typeof shapes, string> = {
@@ -62,6 +77,10 @@ const describe: Record<keyof typeof shapes, string> = {
   read_messages: 'Read your unread messages (messages that arrive while you work are also shown to you directly).',
   ask_human: 'Ask the user a question. It goes to their inbox and does not block you: keep working on what you can; the answer arrives as a message.',
   propose_features: 'Lead of an Improve run only: propose the ranked features once. The user picks which to build.',
+  submit_review: 'Reviewer or QA only: give your verdict on the ticket\'s PR, once. Crewroom posts it on the PR.',
+  start_app: 'Start the app from your folder on your own port and get its URL (open it with the browser tools).',
+  stop_app: 'Stop your app.',
+  app_logs: 'The last lines of your app\'s output (errors, build problems).',
 };
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
@@ -122,6 +141,32 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     if (ctx.role !== 'ideator') return 'Error: only the lead of an ideation run can propose features.';
     ctx.team.proposeFeatures(ctx.projectId, ctx.sessionId, features);
     return `Proposed ${features.length} feature${features.length === 1 ? '' : 's'}. The user will pick which ones to build.`;
+  },
+  async submit_review(ctx, a: { verdict: 'approved' | 'changes_needed'; notes: string; scenarios_passed?: number; scenarios_total?: number }) {
+    if (ctx.role !== 'reviewer' && ctx.role !== 'qa') return 'Error: only the reviewer or QA of a ticket can submit a review.';
+    const scenarios = a.scenarios_total != null ? { passed: a.scenarios_passed ?? 0, total: a.scenarios_total } : undefined;
+    try {
+      await ctx.team.submitVerdict(ctx, { ok: a.verdict === 'approved', notes: a.notes, ...(scenarios ? { scenarios } : {}) });
+      return 'Your verdict was posted on the PR. You are done with this ticket.';
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async start_app(ctx) {
+    if (ctx.role !== 'dev' && ctx.role !== 'qa') return 'Error: only devs and QA run the app.';
+    try {
+      const url = await ctx.team.startApp(ctx);
+      return `The app is running at ${url}. Open it with the browser tools. Call stop_app when you're done.`;
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async stop_app(ctx) {
+    ctx.team.stopApp(ctx);
+    return 'Stopped.';
+  },
+  async app_logs(ctx) {
+    return ctx.team.appLogs(ctx) || '(no output yet)';
   },
 };
 
