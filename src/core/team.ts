@@ -13,7 +13,9 @@ import type { Character, Feature, InboxItem, InboxKind, Message, PermissionReque
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
 const MAX_SLOTS = 50;
-const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+// Claude Code's own cross-session tools reach every Claude session on the machine: crew agents talk through the crew tools only.
+const NO_CROSS_SESSION = ['SendMessage', 'ListAgents'];
+const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_SESSION];
 const ACTIVE: Ticket['status'][] = ['in_progress', 'in_review', 'blocked'];
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
@@ -36,7 +38,11 @@ export class Team extends EventEmitter implements TeamPort {
   private chatter = new Map<string, number>();
   private paused = new Set<string>();
   // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
-  private runs = new Map<number, { question: string; lead: string; helpers: string[]; sessionIds: number[] }>();
+  private runs = new Map<number, {
+    question: string; lead: string; helpers: string[]; sessionIds: number[];
+    /** Helpers who sent the lead their ideas, and helper sessions that finished a turn. */
+    sent: Set<string>; done: Set<number>;
+  }>();
 
   constructor(public store: Store, private mgr: SessionManager, private o: { home: string; charactersDir: string }) {
     super();
@@ -101,6 +107,8 @@ export class Team extends EventEmitter implements TeamPort {
     if (key && this.paused.has(key)) {
       throw new Error(`you and ${from === to ? from : [from, to].find((n) => n !== from)} are paused after ${LOOP_LIMIT} messages without progress. The user was alerted; wait for them.`);
     }
+    const run = this.runs.get(projectId);
+    if (run && to === run.lead && run.helpers.includes(from)) run.sent.add(from);
     const m = this.store.addMessage({ projectId, ticketId, from, to, text });
     const delivered: number[] = [];
     if (to === BROADCAST) {
@@ -170,7 +178,7 @@ export class Team extends EventEmitter implements TeamPort {
   startImprove(projectId: number, lead: string, helpers: string[], question: string): { lead: Session; helpers: Session[] } {
     if (helpers.length > 3) throw new Error('Pick up to 3 helpers.');
     this.project(projectId);
-    const run = { question: question.trim(), lead, helpers, sessionIds: [] as number[] };
+    const run = { question: question.trim(), lead, helpers, sessionIds: [] as number[], sent: new Set<string>(), done: new Set<number>() };
     this.runs.set(projectId, run);
     const title = `Improve: ${run.question.split('\n')[0].slice(0, 45)}`;
     const leadSession = this.mgr.start({ projectId, character: lead, role: 'ideator', title, prompt: `The user asks: ${run.question}` });
@@ -186,6 +194,15 @@ export class Team extends EventEmitter implements TeamPort {
   /** The ideation lead's ranked proposal: stored for the user to pick from; the run's helpers are done. */
   proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal {
     const run = this.runs.get(projectId);
+    if (run) {
+      const waiting = run.sessionIds
+        .map((id) => this.store.getSession(id)!)
+        .filter((s) => s.role === 'helper' && !run.sent.has(s.character) && !run.done.has(s.id))
+        .map((s) => s.character);
+      if (waiting.length) {
+        throw new Error(`${waiting.join(' and ')} ${waiting.length === 1 ? 'is' : 'are'} still exploring. Their ideas will arrive as messages: wait for them, then propose.`);
+      }
+    }
     const lead = this.store.getSession(sessionId)?.character ?? run?.lead ?? 'The lead';
     const p = this.store.addProposal({ projectId, question: run?.question ?? '', lead, features });
     for (const id of run?.sessionIds ?? []) if (id !== sessionId) this.mgr.close(id);
@@ -404,14 +421,15 @@ export class Team extends EventEmitter implements TeamPort {
     const improve = (s.role === 'ideator' || s.role === 'helper') && run
       ? { question: run.question, lead: run.lead, helpers: run.helpers, notPicked: this.notPicked(p.id) }
       : undefined;
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve });
+    const scratchDir = ticket ? path.join(this.o.home, 'tmp', String(p.id), String(ticket.id)) : undefined;
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir });
     const mcpServers = { crew: crewServer(ctx) };
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
     }
     if (ticket?.worktree) {
       // A scratch folder outside the worktree, so quick checks never end up in the commit.
-      const tmpDir = path.join(this.o.home, 'tmp', String(p.id), String(ticket.id));
+      const tmpDir = scratchDir!;
       fs.mkdirSync(tmpDir, { recursive: true });
       const env: Record<string, string> = { PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
@@ -422,6 +440,7 @@ export class Team extends EventEmitter implements TeamPort {
         sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: path.join(p.path, '.git') }),
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
+        disallowedTools: NO_CROSS_SESSION,
         env,
         mcpServers,
       };
@@ -473,6 +492,11 @@ export class Team extends EventEmitter implements TeamPort {
   /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
   private watch(se: StoredEvent): void {
     const e = se.event;
+    if (e.kind === 'turn_done') {
+      const s = this.store.getSession(se.sessionId);
+      if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
+      return;
+    }
     const isWork = e.kind === 'tool_call' && WORK_TOOLS.has(e.name);
     if (!isWork && e.kind !== 'user_text') return;
     const name = this.store.getSession(se.sessionId)?.character;
