@@ -336,7 +336,17 @@ export class Team extends EventEmitter implements TeamPort {
       const githubRepo = p.githubRepo ?? (await this.github.repoOf(p.path));
       const devCommand = p.devCommand ?? detectDevCommand(p.path);
       if (githubRepo !== p.githubRepo || devCommand !== p.devCommand) this.emit('project', this.store.updateProject(p.id, { githubRepo, devCommand }));
+      if (githubRepo && !p.githubRepo) {
+        // Tickets that were waiting for a local merge now go through the PR flow instead of getting stuck.
+        for (const t of this.store.listTickets(p.id)) if (t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, t.notes);
+      }
     }
+  }
+
+  /** @internal Reviewer or QA for a ticket approved before those roles existed. */
+  assignReviewers(t: Ticket): Ticket {
+    if (t.reviewer && t.qa) return t;
+    return this.store.updateTicket(t.id, { reviewer: t.reviewer ?? this.pick('reviewer', t), qa: t.qa ?? this.pick('qa', t) });
   }
 
   setDevCommand(projectId: number, command: string): Project {
