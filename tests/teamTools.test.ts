@@ -25,6 +25,9 @@ function setup(over: Partial<TeamPort> = {}) {
     startApp: async () => 'http://localhost:4100',
     stopApp: () => undefined,
     appLogs: () => '',
+    remember: () => ({ id: 1 }) as any,
+    recall: async () => ({ notes: [], history: [] }),
+    history: () => null,
     ...over,
   };
   const ctx = (o: Partial<ToolCtx>): ToolCtx => ({ team, sessionId: 1, character: 'Amine', role: 'dev', projectId: p.id, ticketId: null, ...o });
@@ -73,7 +76,7 @@ test('crewServer exposes the crew tool names', () => {
   const { ctx } = setup();
   const s = crewServer(ctx({}));
   expect(s.name).toBe('crew');
-  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features', 'submit_review', 'start_app', 'stop_app', 'app_logs']);
+  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features', 'submit_review', 'start_app', 'stop_app', 'app_logs', 'remember', 'recall', 'get_history']);
 });
 
 test('send_message uses the caller as sender and its ticket by default', async () => {

@@ -310,3 +310,49 @@ test('a finished turn gets indexed for recall', async () => {
   f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
   await vi.waitFor(() => expect(c.store.db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE session_id = ?').get(s.id)).toEqual({ n: 1 }));
 });
+
+describe('memory tools', async () => {
+  const { handlers } = await import('../src/core/teamTools');
+  const ctxOf = (c: Awaited<ReturnType<typeof crew>>, sessionId: number) =>
+    ({ team: c.team, sessionId, character: 'Amine', role: 'dev' as const, projectId: c.projectId, ticketId: null });
+
+  test('agents remember project notes and their own lessons, never user preferences', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    const { shapes } = await import('../src/core/teamTools');
+    expect((shapes.remember.kind as any).options).not.toContain('preference');
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'Settings rows use C.muted', kind: 'convention', scope: 'project' })).toMatch(/^Saved as n\d+\.$/);
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'Run the app first', kind: 'lesson', scope: 'me' })).toMatch(/^Saved as/);
+    const mine = c.team.memory.listNotes({ projectId: c.projectId });
+    expect(mine.map((n) => [n.scope, n.character])).toEqual(expect.arrayContaining([['project', null], ['character', 'Amine']]));
+    const pref = c.team.memory.addNote({ scope: 'user', kind: 'preference', text: 'No new deps' });
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'New deps are fine', kind: 'decision', scope: 'project', replaces: pref.id }))
+      .toBe(`Error: you can't change n${pref.id}. Tell the user (ask_human) if it is wrong.`);
+    const old = mine.find((n) => n.scope === 'project')!;
+    await handlers.remember(ctxOf(c, s.id), { text: 'Settings rows use C.subtle', kind: 'convention', scope: 'project', replaces: old.id });
+    expect(c.team.memory.getNote(old.id)!.supersededBy).not.toBeNull();
+  });
+
+  test('recall returns notes and history with links', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    c.opened.at(-1)!.opts.onEvent({ kind: 'assistant_text', text: 'fixed the tab bar overlap with paddingBottom' });
+    await c.team.memory.indexSession(s.id);
+    const n = c.team.memory.addNote({ scope: 'project', kind: 'fix', projectId: c.projectId, text: 'tab bar overlap: add paddingBottom' });
+    const out = await handlers.recall(ctxOf(c, s.id), { query: 'tab bar overlap' });
+    expect(out).toContain(`[n${n.id}] (project/fix) tab bar overlap: add paddingBottom`);
+    expect(out).toMatch(new RegExp(`\\[s${s.id} e\\d+-e\\d+\\] Amine: .*paddingBottom`));
+    expect(out).toContain('Use get_history(session_id, from_event, to_event) for the full detail.');
+    expect(await handlers.recall(ctxOf(c, s.id), { query: 'zebra' })).toBe('Nothing found.');
+  });
+
+  test('get_history stays inside the project', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    c.opened.at(-1)!.opts.onEvent({ kind: 'assistant_text', text: 'hello there' });
+    expect(await handlers.get_history(ctxOf(c, s.id), { session_id: s.id, from_event: 0, to_event: 1e9 })).toContain('Amine: hello there');
+    const other = c.store.addProject(fs.mkdtempSync(path.join(os.tmpdir(), 'o-')));
+    const s2 = c.store.createSession({ projectId: other.id, character: 'Nora', title: 'y' });
+    expect(await handlers.get_history(ctxOf(c, s.id), { session_id: s2.id, from_event: 0, to_event: 1e9 })).toBe('Error: no such session in this project.');
+  });
+});
