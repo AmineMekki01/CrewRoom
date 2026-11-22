@@ -76,6 +76,7 @@ function setup(): SessionManager {
   const accounts = new Accounts(store.db, { home: swarmHome(), usageOf: sdkUsage, infoOf: sdkInfo });
   accounts.ensureDefault();
   accounts.startPolling();
+  void accounts.refreshInfo();
   const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s) });
   const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
   // Notes are written by the cheapest model, from a scratch folder outside every project.
@@ -102,6 +103,7 @@ function setup(): SessionManager {
   };
   const send = (channel: string) => (payload: unknown) => toWindow(channel, payload);
   mgr.on('event', send('swarm:event'));
+  accounts.onChange(() => toWindow('swarm:accounts', null));
   mgr.on('session', send('swarm:session'));
   mgr.on('permission', send('swarm:permission'));
   mgr.on('permissionResolved', send('swarm:permissionResolved'));
@@ -222,6 +224,24 @@ function setup(): SessionManager {
     setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
+    listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id) })),
+    addAccount: () => {
+      const account = accounts.add();
+      const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
+        'claude', { CLAUDE_CONFIG_DIR: account.configDir! });
+      return { account, ptyId, title: `${account.label}: type /login` };
+    },
+    loginDone: async (accountId: number, ptyId: string) => {
+      killPty(ptyId);
+      await accounts.refreshInfo(accountId);
+      await accounts.refresh(accountId);
+    },
+    updateAccount: (id: number, patch: { cap?: number; enabled?: boolean; label?: string }) => accounts.update(id, patch),
+    removeAccount: async (id: number) => {
+      const a = accounts.get(id);
+      if (a && await confirm(`Remove ${a.label}?`, 'Agents stop using it. Its login folder stays on disk.', 'Remove')) accounts.remove(id);
+    },
+    refreshAccounts: async () => { await accounts.refreshInfo(); await accounts.refresh(); },
     memoryList: (projectId: number, includeReplaced?: boolean) => team.memory.listNotes({ projectId, includeReplaced }),
     memorySearch: (projectId: number, query: string) => team.memory.search(query, { projectId, limit: 20 }),
     memoryUpdate: (id: number, text: string) => team.memory.updateNote(id, { text }),
@@ -243,8 +263,10 @@ function setup(): SessionManager {
     takeOver: (sessionId: number) => {
       const s = store.getSession(sessionId)!;
       const { cwd, nativeId } = mgr.takeOver(sessionId);
+      // The session's own account (spec §23): its transcript lives in that account's config folder.
+      const configDir = s.accountId != null ? accounts.get(s.accountId)?.configDir : null;
       const ptyId = spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
-        `claude --resume '${nativeId.replace(/[^\w-]/g, '')}'`);
+        `claude --resume '${nativeId.replace(/[^\w-]/g, '')}'`, configDir ? { CLAUDE_CONFIG_DIR: configDir } : undefined);
       return { ptyId, title: `${s.character} · ${s.title}` };
     },
     handBack: (sessionId: number, ptyId: string) => {

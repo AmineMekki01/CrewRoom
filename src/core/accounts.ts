@@ -98,6 +98,21 @@ export class Accounts {
     }));
   }
 
+  /** Reads email and plan for each account (after a login); failures leave them as they were. */
+  async refreshInfo(id?: number): Promise<void> {
+    const infoOf = this.o.infoOf;
+    if (!infoOf) return;
+    await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
+      try {
+        const i = await infoOf(a.configDir);
+        this.update(a.id, { email: i.email || null, plan: i.plan || null });
+        for (const fn of this.listeners) fn();
+      } catch (e) {
+        console.error(`accounts: ${a.label} isn't logged in yet:`, (e as Error).message);
+      }
+    }));
+  }
+
   /** Reads the usage of every account every `everyMs`. Returns a stop function. */
   startPolling(everyMs = 120_000): () => void {
     void this.refresh();

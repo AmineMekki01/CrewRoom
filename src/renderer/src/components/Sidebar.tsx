@@ -1,4 +1,5 @@
-import type { Character, CharacterError, ClaudeAccount, Project, Session } from '../../../shared/types';
+import type { Character, CharacterError, Project, Session } from '../../../shared/types';
+import type { AccountRow } from './SettingsView';
 import type { ThemeChoice } from '../theme';
 import type { View } from '../App';
 import { Avatar } from './Avatar';
@@ -9,7 +10,8 @@ interface Props {
   onProject: (id: number) => void;
   onAddProject: () => void;
   onRemoveProject: () => void;
-  account: ClaudeAccount | null;
+  accounts: AccountRow[];
+  onOpenAccounts: () => void;
   characters: Character[];
   characterErrors: CharacterError[];
   onOpenCharacters: () => void;
@@ -34,7 +36,10 @@ export function Sidebar(p: Props) {
     <aside className="sidebar">
       <div className="brand">
         Crewroom
-        <button className="theme-switch" onClick={p.onCycleTheme} title="Switch theme: System, Light, Night">{THEME_LABEL[p.themeChoice]}</button>
+        <span className="brand-actions">
+          <button className={`theme-switch ${p.view === 'settings' ? 'on' : ''}`} onClick={p.onOpenCharacters} title="Characters and accounts">Settings</button>
+          <button className="theme-switch" onClick={p.onCycleTheme} title="Switch theme: System, Light, Night">{THEME_LABEL[p.themeChoice]}</button>
+        </span>
       </div>
       <section>
         <h2>
@@ -66,7 +71,7 @@ export function Sidebar(p: Props) {
       )}
 
       <section>
-        <h2>Characters <button onClick={p.onOpenCharacters}>Edit</button></h2>
+        <h2>Characters <button onClick={p.onOpenCharacters}>Manage</button></h2>
         {p.characters.map((c) => (
           <div key={c.name} className="item" title={c.unsupported ? `${c.tool} arrives in a later stage` : c.personality}>
             <Avatar name={c.name} />
@@ -92,10 +97,18 @@ export function Sidebar(p: Props) {
       </section>
 
       <section className="account">
-        <h2>Claude Code account</h2>
-        {!p.account ? <div className="note">Checking…</div>
-          : 'error' in p.account ? <div className="char-error">Not connected: {p.account.error}. Run <code>claude</code> in the terminal below to log in.</div>
-          : <div className="note">{p.account.email ?? 'Logged in'}{p.account.subscriptionType ? ` (${p.account.subscriptionType})` : ''}<br />Uses your terminal's <code>claude</code> login. Managing several accounts comes in a later stage.</div>}
+        <h2>Accounts <button onClick={p.onOpenAccounts}>Manage</button></h2>
+        {p.accounts.map((a) => {
+          const used = Math.max(a.usage?.fiveHour ?? 0, a.usage?.weekly ?? 0);
+          return (
+            <div key={a.id} className={`account-mini ${a.enabled ? '' : 'off'}`} onClick={p.onOpenAccounts} role="button" tabIndex={0}
+              onKeyDown={(e) => e.key === 'Enter' && p.onOpenAccounts()} title={a.email ?? a.label}>
+              <span className="title">{a.label}</span>
+              <span className="usage-track mini"><span className={`usage-fill ${used >= a.cap ? 'bad' : used >= a.cap - 15 ? 'warn' : ''}`} style={{ width: `${used}%` }} /></span>
+              <span className="note">{a.usage ? `${used}%` : a.enabled ? '' : 'off'}</span>
+            </div>
+          );
+        })}
       </section>
     </aside>
   );
