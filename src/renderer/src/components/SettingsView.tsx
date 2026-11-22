@@ -85,7 +85,7 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
 }
 
 function CharactersTab({ characters, errors, accounts, onChanged }: {
-  characters: Character[]; errors: CharacterError[]; accounts: AccountRow[]; onChanged: () => void;
+  characters: Character[]; errors: CharacterError[]; accounts: AccountRow[]; onChanged: () => Promise<unknown>;
 }) {
   const [selected, setSelected] = useState<string | 'new' | null>(characters[0]?.name ?? 'new');
   const current = characters.find((c) => c.name === selected) ?? null;
@@ -105,7 +105,7 @@ function CharactersTab({ characters, errors, accounts, onChanged }: {
       </div>
       <div className="settings-detail">
         <CharacterForm key={selected ?? 'none'} original={current} initial={current ? draftOf(current, accounts) : EMPTY} accounts={accounts}
-          onSaved={(name) => { onChanged(); setSelected(name); }} onDeleted={() => { onChanged(); setSelected('new'); }} />
+          onSaved={async (name) => { await onChanged(); setSelected(name); }} onDeleted={async () => { await onChanged(); setSelected('new'); }} />
       </div>
     </div>
   );
@@ -162,7 +162,7 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
 /** Settings (spec §23): the crew's characters and the Claude accounts they run on. */
 export function SettingsView({ tab, onTab, characters, characterErrors, onCharactersChanged, onLogin }: {
   tab: SettingsTab; onTab: (t: SettingsTab) => void; characters: Character[]; characterErrors: CharacterError[];
-  onCharactersChanged: () => void; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void;
+  onCharactersChanged: () => Promise<unknown>; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void;
 }) {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   useEffect(() => {

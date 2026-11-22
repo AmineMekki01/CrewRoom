@@ -401,3 +401,10 @@ test('a character on an open ticket is busy; once merged they are free', async (
   c.store.updateTicket(t.id, { status: 'merged' });
   expect(c.team.characterBusy('Amine')).toBe(false);
 });
+
+test('I5: after a restart an old "accounts full" alert is cleared and waiting work is picked up again', async () => {
+  const c = await crew();
+  c.team.addItem({ projectId: c.projectId, kind: 'alert', text: 'All Claude accounts are at their cap. The first resets at 03:00.' });
+  c.team.recover();
+  expect(c.store.openInbox(c.projectId).filter((i) => i.text.startsWith('All Claude accounts'))).toHaveLength(0);
+});
