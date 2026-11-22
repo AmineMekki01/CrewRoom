@@ -13,7 +13,22 @@ export type SwarmEvent =
 export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number }
 
 export type TicketStatus = 'planned' | 'approved' | 'in_progress' | 'in_review' | 'merged' | 'blocked';
-export type Role = 'lead' | 'dev' | 'helper';
+/** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper';
+
+export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
+
+/** The ranked outcome of an Improve run; the user picks features to turn into a plan. */
+export interface Proposal {
+  id: number;
+  projectId: number;
+  question: string;
+  lead: string;
+  features: Feature[];
+  picked: number[] | null;
+  status: 'open' | 'accepted' | 'dismissed';
+  createdAt: number;
+}
 
 export interface Ticket {
   id: number;
@@ -145,6 +160,11 @@ export interface SwarmApi {
   onInbox(cb: (i: InboxItem) => void): Unsubscribe;
   onMessage(cb: (m: Message) => void): Unsubscribe;
   /** A notification was clicked: show this project, ticket or session. */
+  startImprove(i: { projectId: number; lead: string; helpers: string[]; question: string }): Promise<Session>;
+  listProposals(projectId: number): Promise<Proposal[]>;
+  acceptProposal(proposalId: number, picked: number[], note?: string): Promise<Session>;
+  dismissProposal(proposalId: number): Promise<void>;
+  onProposal(cb: (p: Proposal) => void): Unsubscribe;
   onOpen(cb: (target: { projectId: number; ticketId: number | null; sessionId: number | null }) => void): Unsubscribe;
   pty: {
     spawn(cwd: string): Promise<string>;

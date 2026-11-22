@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Character, CharacterError, ClaudeAccount, GitState, InboxItem, Message, PermissionRequest, Project, Session, StoredEvent, Ticket } from '../../shared/types';
+import type { Character, CharacterError, ClaudeAccount, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar } from './components/Sidebar';
 import { SessionView } from './components/SessionView';
@@ -10,10 +10,11 @@ import { TicketPanel } from './components/TicketPanel';
 import { TerminalPanel } from './components/TerminalPanel';
 import { TeamChat } from './components/TeamChat';
 import { Inbox } from './components/Inbox';
+import { ProposalView } from './components/ProposalView';
 import { useTheme } from './theme';
 import './styles.css';
 
-export type View = 'board' | 'plan' | 'new-session' | 'session';
+export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal';
 
 /** IPC errors arrive as "Error invoking remote method 'swarm:x': Error: <message>"; keep the message. */
 const message = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
@@ -35,6 +36,7 @@ export function App() {
   const [account, setAccount] = useState<ClaudeAccount | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inbox, setInbox] = useState<InboxItem[]>([]);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
   const [sideTab, setSideTab] = useState<'chat' | 'inbox'>('inbox');
   const [openTarget, setOpenTarget] = useState<{ projectId: number; ticketId: number | null; sessionId: number | null } | null>(null);
   const { choice: themeChoice, theme, cycle: cycleTheme } = useTheme();
@@ -74,7 +76,9 @@ export function App() {
     setGit(null);
     setMessages([]);
     setInbox([]);
+    setProposals([]);
     if (projectId == null) return;
+    swarm.listProposals(projectId).then(setProposals);
     swarm.listSessions(projectId).then(setSessions);
     swarm.listMessages(projectId).then(setMessages);
     swarm.inbox(projectId).then(setInbox);
@@ -92,6 +96,10 @@ export function App() {
       swarm.onTicketDeleted((id) => setTickets((list) => list.filter((x) => x.id !== id))),
       swarm.onMessage((m) => {
         if (m.projectId === projectId) setMessages((list) => [...list.filter((x) => x.id !== m.id), m]);
+      }),
+      swarm.onProposal((p) => {
+        if (p.projectId !== projectId) return;
+        setProposals((list) => (p.status === 'open' ? [...list.filter((x) => x.id !== p.id), p] : list.filter((x) => x.id !== p.id)));
       }),
       swarm.onInbox((i) => {
         if (i.projectId !== projectId) return;
@@ -170,6 +178,16 @@ export function App() {
     if (s) openSession(s.id);
   };
 
+  const startImprove = async (lead: string, helpers: string[], question: string) => {
+    const s = await attempt(() => swarm.startImprove({ projectId: projectId!, lead, helpers, question }));
+    if (s) openSession(s.id);
+  };
+
+  const acceptProposal = async (p: Proposal, picked: number[], note: string) => {
+    const s = await attempt(() => swarm.acceptProposal(p.id, picked, note));
+    if (s) openSession(s.id);
+  };
+
   const setupGit = async () => {
     const r = await attempt(() => swarm.setupProject(projectId!));
     if (r?.hookNote) setError(r.hookNote);
@@ -187,7 +205,11 @@ export function App() {
   } else if (view === 'new-session') {
     body = <NewSessionDialog characters={characters} onStart={startSession} onCancel={openBoard} />;
   } else if (view === 'plan') {
-    body = <PlanDialog characters={characters} onStart={startPlan} onCancel={openBoard} />;
+    body = <PlanDialog characters={characters} onStart={startPlan} onImprove={startImprove} onCancel={openBoard} />;
+  } else if (view === 'proposal' && proposals[0]) {
+    const p = proposals[0];
+    body = <ProposalView key={p.id} proposal={p} onAccept={(picked, note) => acceptProposal(p, picked, note)}
+      onDismiss={() => { attempt(() => swarm.dismissProposal(p.id)); openBoard(); }} onClose={openBoard} />;
   } else if (view === 'session' && session) {
     body = <SessionView session={session} events={events} permissions={permissions.filter((p) => p.sessionId === session.id)} />;
   } else {
@@ -195,6 +217,7 @@ export function App() {
       <div className="board-wrap">
         <Board
           project={project} git={git} tickets={tickets} sessions={sessions} characters={characters} selected={ticketId}
+          proposals={proposals} onOpenProposal={() => setView('proposal')}
           onSetupGit={setupGit}
           onNewPlan={() => setView('plan')}
           onApprove={() => attempt(() => swarm.approvePlan(project.id))}
@@ -249,7 +272,10 @@ export function App() {
                 onDismiss={(id) => attempt(() => swarm.dismiss(id))}
                 onResume={(id) => attempt(() => swarm.resume(id))}
                 onPermission={(rid, d) => attempt(() => swarm.resolvePermission(rid, d))}
-                onOpen={(i) => setOpenTarget({ projectId: i.projectId, ticketId: i.ticketId, sessionId: i.kind === 'plan' || i.kind === 'review' ? null : i.sessionIds[0] ?? null })}
+                onOpen={(i) => {
+                  if (i.kind === 'plan' && i.text.includes('feature')) { setProjectId(i.projectId); setView('proposal'); return; }
+                  setOpenTarget({ projectId: i.projectId, ticketId: i.ticketId, sessionId: i.kind === 'plan' || i.kind === 'review' ? null : i.sessionIds[0] ?? null });
+                }}
               />
             ) : (
               <TeamChat messages={messages} characters={characters} onSend={(to, text, mode) => attempt(() => swarm.userMessage({ projectId: project.id, to, text, mode }))} />

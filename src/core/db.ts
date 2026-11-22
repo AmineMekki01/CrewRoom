@@ -27,6 +27,8 @@ const migrations: string[] = [
      session_ids TEXT NOT NULL, ticket_id INTEGER, request_id TEXT, text TEXT NOT NULL, options TEXT, answer TEXT,
      created_at INTEGER NOT NULL, resolved_at INTEGER);
    CREATE INDEX inbox_open ON inbox(project_id, resolved_at);`,
+  `CREATE TABLE proposals (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), question TEXT NOT NULL,
+     lead TEXT NOT NULL, features TEXT NOT NULL, picked TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL);`,
 ];
 
 export function openDb(file: string): Db {

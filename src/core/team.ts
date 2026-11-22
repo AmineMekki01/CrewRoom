@@ -8,7 +8,7 @@ import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, InboxItem, InboxKind, Message, PermissionRequest, Project, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -27,7 +27,7 @@ type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'ass
 /**
  * The team orchestrator: plan runs, approval, the scheduler, worktrees and local merge.
  * Events: 'ticket' (Ticket), 'ticketDeleted' (id), 'project' (Project), 'message' (Message),
- * 'alert' ({ projectId, text, sessionIds }), 'inbox' (InboxItem, new or resolved).
+ * 'alert' ({ projectId, text, sessionIds }), 'inbox' (InboxItem, new or resolved), 'proposal' (Proposal).
  */
 export class Team extends EventEmitter implements TeamPort {
   private locks = new Map<number, GitLock>();
@@ -35,6 +35,8 @@ export class Team extends EventEmitter implements TeamPort {
   /** Loop guard: messages per pair of agents (per ticket) since either did real work. */
   private chatter = new Map<string, number>();
   private paused = new Set<string>();
+  // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
+  private runs = new Map<number, { question: string; lead: string; helpers: string[]; sessionIds: number[] }>();
 
   constructor(public store: Store, private mgr: SessionManager, private o: { home: string; charactersDir: string }) {
     super();
@@ -162,6 +164,63 @@ export class Team extends EventEmitter implements TeamPort {
       this.emit('project', project);
       return { project, hookNote: hooks.note };
     });
+  }
+
+  /** Improve: the lead and up to 3 helpers explore the app and propose ranked features for the user to pick. */
+  startImprove(projectId: number, lead: string, helpers: string[], question: string): { lead: Session; helpers: Session[] } {
+    if (helpers.length > 3) throw new Error('Pick up to 3 helpers.');
+    this.project(projectId);
+    const run = { question: question.trim(), lead, helpers, sessionIds: [] as number[] };
+    this.runs.set(projectId, run);
+    const title = `Improve: ${run.question.split('\n')[0].slice(0, 45)}`;
+    const leadSession = this.mgr.start({ projectId, character: lead, role: 'ideator', title, prompt: `The user asks: ${run.question}` });
+    run.sessionIds.push(leadSession.id);
+    const helperSessions = helpers.map((h) => {
+      const s = this.mgr.start({ projectId, character: h, role: 'helper', title, prompt: `Help ${lead} answer this question from the user: ${run.question}` });
+      run.sessionIds.push(s.id);
+      return s;
+    });
+    return { lead: leadSession, helpers: helperSessions };
+  }
+
+  /** The ideation lead's ranked proposal: stored for the user to pick from; the run's helpers are done. */
+  proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal {
+    const run = this.runs.get(projectId);
+    const lead = this.store.getSession(sessionId)?.character ?? run?.lead ?? 'The lead';
+    const p = this.store.addProposal({ projectId, question: run?.question ?? '', lead, features });
+    for (const id of run?.sessionIds ?? []) if (id !== sessionId) this.mgr.close(id);
+    this.runs.delete(projectId);
+    this.emit('proposal', p);
+    this.addItem({ projectId, kind: 'plan', sessionIds: [sessionId],
+      text: `${lead} proposed ${features.length} feature${features.length === 1 ? '' : 's'}. Pick the ones to build.` });
+    return p;
+  }
+
+  listProposals(projectId: number): Proposal[] {
+    return this.store.listProposals(projectId).filter((p) => p.status === 'open');
+  }
+
+  /** The picked features become the spec of a normal plan run with the same lead. */
+  acceptProposal(proposalId: number, picked: number[], note?: string): Session {
+    const p = this.store.getProposal(proposalId);
+    if (!p || p.status !== 'open') throw new Error('This proposal is no longer open.');
+    const chosen = picked.map((i) => p.features[i]).filter(Boolean);
+    if (!chosen.length) throw new Error('Pick at least one feature.');
+    const spec = [
+      p.question ? `The user asked: ${p.question}\nThey picked these features to build:` : 'Build these features:',
+      ...chosen.map((f, i) => `\n${i + 1}. ${f.title}\nProblem: ${f.problem}\nApproach: ${f.approach}\nEffort: ${f.effort}. Risks: ${f.risks}`),
+      ...(note?.trim() ? [`\nNote from the user: ${note.trim()}`] : []),
+    ].join('\n');
+    this.emit('proposal', this.store.closeProposal(proposalId, 'accepted', picked));
+    this.resolveWhere((i) => i.projectId === p.projectId && i.kind === 'plan' && i.text.includes('feature'));
+    return this.startPlan(p.projectId, p.lead, spec);
+  }
+
+  dismissProposal(proposalId: number): void {
+    const p = this.store.getProposal(proposalId);
+    if (!p || p.status !== 'open') return;
+    this.emit('proposal', this.store.closeProposal(proposalId, 'dismissed'));
+    this.resolveWhere((i) => i.projectId === p.projectId && i.kind === 'plan' && i.text.includes('feature'));
   }
 
   startPlan(projectId: number, lead: string, spec: string): Session {
@@ -341,9 +400,13 @@ export class Team extends EventEmitter implements TeamPort {
     const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
     const ctx: ToolCtx = { team: this, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null };
     const roster = this.roster(p.id).filter((r) => r.name !== s.character || !ticket || r.ticket !== `#${ticket.id} "${ticket.title}"`);
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster });
+    const run = this.runs.get(p.id);
+    const improve = (s.role === 'ideator' || s.role === 'helper') && run
+      ? { question: run.question, lead: run.lead, helpers: run.helpers, notPicked: this.notPicked(p.id) }
+      : undefined;
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve });
     const mcpServers = { crew: crewServer(ctx) };
-    if (s.role === 'lead') {
+    if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
     }
     if (ticket?.worktree) {
@@ -374,7 +437,16 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   private hasActiveWork(s: Session): boolean {
+    if (this.runs.get(s.projectId)?.sessionIds.includes(s.id)) return true; // part of a live Improve run
     return s.ticketId != null && this.store.getTicket(s.ticketId)?.status === 'in_progress';
+  }
+
+  /** Titles of features proposed before and not picked, so ideation doesn't repeat them blindly. */
+  private notPicked(projectId: number): string[] {
+    return this.store
+      .listProposals(projectId)
+      .filter((p) => p.status !== 'open')
+      .flatMap((p) => p.features.filter((_, i) => !(p.picked ?? []).includes(i)).map((f) => f.title));
   }
 
   private pairKey(from: string, to: string, ticketId?: number): string | null {

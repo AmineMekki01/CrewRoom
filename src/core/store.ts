@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Db } from './db';
-import type { InboxItem, InboxKind, Message, Project, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
 
 type Row = Record<string, any>;
 
@@ -24,6 +24,10 @@ const toInbox = (r: Row): InboxItem => ({
   id: r.id, projectId: r.project_id, kind: r.kind, sessionIds: JSON.parse(r.session_ids), ticketId: r.ticket_id,
   requestId: r.request_id, text: r.text, options: r.options ? JSON.parse(r.options) : null, answer: r.answer,
   createdAt: r.created_at, resolvedAt: r.resolved_at,
+});
+const toProposal = (r: Row): Proposal => ({
+  id: r.id, projectId: r.project_id, question: r.question, lead: r.lead, features: JSON.parse(r.features),
+  picked: r.picked ? JSON.parse(r.picked) : null, status: r.status, createdAt: r.created_at,
 });
 const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent' } as const;
 const toSession = (r: Row): Session => ({
@@ -67,6 +71,7 @@ export class Store {
       this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM messages WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM inbox WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM proposals WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     })();
   }
@@ -247,6 +252,27 @@ export class Store {
   resolveInbox(id: number, answer?: string): InboxItem {
     this.db.prepare('UPDATE inbox SET resolved_at = ?, answer = ? WHERE id = ? AND resolved_at IS NULL').run(Date.now(), answer ?? null, id);
     return this.getInbox(id)!;
+  }
+
+  addProposal(p: { projectId: number; question: string; lead: string; features: Feature[] }): Proposal {
+    const { lastInsertRowid } = this.db
+      .prepare("INSERT INTO proposals (project_id, question, lead, features, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)")
+      .run(p.projectId, p.question, p.lead, JSON.stringify(p.features), Date.now());
+    return this.getProposal(Number(lastInsertRowid))!;
+  }
+
+  getProposal(id: number): Proposal | undefined {
+    const r = this.db.prepare('SELECT * FROM proposals WHERE id = ?').get(id) as Row | undefined;
+    return r && toProposal(r);
+  }
+
+  listProposals(projectId: number): Proposal[] {
+    return (this.db.prepare('SELECT * FROM proposals WHERE project_id = ? ORDER BY id').all(projectId) as Row[]).map(toProposal);
+  }
+
+  closeProposal(id: number, status: 'accepted' | 'dismissed', picked: number[] = []): Proposal {
+    this.db.prepare('UPDATE proposals SET status = ?, picked = ? WHERE id = ?').run(status, JSON.stringify(picked), id);
+    return this.getProposal(id)!;
   }
 
   markRunningAsIdle(): number {

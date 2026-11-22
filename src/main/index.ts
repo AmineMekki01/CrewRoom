@@ -74,6 +74,7 @@ function setup(): SessionManager {
   team.on('ticketDeleted', send('swarm:ticketDeleted'));
   team.on('project', send('swarm:project'));
   team.on('message', send('swarm:message'));
+  team.on('proposal', send('swarm:proposal'));
   team.on('inbox', (item: InboxItem) => {
     toWindow('swarm:inbox', item);
     if (!item.resolvedAt) notify(item);
@@ -164,6 +165,11 @@ function setup(): SessionManager {
     dismiss: (itemId: number) => team.dismiss(itemId),
     resume: (itemId: number) => team.resume(itemId),
     listMessages: (projectId: number) => store.listMessages(projectId),
+    startImprove: (i: { projectId: number; lead: string; helpers: string[]; question: string }) =>
+      team.startImprove(i.projectId, i.lead, i.helpers, i.question).lead,
+    listProposals: (projectId: number) => team.listProposals(projectId),
+    acceptProposal: (id: number, picked: number[], note?: string) => team.acceptProposal(id, picked, note),
+    dismissProposal: (id: number) => team.dismissProposal(id),
     userMessage: (i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect' }) => team.userMessage(i.projectId, i.to, i.text, i.mode),
     redirect: async (sessionId: number, text: string) => {
       await mgr.stop(sessionId);
