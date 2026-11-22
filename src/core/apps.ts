@@ -15,7 +15,7 @@ interface App { proc: ChildProcess; lines: string[]; exited: boolean }
  */
 export function appSandboxProfile(writable: string[]): string {
   const home = os.homedir();
-  const dirs = [...writable, '/private/tmp', '/private/var/folders', '/dev', path.join(home, '.expo'), path.join(home, '.npm'), path.join(home, '.cache')];
+  const dirs = [...writable, '/private/tmp', '/private/var/folders', '/dev', path.join(home, '.expo'), path.join(home, '.cache')];
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
   const subpaths = [...new Set(dirs.flatMap((d) => [d, real(d)]))].map((d) => `(subpath ${JSON.stringify(d)})`).join(' ');
   return `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* ${subpaths})`;
@@ -26,7 +26,7 @@ export class AppRunner {
   private apps = new Map<string, App>();
   private lastLogs = new Map<string, string[]>();
 
-  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[] } }): Promise<{ url: string }> {
+  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[]; npmCache?: string } }): Promise<{ url: string }> {
     await this.stopAndWait(key, o.port);
     if (await portOpen(o.port)) throw new Error(`The app didn't start: port ${o.port} is already in use by another program.`);
     const command = o.command.replaceAll('$PORT', String(o.port));
@@ -35,7 +35,8 @@ export class AppRunner {
       ? ['/usr/bin/sandbox-exec', ['-p', appSandboxProfile(o.sandbox.writable), '/bin/sh', '-c', command]]
       : ['/bin/sh', ['-c', command]];
     const proc = spawn(bin, args, {
-      cwd: o.cwd, detached: true, env: { ...process.env, PORT: String(o.port), BROWSER: 'none', CI: '1' },
+      cwd: o.cwd, detached: true,
+      env: { ...process.env, PORT: String(o.port), BROWSER: 'none', CI: '1', ...(o.sandbox?.npmCache ? { npm_config_cache: o.sandbox.npmCache } : {}) },
     });
     const app: App = { proc, lines: [], exited: false };
     this.apps.set(key, app);

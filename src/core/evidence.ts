@@ -70,6 +70,19 @@ async function openEvidenceWorktree(repo: string, wt: string): Promise<void> {
   else await git(repo, ['worktree', 'add', '-q', '--orphan', '-b', EVIDENCE_BRANCH, wt]);
 }
 
+/**
+ * Screenshots or videos an agent saved with a file name land in its working folder, not its proof folder (Playwright
+ * puts only auto-named files in --output-dir). Moves untracked top-level image/video files there.
+ */
+export async function sweepProof(workdir: string, proofDir: string): Promise<void> {
+  const status = await git(workdir, ['status', '--porcelain', '--untracked-files=normal']).catch(() => '');
+  const names = status.split('\n').filter((l) => l.startsWith('?? ')).map((l) => l.slice(3).replace(/^"|"$/g, ''))
+    .filter((f) => !f.includes('/') && (IMAGE.test(f) || VIDEO.test(f)));
+  if (!names.length) return;
+  fs.mkdirSync(proofDir, { recursive: true });
+  for (const f of names) fs.renameSync(path.join(workdir, f), path.join(proofDir, f));
+}
+
 /** Proof for a PR comment: images inline, videos as links, local-only ones named. */
 export function proofMarkdown(proofs: Proof[]): string {
   return proofs
