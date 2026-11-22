@@ -1,7 +1,46 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Db } from './db';
-import type { Account, Usage } from '../shared/types';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { AsyncQueue } from './asyncQueue';
+import type { Account, SwarmEvent, Usage } from '../shared/types';
+
+type RateLimit = Extract<SwarmEvent, { kind: 'rate_limit' }>;
+const HOUR = 60 * 60_000;
+
+/**
+ * Exact usage of a login, from the SDK's /usage call: no prompt, no tokens (verified 2026-11-22, spec §23).
+ * ponytail: the call is marked experimental; callers treat any failure as "unknown" and fall back to stream events.
+ */
+export async function sdkUsage(configDir: string | null): Promise<Usage> {
+  const input = new AsyncQueue<never>();
+  const q = query({ prompt: input, options: { settingSources: [], persistSession: false, tools: [],
+    ...(configDir ? { env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } as Record<string, string> } : {}) } });
+  try {
+    const call = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+    const r = await Promise.race([call, new Promise<never>((_, no) => setTimeout(() => no(new Error('usage call timed out')), 10_000))]);
+    const rl = r.rate_limits;
+    if (!r.rate_limits_available || !rl) throw new Error('no plan limits for this login');
+    const resets = [rl.five_hour?.resets_at, rl.seven_day?.resets_at].filter((x): x is string => !!x).map((x) => Date.parse(x));
+    return { fiveHour: rl.five_hour?.utilization ?? null, weekly: rl.seven_day?.utilization ?? null, resetsAt: resets.length ? Math.min(...resets) : null, at: Date.now() };
+  } finally {
+    input.end();
+    q.close();
+  }
+}
+
+/** Email and plan of a login (no tokens). */
+export async function sdkInfo(configDir: string | null): Promise<{ email: string; plan: string }> {
+  const input = new AsyncQueue<never>();
+  const q = query({ prompt: input, options: { ...(configDir ? { env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } as Record<string, string> } : {}) } });
+  try {
+    const i = await q.accountInfo();
+    return { email: i.email ?? '', plan: i.subscriptionType ?? '' };
+  } finally {
+    input.end();
+    q.close();
+  }
+}
 
 interface Row { id: number; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number }
 const toAccount = (r: Row): Account => ({
@@ -19,7 +58,78 @@ export interface AccountsOptions {
 
 /** The Claude accounts agents run on, their caps and usage (spec §13, §23). */
 export class Accounts {
+  private usages = new Map<number, Usage>();
+  private listeners = new Set<() => void>();
+
   constructor(private db: Db, private o: AccountsOptions) {}
+
+  /** Called on every usage change (for the UI and to wake waiting sessions). */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private set(id: number, u: Usage): void {
+    this.usages.set(id, u);
+    for (const fn of this.listeners) fn();
+  }
+
+  usage(id: number): Usage | null {
+    return this.usages.get(id) ?? null;
+  }
+
+  /** Asks each account (or one) for its usage; a failure keeps the last known value. */
+  async refresh(id?: number): Promise<void> {
+    const usageOf = this.o.usageOf;
+    if (!usageOf) return;
+    await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
+      try {
+        const u = await usageOf(a.configDir);
+        // A limit we hit stays full until its reset, even if the usage call disagrees for a moment.
+        const prev = this.usages.get(a.id);
+        const held = prev && prev.fiveHour === 100 && prev.weekly === 100 && prev.resetsAt && prev.resetsAt > Date.now();
+        if (!held) this.set(a.id, u);
+      } catch (e) {
+        console.error(`accounts: usage of ${a.label} unavailable:`, (e as Error).message);
+      }
+    }));
+  }
+
+  /** Reads the usage of every account every `everyMs`. Returns a stop function. */
+  startPolling(everyMs = 120_000): () => void {
+    void this.refresh();
+    const t = setInterval(() => void this.refresh(), everyMs);
+    return () => clearInterval(t);
+  }
+
+  /** A rate_limit event from a session on this account. */
+  observe(id: number, e: RateLimit): void {
+    const prev = this.usages.get(id) ?? { fiveHour: null, weekly: null, resetsAt: null, at: 0 };
+    const key = e.limitType === 'five_hour' ? 'fiveHour' : e.limitType?.startsWith('seven_day') ? 'weekly' : null;
+    if (e.status === 'rejected') {
+      const resetsAt = e.resetsAt ? e.resetsAt * 1000 : Date.now() + HOUR;
+      this.set(id, { ...prev, ...(key ? { [key]: 100 } : { fiveHour: 100, weekly: 100 }), resetsAt, at: Date.now() });
+    } else if (key && e.utilization != null) {
+      this.set(id, { ...prev, [key]: Math.round(e.utilization * 100), at: Date.now() });
+    }
+  }
+
+  /** A hard limit error: the account is full until the reset it reported, or for an hour. */
+  limitHit(id: number, resetsAt?: number): void {
+    const prev = this.usages.get(id);
+    this.set(id, { fiveHour: 100, weekly: 100, resetsAt: resetsAt ?? (prev?.resetsAt && prev.resetsAt > Date.now() ? prev.resetsAt : Date.now() + HOUR), at: Date.now() });
+  }
+
+  /** Percent left before the fuller window runs out (unknown counts as empty). */
+  room(id: number): number {
+    const u = this.usages.get(id);
+    return 100 - Math.max(u?.fiveHour ?? 0, u?.weekly ?? 0);
+  }
+
+  overCap(id: number): boolean {
+    const a = this.get(id);
+    return !a || 100 - this.room(id) >= a.cap;
+  }
 
   list(): Account[] {
     return (this.db.prepare('SELECT * FROM accounts ORDER BY id').all() as Row[]).map(toAccount);
