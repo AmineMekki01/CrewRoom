@@ -73,6 +73,23 @@ export interface CharacterError { file: string; message: string }
 /** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
 export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
 
+export type InboxKind = 'question' | 'alert' | 'plan' | 'review' | 'permission';
+
+/** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
+export interface InboxItem {
+  id: number;
+  projectId: number;
+  kind: InboxKind;
+  sessionIds: number[];
+  ticketId: number | null;
+  requestId: string | null;
+  text: string;
+  options: string[] | null;
+  answer: string | null;
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
 export interface GitState { repo: boolean; hasCommit: boolean; branch: string | null; dirty: boolean; fileCount: number }
 
 export interface PermissionRequest { requestId: string; sessionId: number; toolName: string; input: unknown }
@@ -115,6 +132,16 @@ export interface SwarmApi {
   onTicket(cb: (t: Ticket) => void): Unsubscribe;
   onTicketDeleted(cb: (id: number) => void): Unsubscribe;
   onProject(cb: (p: Project) => void): Unsubscribe;
+  // Team talk (Stage 2b)
+  inbox(projectId: number): Promise<InboxItem[]>;
+  answer(itemId: number, answer: string): Promise<void>;
+  dismiss(itemId: number): Promise<void>;
+  resume(itemId: number): Promise<void>;
+  listMessages(projectId: number): Promise<Message[]>;
+  onInbox(cb: (i: InboxItem) => void): Unsubscribe;
+  onMessage(cb: (m: Message) => void): Unsubscribe;
+  /** A notification was clicked: show this project, ticket or session. */
+  onOpen(cb: (target: { projectId: number; ticketId: number | null; sessionId: number | null }) => void): Unsubscribe;
   pty: {
     spawn(cwd: string): Promise<string>;
     write(id: string, data: string): Promise<void>;

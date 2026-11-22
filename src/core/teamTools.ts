@@ -12,6 +12,7 @@ export interface TeamPort {
   rosterText(projectId: number): string;
   sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message;
   readMessages(projectId: number, name: string): Message[];
+  askHuman(projectId: number, sessionId: number, from: string, text: string, options?: string[]): number;
 }
 
 /** Who is calling: fixed per session, so an agent can't act as someone else. */
@@ -38,6 +39,7 @@ const shapes = {
     ticket: z.number().optional().describe('The ticket this is about; defaults to yours'),
   },
   read_messages: {},
+  ask_human: { text: z.string(), options: z.array(z.string()).optional().describe('Choices to offer, if the answer is one of a few') },
 };
 
 const describe: Record<keyof typeof shapes, string> = {
@@ -48,6 +50,7 @@ const describe: Record<keyof typeof shapes, string> = {
   team_status: 'Who is working on what right now.',
   send_message: 'Message a teammate directly. Use it when your work touches theirs. Keep it short; do work between messages.',
   read_messages: 'Read your unread messages (messages that arrive while you work are also shown to you directly).',
+  ask_human: 'Ask the user a question. It goes to their inbox and does not block you: keep working on what you can; the answer arrives as a message.',
 };
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
@@ -99,6 +102,10 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
   async read_messages(ctx) {
     const unread = ctx.team.readMessages(ctx.projectId, ctx.character);
     return unread.length ? unread.map((m) => `${m.from}${m.ticketId ? ` (#${m.ticketId})` : ''}: ${m.text}`).join('\n') : 'No new messages.';
+  },
+  async ask_human(ctx, { text, options }: { text: string; options?: string[] }) {
+    ctx.team.askHuman(ctx.projectId, ctx.sessionId, ctx.character, text, options);
+    return 'Asked. The answer will arrive as a message from you.';
   },
 };
 
