@@ -1,0 +1,57 @@
+import { ghCli, numberFromUrl, type Exec } from '../src/core/github';
+
+function fake(out: (cmd: string, args: string[]) => string | Error = () => '') {
+  const calls: { cmd: string; args: string[]; cwd: string }[] = [];
+  const exec: Exec = async (cmd, args, cwd) => {
+    calls.push({ cmd, args, cwd });
+    const r = out(cmd, args);
+    if (r instanceof Error) throw r;
+    return r;
+  };
+  return { gh: ghCli(exec), calls };
+}
+
+test('push uses force-with-lease on the given branch only', async () => {
+  const { gh, calls } = fake();
+  await gh.pushBranch('/p', 'swarm/3-x');
+  expect(calls).toEqual([{ cmd: 'git', args: ['push', '--force-with-lease', '-u', 'origin', 'swarm/3-x'], cwd: '/p' }]);
+});
+
+test('createIssue returns the issue number from the URL', async () => {
+  const { gh, calls } = fake(() => 'https://github.com/me/notes/issues/12\n');
+  expect(await gh.createIssue('/p', 'Search', 'body')).toBe(12);
+  expect(calls[0]).toMatchObject({ cmd: 'gh', args: ['issue', 'create', '--title', 'Search', '--body', 'body'] });
+});
+
+test('createPr returns the PR number', async () => {
+  const { gh, calls } = fake(() => 'https://github.com/me/notes/pull/14\n');
+  expect(await gh.createPr('/p', { head: 'swarm/3-x', base: 'main', title: 'T', body: 'B' })).toBe(14);
+  expect(calls[0].args).toEqual(['pr', 'create', '--head', 'swarm/3-x', '--base', 'main', '--title', 'T', '--body', 'B']);
+});
+
+test('repoOf is null when gh fails', async () => {
+  expect(await fake(() => new Error('no git remotes found')).gh.repoOf('/p')).toBeNull();
+  expect(await fake(() => 'me/notes\n').gh.repoOf('/p')).toBe('me/notes');
+});
+
+test('prState parses state and mergeable', async () => {
+  const { gh } = fake(() => '{"mergeable":"CONFLICTING","state":"OPEN"}');
+  expect(await gh.prState('/p', 14)).toEqual({ state: 'OPEN', mergeable: 'CONFLICTING' });
+});
+
+test('comment, close and merge call gh with the number', async () => {
+  const { gh, calls } = fake();
+  await gh.comment('/p', 14, 'hi');
+  await gh.closeIssue('/p', 12, 'bye');
+  await gh.mergePr('/p', 14);
+  expect(calls.map((c) => c.args)).toEqual([
+    ['pr', 'comment', '14', '--body', 'hi'],
+    ['issue', 'close', '12', '--comment', 'bye'],
+    ['pr', 'merge', '14', '--merge'],
+  ]);
+});
+
+test('numberFromUrl reads the last path segment', () => {
+  expect(numberFromUrl('https://github.com/a/b/pull/14\n')).toBe(14);
+  expect(() => numberFromUrl('nonsense')).toThrow(/Unexpected GitHub output/);
+});
