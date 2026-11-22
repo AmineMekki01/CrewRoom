@@ -95,6 +95,8 @@ test('approve dispatches up to the limit', async () => {
   expect(devs.every((o) => o.opts.cwd.startsWith(path.join(home, 'worktrees')))).toBe(true);
   expect(devs.map((o) => o.opts.env!.PORT)).toEqual(['4100', '4110']);
   expect(devs[0].opts.env!.CREWROOM_AGENT_BRANCH).toMatch(/^swarm\/\d+-ticket-a$/);
+  expect(devs[0].opts.env!.TMPDIR).toBe(path.join(home, 'tmp', String(projectId), devs[0].opts.cwd.split('/').at(-1)!));
+  expect(fs.existsSync(devs[0].opts.env!.TMPDIR)).toBe(true);
   expect(store.listTickets(projectId).map((t) => t.status)).toEqual(['in_progress', 'in_progress', 'approved']);
 });
 

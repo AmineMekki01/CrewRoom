@@ -41,7 +41,7 @@ export function SessionView({ session, events, permissions }: { session: Session
         <span className="name">{session.character}</span>
         <span className="title">{session.title}</span>
         <UsageBadge r={rate} />
-        <span className={`badge ${session.status === 'error' ? 'bad' : ''}`}>{session.status === 'running' ? 'working…' : session.status}</span>
+        <span className={`badge ${session.status === 'error' ? 'bad' : session.status === 'waiting' ? 'warn' : ''}`}>{session.status === 'running' ? 'working…' : session.status === 'waiting' ? 'waiting on you' : session.status}</span>
       </div>
       <div className="events" ref={box} onScroll={(e) => {
         const el = e.currentTarget;

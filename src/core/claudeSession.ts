@@ -40,6 +40,8 @@ export class ClaudeSession {
       systemPrompt: { type: 'preset', preset: 'claude_code', append: o.systemPromptAppend },
       permissionMode: o.permissionMode ?? 'acceptEdits',
       settingSources: ['user', 'project'],
+      // The user's commits and PRs stay theirs: no co-author trailer or tool footer.
+      settings: { attribution: { commit: '', pr: '' } },
       abortController: this.abort,
       canUseTool: async (toolName, input, { signal }) => {
         const reason = o.preCheck?.(toolName, input);

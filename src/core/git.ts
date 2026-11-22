@@ -3,6 +3,8 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import type { GitState } from '../shared/types';
+
 const exec = promisify(execFile);
 
 /** A git failure with a message meant for the user. */
@@ -25,7 +27,6 @@ export class GitLock {
   }
 }
 
-export interface GitState { repo: boolean; hasCommit: boolean; branch: string | null; dirty: boolean; fileCount: number }
 
 export async function gitState(dir: string): Promise<GitState> {
   const top = await git(dir, ['rev-parse', '--show-toplevel']).catch(() => null);
@@ -93,6 +94,13 @@ if [ -n "$CREWROOM_AGENT_BRANCH" ] && [ -z "$CREWROOM_APP" ]; then
   echo "Crewroom: agents can't push. Crewroom handles pushing." >&2
   exit 1
 fi
+exit 0
+`,
+  'commit-msg': `#!/bin/sh
+${HOOK_MARK}
+# Agent commits: drop tool co-author trailers so the history reads as the user's own work.
+[ -n "$CREWROOM_AGENT_BRANCH" ] || exit 0
+grep -v -i '^Co-Authored-By: Claude' "$1" > "$1.crew" && mv "$1.crew" "$1"
 exit 0
 `,
   'reference-transaction': `#!/bin/sh

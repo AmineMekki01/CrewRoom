@@ -112,3 +112,22 @@ test('GitLock runs one at a time', async () => {
   await Promise.all([job(), job(), job()]);
   expect(max).toBe(1);
 });
+
+test('agent commits lose tool co-author trailers; the user commits keep theirs', async () => {
+  const dir = await repo();
+  await installHooks(dir);
+  const wt = path.join(tmp(), 'w');
+  await createWorktree(dir, wt, 'swarm/1-x', 'main');
+  const msg = 'Add x\n\nBody line.\n\nCo-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>\nCo-Authored-By: Sam <sam@x.dev>\n';
+  const commitMsg = (cwd: string, env: Record<string, string>) => {
+    fs.writeFileSync(path.join(cwd, `${Date.now()}.txt`), 'x');
+    git(cwd, ['add', '-A'], env);
+    git(cwd, ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', msg], env);
+    return git(cwd, ['log', '-1', '--format=%B']);
+  };
+  const agent = commitMsg(wt, { CREWROOM_AGENT_BRANCH: 'swarm/1-x' });
+  expect(agent).not.toMatch(/Claude/);
+  expect(agent).toContain('Co-Authored-By: Sam <sam@x.dev>');
+  expect(agent).toContain('Body line.');
+  expect(commitMsg(dir, {})).toContain('Co-Authored-By: Claude Haiku');
+});

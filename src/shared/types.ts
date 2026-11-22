@@ -70,6 +70,8 @@ export interface Character {
 
 export interface CharacterError { file: string; message: string }
 
+export interface GitState { repo: boolean; hasCommit: boolean; branch: string | null; dirty: boolean; fileCount: number }
+
 export interface PermissionRequest { requestId: string; sessionId: number; toolName: string; input: unknown }
 
 type Unsubscribe = () => void;
@@ -94,6 +96,22 @@ export interface SwarmApi {
   onSession(cb: (s: Session) => void): Unsubscribe;
   onPermission(cb: (r: PermissionRequest) => void): Unsubscribe;
   onPermissionResolved(cb: (requestId: string) => void): Unsubscribe;
+  // Team (Stage 2)
+  projectGit(projectId: number): Promise<GitState>;
+  /** Asks to confirm, then makes the first commit and installs the guard hooks. Null if cancelled. */
+  setupProject(projectId: number): Promise<{ project: Project; hookNote?: string } | null>;
+  startPlan(i: { projectId: number; lead: string; spec: string }): Promise<Session>;
+  listTickets(projectId: number): Promise<Ticket[]>;
+  approvePlan(projectId: number): Promise<Ticket[]>;
+  discardPlan(projectId: number): Promise<void>;
+  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee'>>): Promise<Ticket>;
+  deleteTicket(id: number): Promise<void>;
+  setMaxConcurrent(projectId: number, n: number): Promise<Project>;
+  /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
+  merge(ticketId: number): Promise<boolean>;
+  onTicket(cb: (t: Ticket) => void): Unsubscribe;
+  onTicketDeleted(cb: (id: number) => void): Unsubscribe;
+  onProject(cb: (p: Project) => void): Unsubscribe;
   pty: {
     spawn(cwd: string): Promise<string>;
     write(id: string, data: string): Promise<void>;
