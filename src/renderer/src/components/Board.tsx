@@ -1,15 +1,38 @@
 import type { Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
 import { Avatar } from './Avatar';
 
-const COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
+// Without GitHub, "in review" means waiting for the user's local merge.
+const LOCAL_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
   { title: 'Planned', statuses: ['planned'] },
   { title: 'Queued', statuses: ['approved'] },
-  { title: 'In progress', statuses: ['in_progress'] },
+  { title: 'In progress', statuses: ['in_progress', 'changes_needed'] },
   { title: 'Waiting on you', statuses: ['in_review', 'blocked'] },
   { title: 'Merged', statuses: ['merged'] },
 ];
+const GITHUB_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
+  { title: 'Planned', statuses: ['planned'] },
+  { title: 'Queued', statuses: ['approved'] },
+  { title: 'In progress', statuses: ['in_progress', 'changes_needed'] },
+  { title: 'Review & QA', statuses: ['in_review', 'in_qa'] },
+  { title: 'Waiting on you', statuses: ['ready_to_merge', 'blocked'] },
+  { title: 'Merged', statuses: ['merged'] },
+];
 
-const STATUS_LABEL: Partial<Record<TicketStatus, string>> = { in_review: 'Ready to merge', blocked: 'Blocked' };
+const labelFor = (s: TicketStatus, github: boolean): string | undefined =>
+  ({ in_review: github ? 'Review' : 'Ready to merge', in_qa: 'QA', ready_to_merge: 'Ready to merge', blocked: 'Blocked', changes_needed: 'Changes needed' } as Partial<Record<TicketStatus, string>>)[s];
+
+/** The latest verdict per step, as small ✅/❌ marks. */
+function Verdicts({ t }: { t: Ticket }) {
+  const last = (step: 'review' | 'qa') => [...t.verdicts].reverse().find((v) => v.step === step);
+  return (
+    <>
+      {(['review', 'qa'] as const).map((step) => {
+        const v = last(step);
+        return v ? <span key={step} className={`mark ${v.ok ? 'ok' : 'bad'}`} title={`${step === 'review' ? 'Review' : 'QA'} by ${v.by}`}>{step === 'review' ? 'R' : 'QA'} {v.ok ? '✓' : '✗'}</span> : null;
+      })}
+    </>
+  );
+}
 
 export function Board(p: {
   project: Project;
@@ -24,10 +47,13 @@ export function Board(p: {
   onDiscard: () => void;
   onSelect: (id: number) => void;
   onSetMax: (n: number) => void;
+  onSetDevCommand: (command: string) => void;
   proposals: Proposal[];
   onOpenProposal: () => void;
 }) {
   const planned = p.tickets.filter((t) => t.status === 'planned');
+  const github = !!p.project.githubRepo;
+  const COLUMNS = github ? GITHUB_COLUMNS : LOCAL_COLUMNS;
   const ready = !!p.project.defaultBranch;
   const sessionOf = (t: Ticket) => p.sessions.find((s) => s.ticketId === t.id);
   const merged = new Set(p.tickets.filter((t) => t.status === 'merged').map((t) => t.id));
@@ -46,6 +72,15 @@ export function Board(p: {
         )}
         <button className="primary" onClick={p.onNewPlan} disabled={!ready}>New plan</button>
       </div>
+
+      {ready && (
+        <label className="app-command" title="How agents start your app; $PORT is replaced by each agent's own port">
+          App command
+          <input defaultValue={p.project.devCommand ?? ''} key={`${p.project.id}-${p.project.devCommand}`} placeholder="e.g. npm run dev -- --port $PORT"
+            onBlur={(e) => e.target.value.trim() !== (p.project.devCommand ?? '') && p.onSetDevCommand(e.target.value)} />
+          {github ? <span className="note">GitHub: {p.project.githubRepo}</span> : <span className="note">No GitHub remote: merges stay on this Mac</span>}
+        </label>
+      )}
 
       {!ready && (
         <div className="callout">
@@ -94,12 +129,15 @@ export function Board(p: {
                     <span className="card-top">
                       <span className="tid">#{t.id}</span>
                       {s && t.status === 'in_progress' && <span className={`dot ${s.status}`} title={s.status} />}
-                      {STATUS_LABEL[t.status] && <span className={`tag ${t.status}`}>{STATUS_LABEL[t.status]}</span>}
+                      {t.issue ? <span className="chip-num">#{t.issue}</span> : null}
+                      {t.pr ? <span className="chip-num">PR {t.pr}</span> : null}
+                      {labelFor(t.status, github) && <span className={`tag ${t.status}`}>{labelFor(t.status, github)}</span>}
                     </span>
                     <span className="card-title">{t.title}</span>
                     <span className="card-foot">
                       <Avatar name={t.assignee} />
                       <span>{t.assignee}</span>
+                      <Verdicts t={t} />
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
                     </span>
                   </button>

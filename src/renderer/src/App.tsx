@@ -224,6 +224,7 @@ export function App() {
           onDiscard={() => attempt(() => swarm.discardPlan(project.id))}
           onSelect={(id) => setTicketId(id === ticketId ? null : id)}
           onSetMax={(n) => attempt(() => swarm.setMaxConcurrent(project.id, n))}
+          onSetDevCommand={(cmd) => attempt(() => swarm.setDevCommand(project.id, cmd))}
         />
         {ticket && (
           <TicketPanel
@@ -235,6 +236,8 @@ export function App() {
             onRetry={(note) => attempt(() => swarm.retryTicket(ticket.id, note))}
             onAbandon={async () => { if (await attempt(() => swarm.abandonTicket(ticket.id))) setTicketId(null); }}
             onOpenSession={openSession}
+            githubRepo={project.githubRepo}
+            onCheckGitHub={() => attempt(() => swarm.pollGitHub(project.id))}
             onClose={() => setTicketId(null)}
           />
         )}
