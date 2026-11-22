@@ -7,7 +7,7 @@ import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Memory } from './memory';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
-import { buildSystemPrompt } from './prompts';
+import { buildSystemPrompt, readAgentsMd } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
 import { AppRunner, detectDevCommand } from './apps';
@@ -719,7 +719,9 @@ export class Team extends EventEmitter implements TeamPort {
     const hasBrowserTests = hasPlaywrightTests(p.path);
     // Proof is only asked for when the agent can make it: an app command and a browser (devs: on GitHub projects).
     const canProve = !!p.devCommand && !!this.browser && (s.role !== 'dev' || !!p.githubRepo);
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve });
+    const memory = this.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
+    const agentsMd = readAgentsMd(s.cwd ?? p.path);
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd });
     const mcpServers = { crew: crewServer(ctx) };
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };

@@ -356,3 +356,15 @@ describe('memory tools', async () => {
     expect(await handlers.get_history(ctxOf(c, s.id), { session_id: s2.id, from_event: 0, to_event: 1e9 })).toBe('Error: no such session in this project.');
   });
 });
+
+test("a dev starting a ticket gets the user's preferences and the project note about that ticket", async () => {
+  const c = await crew();
+  c.team.memory.addNote({ scope: 'user', kind: 'preference', text: 'No new dependencies without asking' });
+  c.team.memory.addNote({ scope: 'project', kind: 'convention', projectId: c.projectId, text: 'Settings rows use C.muted' });
+  const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('a'), title: 'Version line in Settings' }]);
+  await c.team.approvePlan(c.projectId);
+  await c.team.tick(c.projectId);
+  const dev = c.opened.find((o) => o.opts.cwd === c.store.getTicket(t.id)!.worktree)!;
+  expect(dev.opts.systemPromptAppend).toContain('No new dependencies without asking');
+  expect(dev.opts.systemPromptAppend).toContain('Settings rows use C.muted');
+});
