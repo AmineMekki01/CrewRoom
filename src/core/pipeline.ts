@@ -238,6 +238,7 @@ export class Pipeline {
     const done = team.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
     team.emit('ticket', done);
     team.resolveTicketItems(t.id);
+    void team.learnFrom(t.id);
     await this.teardown(t, p, async () => {
       const pulled = await pullFastForward(p.path, p.defaultBranch!).catch((e) => ({ updated: false, note: (e as Error).message }));
       if (pulled.note) team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `#${t.id} merged. ${pulled.note}` });

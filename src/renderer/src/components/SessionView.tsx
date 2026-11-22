@@ -19,10 +19,13 @@ function UsageBadge({ r }: { r?: RateLimit }) {
   return <span className={`badge ${cls}`}>{name}: {pct}{reset}</span>;
 }
 
-export function SessionView({ session, events, permissions, takenOver, onTakeOver }: {
+export function SessionView({ session, events, permissions, takenOver, onTakeOver, focusEventId }: {
   session: Session; events: StoredEvent[]; permissions: PermissionRequest[]; takenOver: boolean; onTakeOver: () => void;
+  /** An event to scroll to and highlight (a memory note's source). */
+  focusEventId?: number | null;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const focused = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
   const results = useMemo(() => {
@@ -33,8 +36,11 @@ export function SessionView({ session, events, permissions, takenOver, onTakeOve
   const rate = useMemo(() => [...events].reverse().find((x) => x.event.kind === 'rate_limit')?.event as RateLimit | undefined, [events]);
 
   useEffect(() => {
-    if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [events, permissions]);
+    if (focusEventId != null && focused.current) {
+      stick.current = false;
+      focused.current.scrollIntoView({ block: 'center' });
+    } else if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [events, permissions, focusEventId]);
 
   return (
     <div className="session">
@@ -51,7 +57,10 @@ export function SessionView({ session, events, permissions, takenOver, onTakeOve
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
       }}>
-        {events.map((se) => <EventItem key={se.id} se={se} character={session.character} results={results} active={session.status === 'running' || session.status === 'waiting'} />)}
+        {events.map((se) => {
+          const item = <EventItem key={se.id} se={se} character={session.character} results={results} active={session.status === 'running' || session.status === 'waiting'} />;
+          return se.id === focusEventId ? <div key={se.id} ref={focused} className="event focused">{item}</div> : item;
+        })}
         {permissions.map((r) => <PermissionCard key={r.requestId} r={r} />)}
       </div>
       <Composer

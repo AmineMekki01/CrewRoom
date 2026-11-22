@@ -1,0 +1,164 @@
+import { expect, test } from 'vitest';
+import { openDb } from '../src/core/db';
+import { Store } from '../src/core/store';
+import { Memory, ftsQuery } from '../src/core/memory';
+import { fakeEmbedder } from './harness';
+
+function setup() {
+  const store = new Store(openDb(':memory:'));
+  const p = store.addProject('/tmp/notes');
+  const other = store.addProject('/tmp/other');
+  const memory = new Memory(store.db, null);
+  return { store, memory, p: p.id, other: other.id };
+}
+
+test('notes can be added, edited, replaced and deleted; replaced notes are kept but hidden', async () => {
+  const { memory, p } = setup();
+  const n1 = memory.addNote({ scope: 'project', kind: 'convention', text: 'Grey text uses C.muted', projectId: p });
+  const n2 = memory.replaceNote(n1.id, { scope: 'project', kind: 'convention', text: 'Grey text uses C.subtle', projectId: p });
+  expect(memory.listNotes({ projectId: p }).map((n) => n.id)).toEqual([n2.id]);
+  expect(memory.listNotes({ projectId: p, includeReplaced: true }).map((n) => n.id).sort()).toEqual([n1.id, n2.id]);
+  expect(memory.getNote(n1.id)!.supersededBy).toBe(n2.id);
+  await new Promise((r) => setTimeout(r, 2));
+  const edited = memory.updateNote(n2.id, { text: 'Grey text uses C.subtle (11px)' });
+  expect(edited.text).toBe('Grey text uses C.subtle (11px)');
+  expect(edited.updatedAt).toBeGreaterThan(n2.updatedAt);
+  memory.deleteNote(n2.id);
+  expect(memory.getNote(n2.id)).toBeUndefined();
+});
+
+test("prompt notes: all preferences, the character's lessons, the project notes closest to the ticket", () => {
+  const { memory, p, other } = setup();
+  memory.addNote({ scope: 'user', kind: 'preference', text: 'No new dependencies without asking' });
+  memory.addNote({ scope: 'user', kind: 'preference', text: 'Keep PRs small' });
+  memory.addNote({ scope: 'character', kind: 'lesson', character: 'Amine', text: 'Run the app before handing in' });
+  memory.addNote({ scope: 'character', kind: 'lesson', character: 'Nora', text: 'Check empty states' });
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar uses C.muted icons' });
+  memory.addNote({ scope: 'project', kind: 'decision', projectId: p, text: 'reminders sorted by date' });
+  memory.addNote({ scope: 'project', kind: 'decision', projectId: other, text: 'tab bar is red here' });
+  const m = memory.forPrompt({ projectId: p, character: 'Amine', text: 'Fix the tab bar colours' });
+  expect(m.preferences.map((n) => n.text).sort()).toEqual(['Keep PRs small', 'No new dependencies without asking']);
+  expect(m.lessons.map((n) => n.text)).toEqual(['Run the app before handing in']);
+  expect(m.project[0].text).toContain('tab bar');
+  expect(m.project.map((n) => n.text)).not.toContain('tab bar is red here');
+});
+
+test('keyword search survives FTS syntax and junk', () => {
+  const { memory, p } = setup();
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar uses C.muted icons' });
+  for (const q of ['"', '-x', 'a*', 'col:x', '🙂', '', 'NEAR(a b)']) expect(() => memory.keywordNotes(q, p, undefined, 5)).not.toThrow();
+  expect(ftsQuery('')).toBeNull();
+  expect(memory.keywordNotes('tab-bar "colour"', p, undefined, 5).map((n) => n.text)).toEqual(['tab bar uses C.muted icons']);
+});
+
+test('removing a project removes its notes and history, keeps user and character notes', () => {
+  const { store, memory, p } = setup();
+  const s = store.createSession({ projectId: p, character: 'Amine', title: 't' });
+  memory.addNote({ scope: 'project', kind: 'fix', projectId: p, text: 'fixed it' });
+  memory.addNote({ scope: 'user', kind: 'preference', text: 'Keep PRs small' });
+  memory.addNote({ scope: 'character', kind: 'lesson', character: 'Amine', text: 'Run the app' });
+  store.db.prepare('INSERT INTO chunks (session_id, project_id, first_event, last_event, text) VALUES (?, ?, 1, 2, ?)').run(s.id, p, 'hello');
+  store.removeProject(p);
+  expect(memory.listNotes({}).map((n) => n.text).sort()).toEqual(['Keep PRs small', 'Run the app']);
+  expect(store.db.prepare('SELECT COUNT(*) AS n FROM chunks').get()).toEqual({ n: 0 });
+});
+
+test('search finds a note by meaning when no word matches', async () => {
+  const { memory, p } = setup();
+  memory.setEmbedder(fakeEmbedder({ navigation: 'tabbar', tab: 'tabbar', bar: 'tabbar', bottom: 'tabbar', colour: 'muted', icons: 'muted' }));
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'reminders sorted by date' });
+  const nav = memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'bottom navigation icons' });
+  expect(await memory.embedPending()).toBe(2);
+  const r = await memory.search('tab bar colour', { projectId: p });
+  expect(r.notes[0].id).toBe(nav.id);
+});
+
+test('notes come back separately from history, and newest wins a tie', async () => {
+  const { memory, p } = setup();
+  memory.setEmbedder(fakeEmbedder());
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar uses C.muted' });
+  await new Promise((r) => setTimeout(r, 2));
+  const newer = memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar uses C.muted' });
+  await memory.embedPending();
+  const r = await memory.search('tab bar', { projectId: p });
+  expect(r.notes[0].id).toBe(newer.id);
+  expect(r.history).toEqual([]);
+});
+
+test('without the embedding model, search falls back to keywords and fills vectors in later', async () => {
+  const { memory, p } = setup();
+  memory.setEmbedder({ embed: () => Promise.reject(new Error('offline')) });
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar uses C.muted' });
+  expect((await memory.search('tab bar', { projectId: p })).notes).toHaveLength(1);
+  memory.setEmbedder(fakeEmbedder());
+  expect(await memory.embedPending()).toBeGreaterThan(0);
+});
+
+test('history is chunked by message, tool output is trimmed, and a second run only adds new events', async () => {
+  const { store, memory, p } = setup();
+  const s = store.createSession({ projectId: p, character: 'Amine', title: 't' });
+  for (let i = 0; i < 30; i++) store.appendEvent(s.id, { kind: 'assistant_text', text: `step ${i}: ${'looking at the tab bar '.repeat(8)}` });
+  store.appendEvent(s.id, { kind: 'tool_call', toolUseId: 'x', name: 'Bash', input: { command: 'cat big.log' } });
+  store.appendEvent(s.id, { kind: 'tool_result', toolUseId: 'x', isError: false, text: 'Z'.repeat(10_000) });
+  store.appendEvent(s.id, { kind: 'rate_limit', status: 'allowed' });
+  expect(await memory.indexSession(s.id)).toBeGreaterThan(1);
+  const chunks = store.db.prepare('SELECT text FROM chunks WHERE session_id = ?').all(s.id) as { text: string }[];
+  for (const c of chunks) expect(c.text.length).toBeLessThan(4100);
+  const all = chunks.map((c) => c.text).join('\n');
+  expect(all).toContain('Amine: step 0');
+  expect(all).toContain('Amine ran Bash');
+  expect(all).toContain(`Result: ${'Z'.repeat(500)}`);
+  expect(all).not.toContain('Z'.repeat(501));
+  expect(await memory.indexSession(s.id)).toBe(0);
+  store.appendEvent(s.id, { kind: 'message_in', from: 'Lea', text: 'use C.muted' });
+  store.appendEvent(s.id, { kind: 'user_text', text: 'thanks' });
+  expect(await memory.indexSession(s.id)).toBeGreaterThanOrEqual(1);
+  expect(memory.history(s.id, 0, 1e9)).toMatch(/\[e\d+\] From Lea: use C\.muted/);
+});
+
+test('search finds history of this project only', async () => {
+  const { store, memory, p, other } = setup();
+  const a = store.createSession({ projectId: p, character: 'Amine', title: 't' });
+  const b = store.createSession({ projectId: other, character: 'Nora', title: 't' });
+  store.appendEvent(a.id, { kind: 'assistant_text', text: 'fixed the tab bar overlap' });
+  store.appendEvent(b.id, { kind: 'assistant_text', text: 'fixed the tab bar in the other app' });
+  await memory.indexSession(a.id);
+  await memory.indexSession(b.id);
+  const r = await memory.search('tab bar', { projectId: p });
+  expect(r.history.map((h) => h.sessionId)).toEqual([a.id]);
+  expect(r.history[0].character).toBe('Amine');
+});
+
+test('search falls back to keywords when the model is slow to load', async () => {
+  const { memory, p } = setup();
+  memory.setEmbedder({ embed: () => new Promise(() => {}) });
+  memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'tab bar colour is C.muted' });
+  const t0 = Date.now();
+  const r = await memory.search('tab bar', { projectId: p });
+  expect(r.notes).toHaveLength(1);
+  expect(Date.now() - t0).toBeLessThan(2500);
+});
+
+test('embedding runs once at a time, in small batches, and lets other work run between them', async () => {
+  const { memory, p } = setup();
+  const order: string[] = [];
+  const sizes: number[] = [];
+  const e = fakeEmbedder();
+  memory.setEmbedder({ embed: (t) => { sizes.push(t.length); order.push('batch'); return e.embed(t); } });
+  for (let i = 0; i < 20; i++) memory.addNote({ scope: 'project', kind: 'work', projectId: p, text: `fact ${i}` });
+  setImmediate(() => order.push('other'));
+  const a = memory.embedPending();
+  const b = memory.embedPending();
+  expect(a).toBe(b);
+  expect(await a).toBe(20);
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(8);
+  expect(order.indexOf('other')).toBeLessThan(order.lastIndexOf('batch'));
+});
+
+test('deleting a replacing note keeps the old one replaced', () => {
+  const { memory, p } = setup();
+  const n1 = memory.addNote({ scope: 'project', kind: 'convention', projectId: p, text: 'old fact' });
+  const n2 = memory.replaceNote(n1.id, { scope: 'project', kind: 'convention', projectId: p, text: 'bad new fact' });
+  memory.deleteNote(n2.id);
+  expect(memory.listNotes({ projectId: p }).map((n) => n.id)).not.toContain(n1.id);
+});

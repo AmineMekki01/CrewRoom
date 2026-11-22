@@ -1,7 +1,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
-import type { Character, Feature, Message, Proposal, Role, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../shared/types';
 import type { Finding, VerdictInput } from './pipeline';
 
 /** What the crew tools need from the team orchestrator (Team implements it; tests fake it). */
@@ -20,6 +20,10 @@ export interface TeamPort {
   startApp(ctx: ToolCtx): Promise<string>;
   stopApp(ctx: ToolCtx): void;
   appLogs(ctx: ToolCtx): string;
+  remember(ctx: ToolCtx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }): MemoryNote;
+  recall(ctx: ToolCtx, query: string): Promise<RecallResult>;
+  /** A session's history as text, or null when the session isn't in the caller's project. */
+  history(ctx: ToolCtx, sessionId: number, from: number, to: number): string | null;
 }
 
 /** Who is calling: fixed per session, so an agent can't act as someone else. */
@@ -34,7 +38,7 @@ const draftShape = z.object({
   assignee: z.string().describe('Name of the dev to build it'),
 });
 
-const shapes = {
+export const shapes = {
   create_tickets: { tickets: z.array(draftShape) },
   list_tickets: {},
   get_ticket: { id: z.number() },
@@ -81,6 +85,14 @@ const shapes = {
   start_app: {},
   stop_app: {},
   app_logs: {},
+  remember: {
+    text: z.string().max(300).describe('One fact, one or two short lines (under 300 characters), specific (files, values, commands)'),
+    kind: z.enum(['work', 'fix', 'decision', 'convention', 'lesson']),
+    scope: z.enum(['project', 'me']).describe('project: a fact about this code base · me: a lesson for yourself'),
+    replaces: z.number().optional().describe('The id of a note this one corrects (n12 → 12): the old one stops being used'),
+  },
+  recall: { query: z.string().describe('What you want to know, in a few words') },
+  get_history: { session_id: z.number(), from_event: z.number(), to_event: z.number() },
 };
 
 const describe: Record<keyof typeof shapes, string> = {
@@ -97,6 +109,9 @@ const describe: Record<keyof typeof shapes, string> = {
   start_app: 'Start the app from your folder on your own port and get its URL (open it with the browser tools).',
   stop_app: 'Stop your app.',
   app_logs: 'The last lines of your app\'s output (errors, build problems).',
+  remember: 'Save a memory note for future work: a fact about this project, or a lesson for yourself. Use replaces to correct a wrong or outdated note.',
+  recall: 'Search the team\'s memory notes and past history (by keyword and meaning).',
+  get_history: 'Read the full history behind a recall hit: a session\'s events from_event..to_event.',
 };
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
@@ -192,6 +207,26 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
   },
   async app_logs(ctx) {
     return ctx.team.appLogs(ctx) || '(no output yet)';
+  },
+  async remember(ctx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }) {
+    try {
+      return `Saved as n${ctx.team.remember(ctx, i).id}.`;
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async recall(ctx, { query }: { query: string }) {
+    const r = await ctx.team.recall(ctx, query);
+    if (!r.notes.length && !r.history.length) return 'Nothing found.';
+    return [
+      ...r.notes.map((n) => `[n${n.id}] (${n.scope}/${n.kind}) ${n.text}`),
+      ...r.history.map((h) => `[s${h.sessionId} e${h.firstEvent}-e${h.lastEvent}] ${h.character}: ${h.text.replace(/\s+/g, ' ').slice(0, 300)}`),
+      'Use get_history(session_id, from_event, to_event) for the full detail.',
+    ].join('\n');
+  },
+  async get_history(ctx, { session_id, from_event, to_event }: { session_id: number; from_event: number; to_event: number }) {
+    const h = ctx.team.history(ctx, session_id, from_event, to_event);
+    return h == null ? 'Error: no such session in this project.' : h || '(nothing in that range)';
   },
 };
 
