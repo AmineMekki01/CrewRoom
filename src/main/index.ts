@@ -55,6 +55,11 @@ function setup(): SessionManager {
   team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir });
   mgr.recoverOnStartup();
   team.recover();
+  // GitHub: PRs merged or closed on github.com (also while Crewroom was closed) are picked up here.
+  const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
+  pollGitHub();
+  setInterval(pollGitHub, 60_000);
+  app.on('before-quit', () => team.apps.stopAll());
   for (const p of store.listProjects()) {
     if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
     void team.tick(p.id);

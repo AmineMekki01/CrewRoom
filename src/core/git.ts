@@ -116,7 +116,7 @@ export async function removeWorktree(repo: string, wt: string, branch: string): 
   await git(repo, ['worktree', 'remove', '--force', wt]).catch(() => undefined);
   fs.rmSync(wt, { recursive: true, force: true });
   await git(repo, ['worktree', 'prune']);
-  await git(repo, ['branch', '-D', branch]).catch(() => undefined);
+  if (branch) await git(repo, ['branch', '-D', branch]).catch(() => undefined);
 }
 
 /**
