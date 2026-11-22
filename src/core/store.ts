@@ -253,8 +253,13 @@ export class Store {
     return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'waiting')").run().changes;
   }
 
-  // Strictly increasing per session, so ordering is stable even within one millisecond.
+  // Strictly later than every session in the project, so "most recently updated" holds within one millisecond.
   private touch(id: number): void {
-    this.db.prepare('UPDATE sessions SET updated_at = MAX(?, updated_at + 1) WHERE id = ?').run(Date.now(), id);
+    this.db
+      .prepare(
+        `UPDATE sessions SET updated_at = MAX(?, (SELECT MAX(o.updated_at) FROM sessions o WHERE o.project_id = sessions.project_id) + 1)
+         WHERE id = ?`,
+      )
+      .run(Date.now(), id);
   }
 }
