@@ -6,7 +6,7 @@ import { writeFileSync } from 'node:fs';
 import { openDb } from '../core/db';
 import { Store } from '../core/store';
 import { SessionManager } from '../core/sessionManager';
-import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
+import { loadCharacters, ensureDefaultCharacter, saveCharacter, deleteCharacter, type CharacterInput } from '../core/characters';
 import { charactersDir, dbPath, swarmHome } from '../core/paths';
 import { Memory } from '../core/memory';
 import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
@@ -162,6 +162,10 @@ function setup(): SessionManager {
     claudeAccount: () => claudeAccount(),
     listCharacters: () => loadCharacters(dir),
     openCharactersFolder: () => shell.openPath(dir),
+    saveCharacter: (c: CharacterInput, originalName?: string) => saveCharacter(dir, c, originalName),
+    deleteCharacter: async (name: string) => {
+      if (await confirm(`Delete ${name}?`, 'Their character file is removed. Past sessions and memory notes stay.', 'Delete')) deleteCharacter(dir, name, team.characterBusy(name));
+    },
     listSessions: (projectId: number) => store.listSessions(projectId),
     listEvents: (sessionId: number) => store.listEvents(sessionId),
     pendingPermissions: () => mgr.pendingPermissions(),

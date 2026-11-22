@@ -86,3 +86,18 @@ test('over cap when either window reaches the cap', async () => {
   accounts.update(a.id, { cap: 70 });
   expect(accounts.overCap(a.id)).toBe(true);
 });
+
+test('a pinned account is used while it has room', async () => {
+  const usage = new Map<string | null, ReturnType<typeof u>>();
+  const { accounts } = accountsSetup({ usageOf: async (d) => usage.get(d) ?? u(null, null) });
+  const a = accounts.ensureDefault();
+  const b = accounts.add();
+  usage.set(null, u(10, 10));
+  usage.set(b.configDir, u(60, 10));
+  await accounts.refresh();
+  expect(accounts.pick()!.id).toBe(a.id);
+  expect(accounts.pick(accounts.resolve(String(b.id)))!.id).toBe(b.id);
+  expect(accounts.pick(accounts.resolve('Claude 2'))!.id).toBe(b.id);
+  accounts.update(b.id, { cap: 50 });
+  expect(accounts.pick(b.id)!.id).toBe(a.id);
+});

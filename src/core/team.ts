@@ -518,6 +518,13 @@ export class Team extends EventEmitter implements TeamPort {
 
   private learned = new Set<number>();
 
+  /** Spec §23: a character on a ticket that isn't merged, or with a running session, can't be deleted. */
+  characterBusy(name: string): boolean {
+    return this.store.listProjects().some((p) =>
+      this.store.listTickets(p.id).some((t) => t.status !== 'merged' && (t.assignee === name || t.reviewer === name || t.qa === name)) ||
+      this.store.listSessions(p.id).some((s) => s.character === name && (s.status === 'running' || s.status === 'waiting')));
+  }
+
   /** An agent's own note (spec §22): never at user scope; it may only correct notes it can see that aren't the user's. */
   remember(ctx: ToolCtx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }): MemoryNote {
     // Notes go into every later prompt: one fact, short (same limit as the note writer).

@@ -40,6 +40,8 @@ const api: SwarmApi = {
   openExternal: invoke('openExternal'),
   pollGitHub: invoke('pollGitHub'),
   ticketProof: invoke('ticketProof'),
+  saveCharacter: invoke('saveCharacter'),
+  deleteCharacter: invoke('deleteCharacter'),
   memoryList: invoke('memoryList'),
   memorySearch: invoke('memorySearch'),
   memoryUpdate: invoke('memoryUpdate'),
