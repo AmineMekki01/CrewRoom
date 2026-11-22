@@ -67,14 +67,15 @@ export async function createWorktree(repo: string, wt: string, branch: string, b
 }
 
 /**
- * Lets a worktree use the project's installed node_modules (a symlink) instead of installing again, and keeps that
- * symlink out of git status. Returns true when it linked.
+ * Gives a worktree the project's installed node_modules without installing again: an APFS clone (`cp -c`, instant,
+ * no extra disk until files change), falling back to a plain copy. Not a symlink: bundlers like Metro resolve the link
+ * back into the project folder and import the wrong files. Kept out of git status. Returns true when it copied.
  */
-export async function linkNodeModules(projectPath: string, worktree: string): Promise<boolean> {
+export async function shareNodeModules(projectPath: string, worktree: string): Promise<boolean> {
   const src = path.join(projectPath, 'node_modules');
   const dst = path.join(worktree, 'node_modules');
   if (!fs.existsSync(src) || fs.existsSync(dst) || isLink(dst)) return false;
-  fs.symlinkSync(src, dst, 'dir');
+  await promisify(execFile)('cp', ['-cR', src, dst]).catch(() => promisify(execFile)('cp', ['-R', src, dst]));
   const common = path.resolve(worktree, await git(worktree, ['rev-parse', '--git-common-dir']));
   const exclude = path.join(common, 'info', 'exclude');
   fs.mkdirSync(path.dirname(exclude), { recursive: true });

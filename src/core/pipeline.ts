@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createDetachedWorktree, linkNodeModules, pullFastForward, removeWorktree } from './git';
+import { createDetachedWorktree, shareNodeModules, pullFastForward, removeWorktree } from './git';
 import type { Team } from './team';
 import type { Project, Ticket, Verdict } from '../shared/types';
 
@@ -168,7 +168,7 @@ export class Pipeline {
     const wt = qaWorktree(this.o.home, t);
     try {
       await team.lock(p.id).run(() => createDetachedWorktree(p.path, wt, t.branch!));
-      await linkNodeModules(p.path, wt);
+      await shareNodeModules(p.path, wt);
       fs.mkdirSync(scratchDir(this.o.home, t, '-qa'), { recursive: true });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't prepare QA's copy of the branch: ${(e as Error).message}`);

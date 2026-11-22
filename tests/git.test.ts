@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   GitLock, gitState, setupRepo, createWorktree, removeWorktree, branchStatus, mergeBranch, installHooks, HOOK_MARK,
-  linkNodeModules, createDetachedWorktree, pullFastForward,
+  shareNodeModules, createDetachedWorktree, pullFastForward,
 } from '../src/core/git';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'crew-git-'));
@@ -141,7 +141,7 @@ test('a project that sets core.hooksPath gets a note instead of a false "install
   expect(r.note).toMatch(/core\.hooksPath/);
 });
 
-test('linked node_modules don\'t make the worktree dirty', async () => {
+test('cloned node_modules are a real folder and don\'t make the worktree dirty', async () => {
   const dir = await repo();
   fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
   git(dir, ['add', '.gitignore']);
@@ -149,18 +149,20 @@ test('linked node_modules don\'t make the worktree dirty', async () => {
   fs.mkdirSync(path.join(dir, 'node_modules', 'x'), { recursive: true });
   const wt = path.join(tmp(), 'w');
   await createWorktree(dir, wt, 'swarm/1-x', 'main');
-  expect(await linkNodeModules(dir, wt)).toBe(true);
-  expect(fs.lstatSync(path.join(wt, 'node_modules')).isSymbolicLink()).toBe(true);
+  expect(await shareNodeModules(dir, wt)).toBe(true);
+  // A real folder (an APFS clone), not a symlink: bundlers like Metro follow links back into the project folder.
+  expect(fs.lstatSync(path.join(wt, 'node_modules')).isSymbolicLink()).toBe(false);
+  expect(fs.statSync(path.join(wt, 'node_modules')).isDirectory()).toBe(true);
   expect(fs.existsSync(path.join(wt, 'node_modules', 'x'))).toBe(true);
   expect((await branchStatus(wt, 'main', 'swarm/1-x')).dirty).toBe(false);
-  expect(await linkNodeModules(dir, wt)).toBe(false); // already there
+  expect(await shareNodeModules(dir, wt)).toBe(false); // already there
 });
 
 test('no node_modules in the project: nothing linked', async () => {
   const dir = await repo();
   const wt = path.join(tmp(), 'w');
   await createWorktree(dir, wt, 'swarm/1-x', 'main');
-  expect(await linkNodeModules(dir, wt)).toBe(false);
+  expect(await shareNodeModules(dir, wt)).toBe(false);
   expect(fs.existsSync(path.join(wt, 'node_modules'))).toBe(false);
 });
 
