@@ -86,6 +86,8 @@ export interface Session {
   role: Role;
   ticketId: number | null;
   cwd: string | null;
+  /** The Claude account it runs on (spec §23); null until it first starts. */
+  accountId: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -171,6 +173,21 @@ export interface SwarmApi {
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */
   pollGitHub(projectId: number): Promise<void>;
+  /** Claude accounts with their latest usage (spec §23). */
+  listAccounts(): Promise<(Account & { usage: Usage | null })[]>;
+  /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
+  addAccount(): Promise<{ account: Account; ptyId: string; title: string }>;
+  /** The login tab is done: closes it and reads the account's email, plan and usage. */
+  loginDone(accountId: number, ptyId: string): Promise<void>;
+  updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string }): Promise<Account>;
+  /** Asks, then stops using an account (not the terminal login). */
+  removeAccount(id: number): Promise<void>;
+  refreshAccounts(): Promise<void>;
+  onAccounts(cb: () => void): Unsubscribe;
+  /** Creates or edits a character file from Settings (spec §23); the name can't change. */
+  saveCharacter(c: { name: string; model?: string; roles: string[]; personality: string; account?: number | null }, originalName?: string): Promise<Character>;
+  /** Asks, then removes a character's file; refused while they work on an open ticket. */
+  deleteCharacter(name: string): Promise<void>;
   /** Memory notes for a project: its notes, every character's and the user's (spec §22). */
   memoryList(projectId: number, includeReplaced?: boolean): Promise<MemoryNote[]>;
   /** Hybrid search over notes and this project's history. */
@@ -237,3 +254,10 @@ export interface NoteInput {
 /** A piece of a session's history: events firstEvent..lastEvent. */
 export interface HistoryHit { chunkId: number; sessionId: number; character: string; firstEvent: number; lastEvent: number; text: string }
 export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
+
+/** A Claude Code login Crewroom can run agents on (spec §23). configDir null = the terminal login (~/.claude). */
+export interface Account {
+  id: number; label: string; configDir: string | null; cap: number; enabled: boolean; email: string | null; plan: string | null; createdAt: number;
+}
+/** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
+export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }

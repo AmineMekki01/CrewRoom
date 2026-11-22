@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Character, CharacterError, ClaudeAccount, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket } from '../../shared/types';
+import type { Character, CharacterError, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar } from './components/Sidebar';
+import { SettingsView, type AccountRow, type SettingsTab } from './components/SettingsView';
 import { MemoryView } from './components/MemoryView';
 import { SessionView } from './components/SessionView';
 import { NewSessionDialog } from './components/NewSessionDialog';
@@ -15,7 +16,7 @@ import { ProposalView } from './components/ProposalView';
 import { useTheme } from './theme';
 import './styles.css';
 
-export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory';
+export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings';
 
 /** IPC errors arrive as "Error invoking remote method 'swarm:x': Error: <message>"; keep the message. */
 const message = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
@@ -34,8 +35,9 @@ export function App() {
   const [git, setGit] = useState<GitState | null>(null);
   const [view, setView] = useState<View>('board');
   const [focusEventId, setFocusEventId] = useState<number | null>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('characters');
+  const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [account, setAccount] = useState<ClaudeAccount | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inbox, setInbox] = useState<InboxItem[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
@@ -55,14 +57,14 @@ export function App() {
     }
   };
 
-  const reloadCharacters = useCallback(() => {
-    swarm.listCharacters().then((r) => { setCharacters(r.characters); setCharacterErrors(r.errors); });
-  }, []);
+  const reloadCharacters = useCallback(() =>
+    swarm.listCharacters().then((r) => { setCharacters(r.characters); setCharacterErrors(r.errors); }), []);
 
   useEffect(() => {
     swarm.listProjects().then((ps) => { setProjects(ps); if (ps[0]) setProjectId(ps[0].id); });
     reloadCharacters();
-    swarm.claudeAccount().then(setAccount);
+    const loadAccounts = () => swarm.listAccounts().then(setAccounts);
+    loadAccounts();
     swarm.pendingPermissions().then(setPermissions);
     window.addEventListener('focus', reloadCharacters); // pick up edits made in the characters folder
     const offs = [
@@ -70,6 +72,7 @@ export function App() {
       swarm.onPermissionResolved((id) => setPermissions((p) => p.filter((x) => x.requestId !== id))),
       swarm.onProject((p) => setProjects((list) => list.map((x) => (x.id === p.id ? p : x)))),
       swarm.onOpen(setOpenTarget),
+      swarm.onAccounts(loadAccounts),
     ];
     return () => { offs.forEach((f) => f()); window.removeEventListener('focus', reloadCharacters); };
   }, [reloadCharacters]);
@@ -222,6 +225,9 @@ export function App() {
     const p = proposals[0];
     body = <ProposalView key={p.id} proposal={p} onAccept={(picked, note) => acceptProposal(p, picked, note)}
       onDismiss={() => { attempt(() => swarm.dismissProposal(p.id)); openBoard(); }} onClose={openBoard} />;
+  } else if (view === 'settings') {
+    body = <SettingsView tab={settingsTab} onTab={setSettingsTab} characters={characters} characterErrors={characterErrors}
+      onCharactersChanged={reloadCharacters} onLogin={(t) => setTakeOvers((list) => [...list, t])} />;
   } else if (view === 'memory') {
     body = <MemoryView key={project.id} projectId={project.id} onOpenEvent={openEvent} />;
   } else if (view === 'session' && session) {
@@ -271,8 +277,10 @@ export function App() {
           themeChoice={themeChoice}
           onCycleTheme={cycleTheme}
           projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject}
-          onRemoveProject={removeProject} account={account}
-          characters={characters} characterErrors={characterErrors} onOpenCharacters={() => swarm.openCharactersFolder()}
+          onRemoveProject={removeProject}
+          characters={characters} characterErrors={characterErrors} accounts={accounts}
+          onOpenCharacters={() => { setSettingsTab('characters'); setView('settings'); }}
+          onOpenAccounts={() => { setSettingsTab('accounts'); setView('settings'); }}
           view={view} onBoard={openBoard} onMemory={() => setView('memory')}
           openTickets={tickets.filter((t) => t.status !== 'merged').length}
           sessions={sessions} sessionId={view === 'session' ? sessionId : null} onSession={openSession} onNewSession={() => setView('new-session')}
@@ -309,7 +317,10 @@ export function App() {
         )}
       </div>
       <TerminalPanel theme={theme} cwd={project?.path ?? null} takeOvers={takeOvers}
-        onHandBack={async (t) => { await attempt(() => swarm.handBack(t.sessionId, t.ptyId)); setTakeOvers((list) => list.filter((x) => x.ptyId !== t.ptyId)); }} />
+        onHandBack={async (t) => {
+          await attempt(() => (t.sessionId != null ? swarm.handBack(t.sessionId, t.ptyId) : swarm.loginDone(t.accountId!, t.ptyId)));
+          setTakeOvers((list) => list.filter((x) => x.ptyId !== t.ptyId));
+        }} />
     </div>
   );
 }
