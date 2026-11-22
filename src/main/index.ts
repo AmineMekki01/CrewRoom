@@ -213,6 +213,11 @@ function setup(): SessionManager {
     setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
+    memoryList: (projectId: number, includeReplaced?: boolean) => team.memory.listNotes({ projectId, includeReplaced }),
+    memorySearch: (projectId: number, query: string) => team.memory.search(query, { projectId, limit: 20 }),
+    memoryUpdate: (id: number, text: string) => team.memory.updateNote(id, { text }),
+    memoryDelete: (id: number) => team.memory.deleteNote(id),
+    eventSession: (eventId: number) => (store.db.prepare('SELECT e.session_id AS sessionId, s.project_id AS projectId FROM events e JOIN sessions s ON s.id = e.session_id WHERE e.id = ?').get(eventId) as { sessionId: number; projectId: number } | undefined) ?? null,
     ticketProof: (ticketId: number) => {
       const t = store.getTicket(ticketId);
       if (!t) return [];

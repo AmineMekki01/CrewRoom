@@ -67,8 +67,9 @@ export function ftsQuery(text: string): string | null {
 }
 
 // Notes an agent in this project (as this character) may see: the project's, the character's, the user's.
+// No character (the user's own Memory screen, the note writer): every character's notes.
 const VISIBLE = `superseded_by IS NULL AND ((scope = 'project' AND project_id = @projectId) OR scope = 'user'
-  OR (scope = 'character' AND character = @character))`;
+  OR (scope = 'character' AND (@character IS NULL OR character = @character)))`;
 
 /** Long-term memory (spec §10, §22): notes and history chunks in the app's SQLite file. */
 export class Memory {

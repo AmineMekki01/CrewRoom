@@ -21,6 +21,7 @@ interface Props {
   onCycleTheme: () => void;
   view: View;
   onBoard: () => void;
+  onMemory: () => void;
   openTickets: number;
 }
 
@@ -56,6 +57,10 @@ export function Sidebar(p: Props) {
             role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onBoard()}>
             <span className="title">Board</span>
             <span className="note">{p.openTickets ? `${p.openTickets} open` : ''}</span>
+          </div>
+          <div className={`item ${p.view === 'memory' ? 'selected' : ''}`} onClick={p.onMemory}
+            role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onMemory()}>
+            <span className="title">Memory</span>
           </div>
         </section>
       )}
