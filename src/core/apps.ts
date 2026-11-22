@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn, type ChildProcess } from 'node:child_process';
 
 const KEEP_LINES = 300;
@@ -8,21 +9,32 @@ const KEEP_LINES = 300;
 interface App { proc: ChildProcess; lines: string[]; exited: boolean }
 
 /**
- * Runs each worktree's app (dev server) on its own port and keeps its recent output.
- * ponytail: the app runs as the user, outside the agents' sandbox, and an agent can edit what it runs (package.json
- * scripts, app code). Same trust as running a teammate's branch locally. Upgrade path: run it under sandbox-exec with
- * the session's write rules (worktree, scratch, caches) once Expo/Metro is verified to work that way.
+ * macOS sandbox profile for an agent's app: anything is allowed except file writes outside its own folders, temp
+ * folders and tool caches. An agent can edit what the app runs, so the app must not write the user's files, the
+ * project's .git (hooks, config) or shell profiles.
  */
+export function appSandboxProfile(writable: string[]): string {
+  const home = os.homedir();
+  const dirs = [...writable, '/private/tmp', '/private/var/folders', '/dev', path.join(home, '.expo'), path.join(home, '.npm'), path.join(home, '.cache')];
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const subpaths = [...new Set(dirs.flatMap((d) => [d, real(d)]))].map((d) => `(subpath ${JSON.stringify(d)})`).join(' ');
+  return `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* ${subpaths})`;
+}
+
+/** Runs each worktree's app (dev server) on its own port and keeps its recent output. */
 export class AppRunner {
   private apps = new Map<string, App>();
   private lastLogs = new Map<string, string[]>();
 
-  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number }): Promise<{ url: string }> {
+  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[] } }): Promise<{ url: string }> {
     await this.stopAndWait(key, o.port);
     if (await portOpen(o.port)) throw new Error(`The app didn't start: port ${o.port} is already in use by another program.`);
     const command = o.command.replaceAll('$PORT', String(o.port));
     // Own process group, so stopping it also stops npx/expo children.
-    const proc = spawn('/bin/sh', ['-c', command], {
+    const [bin, args] = o.sandbox
+      ? ['/usr/bin/sandbox-exec', ['-p', appSandboxProfile(o.sandbox.writable), '/bin/sh', '-c', command]]
+      : ['/bin/sh', ['-c', command]];
+    const proc = spawn(bin, args, {
       cwd: o.cwd, detached: true, env: { ...process.env, PORT: String(o.port), BROWSER: 'none', CI: '1' },
     });
     const app: App = { proc, lines: [], exited: false };
