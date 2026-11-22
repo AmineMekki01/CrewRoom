@@ -36,13 +36,13 @@ export function deniedGitCommand(command: string): string | null {
   return null;
 }
 
-/** Claude Code sandbox for a dev: writes only in its worktree, the shared .git (minus hooks) and package caches. */
-export function devSandbox(o: { worktree: string; gitDir: string }): SandboxSettings {
+/** Claude Code sandbox for a dev: writes only in its worktree, its scratch folder, the shared .git (minus hooks) and package caches. */
+export function devSandbox(o: { worktree: string; gitDir: string; tmpDir: string }): SandboxSettings {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
     allowUnsandboxedCommands: false,
     network: { allowedDomains: ['registry.npmjs.org', '*.npmjs.org', 'registry.yarnpkg.com'], allowLocalBinding: true },
-    filesystem: { allowWrite: [o.worktree, o.gitDir, '~/.npm', '~/.cache'], denyWrite: [`${o.gitDir}/hooks`] },
+    filesystem: { allowWrite: [o.worktree, o.tmpDir, o.gitDir, '~/.npm', '~/.cache'], denyWrite: [`${o.gitDir}/hooks`] },
   };
 }

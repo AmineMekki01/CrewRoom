@@ -24,10 +24,10 @@ test.each([
 });
 
 test('devSandbox keeps hooks read-only and allows the worktree', () => {
-  const s = devSandbox({ worktree: '/w/1', gitDir: '/p/.git' });
+  const s = devSandbox({ worktree: '/w/1', gitDir: '/p/.git', tmpDir: '/h/tmp/1/1' });
   expect(s.enabled).toBe(true);
   expect(s.autoAllowBashIfSandboxed).toBe(true);
-  expect(s.filesystem?.allowWrite).toEqual(expect.arrayContaining(['/w/1', '/p/.git']));
+  expect(s.filesystem?.allowWrite).toEqual(expect.arrayContaining(['/w/1', '/p/.git', '/h/tmp/1/1']));
   expect(s.filesystem?.denyWrite).toEqual(['/p/.git/hooks']);
   expect(s.network?.allowLocalBinding).toBe(true);
 });

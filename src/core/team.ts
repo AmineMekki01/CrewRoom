@@ -126,6 +126,7 @@ export class Team extends EventEmitter implements TeamPort {
       const s = this.store.sessionForTicket(t.id);
       if (s) this.mgr.close(s.id);
       await removeWorktree(p.path, t.worktree!, t.branch!);
+      fs.rmSync(path.join(this.o.home, 'tmp', String(p.id), String(t.id)), { recursive: true, force: true });
     });
     const merged = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
     this.emit('ticket', merged);
@@ -169,19 +170,23 @@ export class Team extends EventEmitter implements TeamPort {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
     }
     if (ticket?.worktree) {
-      const env: Record<string, string> = { PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch! };
+      // A scratch folder outside the worktree, so quick checks never end up in the commit.
+      const tmpDir = path.join(this.o.home, 'tmp', String(p.id), String(ticket.id));
+      fs.mkdirSync(tmpDir, { recursive: true });
+      const env: Record<string, string> = { PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
       return {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: ticket.worktree, gitDir: path.join(p.path, '.git') }),
+        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: path.join(p.path, '.git') }),
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         env,
         mcpServers,
       };
     }
-    return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt, mcpServers };
+    // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.
+    return { cwd: s.cwd ?? p.path, systemPromptAppend: ch.personality };
   }
 
   private async dispatch(projectId: number): Promise<void> {

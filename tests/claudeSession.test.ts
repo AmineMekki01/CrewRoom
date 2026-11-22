@@ -137,3 +137,7 @@ test('preCheck denies without asking', async () => {
   expect(onPermission).not.toHaveBeenCalled();
   expect(await can('Bash', { command: 'ls' }, { signal })).toMatchObject({ behavior: 'allow' });
 });
+
+test('agent commits and PRs carry no tool attribution', () => {
+  expect(make().q.calls[0].options.settings).toEqual({ attribution: { commit: '', pr: '' } });
+});
