@@ -28,3 +28,25 @@ test('lead prompt names create_tickets and the devs', () => {
   expect(p).toContain('Amine, Nora');
   expect(p).not.toContain('in_review');
 });
+
+const STYLE = 'Write like a senior colleague: short, clear, direct.';
+
+test('dev, reviewer and QA prompts carry the style block; the lead and helpers do not', () => {
+  for (const role of ['dev', 'reviewer', 'qa'] as const) {
+    expect(buildSystemPrompt({ character: ch('Amine'), role, project, ticket, devs: [], roster: [], hasBrowserTests: true })).toContain(STYLE);
+  }
+  expect(buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [], hasBrowserTests: true })).not.toContain(STYLE);
+});
+
+test('the lead is told to set up browser tests first when there are none', () => {
+  const p = buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [], hasBrowserTests: false });
+  expect(p).toContain('This repo has no browser tests yet. Make the first ticket set up Playwright tests');
+  expect(buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [], hasBrowserTests: true }))
+    .not.toContain('no browser tests yet');
+});
+
+test('the dev is told to write browser tests when the repo has them, and to prove it works', () => {
+  const p = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], hasBrowserTests: true });
+  expect(p).toContain('Write Playwright tests for the acceptance criteria');
+  expect(p).toMatch(/what.*how_tested/s);
+});

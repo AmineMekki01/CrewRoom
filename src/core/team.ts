@@ -33,6 +33,16 @@ const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'
 const USER = 'you';
 const BROADCAST = 'all';
 
+/** Whether the project has a browser-test setup: @playwright/test in package.json. */
+function hasPlaywrightTests(projectPath: string): boolean {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'));
+    return !!(pkg.dependencies?.['@playwright/test'] || pkg.devDependencies?.['@playwright/test']);
+  } catch {
+    return false;
+  }
+}
+
 const issueBody = (t: Ticket) =>
   `${t.spec}\n\n## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}\n\n---\nTracked by Crewroom (ticket #${t.id}).`;
 
@@ -619,7 +629,8 @@ export class Team extends EventEmitter implements TeamPort {
       ? { question: run.question, lead: run.lead, helpers: run.helpers, notPicked: this.notPicked(p.id) }
       : undefined;
     const scratchDir = ticket ? path.join(this.o.home, 'tmp', String(p.id), String(ticket.id)) : undefined;
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir });
+    const hasBrowserTests = hasPlaywrightTests(p.path);
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests });
     const mcpServers = { crew: crewServer(ctx) };
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
