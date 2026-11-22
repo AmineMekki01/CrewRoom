@@ -66,6 +66,51 @@ export async function createWorktree(repo: string, wt: string, branch: string, b
   await git(repo, branchExists ? ['worktree', 'add', '-q', wt, branch] : ['worktree', 'add', '-q', '-b', branch, wt, base]);
 }
 
+/**
+ * Lets a worktree use the project's installed node_modules (a symlink) instead of installing again, and keeps that
+ * symlink out of git status. Returns true when it linked.
+ */
+export async function linkNodeModules(projectPath: string, worktree: string): Promise<boolean> {
+  const src = path.join(projectPath, 'node_modules');
+  const dst = path.join(worktree, 'node_modules');
+  if (!fs.existsSync(src) || fs.existsSync(dst) || isLink(dst)) return false;
+  fs.symlinkSync(src, dst, 'dir');
+  const common = path.resolve(worktree, await git(worktree, ['rev-parse', '--git-common-dir']));
+  const exclude = path.join(common, 'info', 'exclude');
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  const current = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+  if (!current.split('\n').includes('/node_modules')) fs.appendFileSync(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}/node_modules\n`);
+  return true;
+}
+
+const isLink = (p: string) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+
+/** A worktree detached at `ref` (for QA), so the branch stays free for its dev. Replaces one already at `wt`. */
+export async function createDetachedWorktree(repo: string, wt: string, ref: string): Promise<void> {
+  await git(repo, ['worktree', 'remove', '--force', wt]).catch(() => undefined);
+  fs.rmSync(wt, { recursive: true, force: true });
+  await git(repo, ['worktree', 'prune']);
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  await git(repo, ['worktree', 'add', '-q', '--detach', wt, ref]);
+}
+
+/** After a PR merged on GitHub: fast-forward the project's branch, only when it's checked out and clean. */
+export async function pullFastForward(repo: string, branch: string): Promise<{ updated: boolean; note?: string }> {
+  const current = await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '');
+  if (current !== branch) {
+    return { updated: false, note: `${current || 'Another commit'} is checked out in the project folder, so ${branch} wasn't updated. Pull it when you switch back.` };
+  }
+  if (await git(repo, ['status', '--porcelain', '--untracked-files=no'])) {
+    return { updated: false, note: `There are uncommitted changes in the project folder, so ${branch} wasn't updated. Commit or stash them, then pull.` };
+  }
+  try {
+    await git(repo, ['pull', '-q', '--ff-only', 'origin', branch]);
+    return { updated: true };
+  } catch (e) {
+    return { updated: false, note: `Couldn't update ${branch}: ${(e as Error).message.split('\n').slice(-2).join(' ')}` };
+  }
+}
+
 /** Removes the worktree and its branch. Anything already gone is fine. */
 export async function removeWorktree(repo: string, wt: string, branch: string): Promise<void> {
   await git(repo, ['worktree', 'remove', '--force', wt]).catch(() => undefined);
