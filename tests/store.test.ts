@@ -63,7 +63,7 @@ test('reopening a file db keeps data and user_version', () => {
   new Store(db1).addProject('/tmp/keep');
   db1.close();
   const db2 = openDb(file);
-  expect(db2.pragma('user_version', { simple: true })).toBe(5);
+  expect(db2.pragma('user_version', { simple: true })).toBe(6);
   expect(new Store(db2).listProjects()[0].path).toBe('/tmp/keep');
 });
 
@@ -135,4 +135,22 @@ test('sessions carry role, ticket and cwd', () => {
   const dev = s.createSession({ projectId: p.id, character: 'Amine', title: 'y', role: 'dev', ticketId: t.id, cwd: '/w/1' });
   expect(s.sessionForTicket(t.id)!.id).toBe(dev.id);
   expect(dev.cwd).toBe('/w/1');
+});
+
+test('tickets carry issue, PR and verdicts', () => {
+  const s = mem();
+  const p = s.addProject('/tmp/p');
+  const [t] = s.createTickets(p.id, [draft('a')]);
+  expect(t).toMatchObject({ issue: null, pr: null, reviewer: null, qa: null, failures: 0, verdicts: [] });
+  const v = { by: 'Lea', step: 'review' as const, ok: true, notes: 'fine', at: 1 };
+  expect(s.updateTicket(t.id, { issue: 12, pr: 14, reviewer: 'Lea', qa: 'Kai', failures: 1, verdicts: [v] }))
+    .toMatchObject({ issue: 12, pr: 14, reviewer: 'Lea', qa: 'Kai', failures: 1, verdicts: [v] });
+});
+
+test('projects carry githubRepo and devCommand', () => {
+  const s = mem();
+  const p = s.addProject('/tmp/p');
+  expect(p).toMatchObject({ githubRepo: null, devCommand: null });
+  expect(s.updateProject(p.id, { githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' }))
+    .toMatchObject({ githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' });
 });

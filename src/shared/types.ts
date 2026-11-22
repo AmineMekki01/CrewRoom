@@ -10,11 +10,15 @@ export type SwarmEvent =
   | { kind: 'message_in'; from: string; text: string }
   | { kind: 'error'; text: string };
 
-export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number }
+export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null }
 
-export type TicketStatus = 'planned' | 'approved' | 'in_progress' | 'in_review' | 'merged' | 'blocked';
+export type TicketStatus =
+  | 'planned' | 'approved' | 'in_progress' | 'changes_needed' | 'in_review' | 'in_qa' | 'ready_to_merge' | 'merged' | 'blocked';
+
+/** A reviewer's or QA's verdict on a ticket's PR. */
+export interface Verdict { by: string; step: 'review' | 'qa'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
-export type Role = 'lead' | 'dev' | 'ideator' | 'helper';
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa';
 
 export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
 
@@ -43,6 +47,12 @@ export interface Ticket {
   branch: string | null;
   worktree: string | null;
   port: number | null;
+  issue: number | null;
+  pr: number | null;
+  reviewer: string | null;
+  qa: string | null;
+  failures: number;
+  verdicts: Verdict[];
   createdAt: number;
   updatedAt: number;
 }
