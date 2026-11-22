@@ -1,6 +1,6 @@
 import type { Db } from './db';
 import type { Embedder } from './embedder';
-import type { HistoryHit, MemoryNote, NoteInput, NoteKind, NoteScope, RecallResult } from '../shared/types';
+import type { HistoryHit, MemoryNote, NoteInput, NoteKind, NoteScope, RecallResult, StoredEvent } from '../shared/types';
 
 interface NoteRow {
   id: number; project_id: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
@@ -27,6 +27,39 @@ function fuse(lists: number[][], tie: (id: number) => number): number[] {
   return [...score.keys()].sort((a, b) => score.get(b)! - score.get(a)! || tie(b) - tie(a));
 }
 
+const CHUNK = 2000; // ~500 tokens (spec §10)
+const MAX_LINE = 4000;
+
+/** One readable line per event, or null for events that aren't history (usage, permissions, turn ends). */
+export function eventLine(se: StoredEvent, character: string): string | null {
+  const e = se.event;
+  switch (e.kind) {
+    case 'user_text': return `User: ${e.text}`;
+    case 'assistant_text': return `${character}: ${e.text}`;
+    case 'message_in': return `From ${e.from}: ${e.text}`;
+    case 'tool_call': return `${character} ran ${e.name}: ${JSON.stringify(e.input ?? {}).slice(0, 300)}`;
+    case 'tool_result': return `Result: ${e.text.slice(0, 500)}`;
+    default: return null;
+  }
+}
+
+/** A session's events as ~2000-character chunks; a line is only split when it's over 4000 characters. */
+export function chunkEvents(events: StoredEvent[], character: string): { firstEvent: number; lastEvent: number; text: string }[] {
+  const out: { firstEvent: number; lastEvent: number; text: string }[] = [];
+  let cur: { firstEvent: number; lastEvent: number; text: string } | null = null;
+  for (const se of events) {
+    const line = eventLine(se, character);
+    if (line == null) continue;
+    for (let i = 0; i < line.length; i += MAX_LINE) {
+      const piece = line.slice(i, i + MAX_LINE);
+      if (cur && cur.text.length + piece.length + 1 > CHUNK) { out.push(cur); cur = null; }
+      if (cur) { cur.lastEvent = se.id; cur.text += `\n${piece}`; } else cur = { firstEvent: se.id, lastEvent: se.id, text: piece };
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 /** Free text → a safe FTS5 query: each word quoted, any of them matching. null when there are no words. */
 export function ftsQuery(text: string): string | null {
   const words = [...new Set((text.toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? []))].slice(0, 32);
@@ -42,6 +75,47 @@ export class Memory {
   private downUntil = 0;
 
   constructor(readonly db: Db, private embedder: Embedder | null = null) {}
+
+  private queue: Promise<unknown> = Promise.resolve();
+  private queued = new Set<number>();
+
+  /** Indexes a session's new events (after its last chunk), then embeds. Returns how many chunks were added. */
+  async indexSession(sessionId: number): Promise<number> {
+    const s = this.db.prepare('SELECT project_id AS projectId, character FROM sessions WHERE id = ?').get(sessionId) as { projectId: number; character: string } | undefined;
+    if (!s) return 0;
+    const after = (this.db.prepare('SELECT MAX(last_event) AS m FROM chunks WHERE session_id = ?').get(sessionId) as { m: number | null }).m ?? 0;
+    const events = (this.db.prepare('SELECT id, session_id AS sessionId, ts, payload FROM events WHERE session_id = ? AND id > ? ORDER BY id').all(sessionId, after) as
+      { id: number; sessionId: number; ts: number; payload: string }[]).map((r) => ({ id: r.id, sessionId: r.sessionId, ts: r.ts, event: JSON.parse(r.payload) }));
+    const chunks = chunkEvents(events, s.character);
+    const add = this.db.prepare('INSERT INTO chunks (session_id, project_id, first_event, last_event, text) VALUES (?, ?, ?, ?, ?)');
+    this.db.transaction(() => chunks.forEach((c) => add.run(sessionId, s.projectId, c.firstEvent, c.lastEvent, c.text)))();
+    await this.embedPending();
+    return chunks.length;
+  }
+
+  /** Indexes in the background, one run at a time; a session already waiting isn't queued twice. */
+  queueIndex(sessionId: number): void {
+    if (this.queued.has(sessionId)) return;
+    this.queued.add(sessionId);
+    this.queue = this.queue.then(() => { this.queued.delete(sessionId); return this.indexSession(sessionId); })
+      .catch((e) => console.error(`memory: indexing session ${sessionId} failed:`, e));
+  }
+
+  /** Indexes every session's history not indexed yet (startup backfill). */
+  async indexAll(): Promise<void> {
+    for (const { id } of this.db.prepare('SELECT id FROM sessions ORDER BY id').all() as { id: number }[]) this.queueIndex(id);
+    await this.queue;
+  }
+
+  /** A session's events fromEvent..toEvent as lines prefixed [e<id>], at most 8000 characters. */
+  history(sessionId: number, fromEvent: number, toEvent: number): string {
+    const s = this.db.prepare('SELECT character FROM sessions WHERE id = ?').get(sessionId) as { character: string } | undefined;
+    if (!s) return '';
+    const rows = this.db.prepare('SELECT id, session_id AS sessionId, ts, payload FROM events WHERE session_id = ? AND id BETWEEN ? AND ? ORDER BY id')
+      .all(sessionId, fromEvent, toEvent) as { id: number; sessionId: number; ts: number; payload: string }[];
+    const lines = rows.map((r) => { const l = eventLine({ id: r.id, sessionId: r.sessionId, ts: r.ts, event: JSON.parse(r.payload) }, s.character); return l && `[e${r.id}] ${l}`; });
+    return lines.filter(Boolean).join('\n').slice(0, 8000);
+  }
 
   setEmbedder(e: Embedder | null): void {
     this.embedder = e;

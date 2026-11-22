@@ -8,6 +8,8 @@ import { Store } from '../core/store';
 import { SessionManager } from '../core/sessionManager';
 import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
 import { charactersDir, dbPath, swarmHome } from '../core/paths';
+import { Memory } from '../core/memory';
+import { localEmbedder } from '../core/embedder';
 import { Team } from '../core/team';
 import type { InboxItem } from '../shared/types';
 import { gitState, installHooks } from '../core/git';
@@ -69,7 +71,9 @@ function setup(): SessionManager {
   ensureDefaultCharacter(dir);
   let team!: Team;
   const mgr = new SessionManager(store, { charactersDir: dir, sessionSetup: (s) => team.sessionSetup(s) });
-  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir });
+  const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
+  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory });
+  void memory.indexAll().catch((e) => console.error('memory backfill failed:', e));
   mgr.recoverOnStartup();
   team.recover();
   // GitHub: PRs merged or closed on github.com (also while Crewroom was closed) are picked up here.
