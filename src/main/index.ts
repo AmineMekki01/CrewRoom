@@ -57,7 +57,7 @@ function setup(): SessionManager {
   team.recover();
   // GitHub: PRs merged or closed on github.com (also while Crewroom was closed) are picked up here.
   const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
-  pollGitHub();
+  void team.refreshProjects().catch((e) => console.error('project check failed:', e)).then(pollGitHub);
   setInterval(pollGitHub, 60_000);
   app.on('before-quit', () => team.apps.stopAll());
   for (const p of store.listProjects()) {

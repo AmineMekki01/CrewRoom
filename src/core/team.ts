@@ -326,6 +326,19 @@ export class Team extends EventEmitter implements TeamPort {
     return approved.map((t) => this.store.getTicket(t.id)!);
   }
 
+  /**
+   * At startup: projects set up before they could be (Stage 2) get their GitHub repo and app command detected. A
+   * repo or command already stored is kept.
+   */
+  async refreshProjects(): Promise<void> {
+    for (const p of this.store.listProjects()) {
+      if (!p.defaultBranch || (p.githubRepo && p.devCommand)) continue;
+      const githubRepo = p.githubRepo ?? (await this.github.repoOf(p.path));
+      const devCommand = p.devCommand ?? detectDevCommand(p.path);
+      if (githubRepo !== p.githubRepo || devCommand !== p.devCommand) this.emit('project', this.store.updateProject(p.id, { githubRepo, devCommand }));
+    }
+  }
+
   setDevCommand(projectId: number, command: string): Project {
     const project = this.store.updateProject(projectId, { devCommand: command.trim() || null });
     this.emit('project', project);
