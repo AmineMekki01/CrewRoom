@@ -9,6 +9,7 @@ import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
 import { AppRunner, detectDevCommand } from './apps';
+import { findBrowser, playwrightServer } from './browser';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
 import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
@@ -24,7 +25,10 @@ const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review'
 // Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work).
 const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa'];
 // Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
-const PLAYWRIGHT = { type: 'stdio' as const, command: 'npx', args: ['-y', '@playwright/mcp@0.0.86', '--isolated', '--headless', '--browser', 'chrome'] };
+// ponytail: browser found once per app run; restart Crewroom after installing one.
+const BROWSER = findBrowser();
+const browserTools = (): { mcpServers: Record<string, ReturnType<typeof playwrightServer>>; allowedTools: string[] } | null =>
+  BROWSER ? { mcpServers: { playwright: playwrightServer(BROWSER) }, allowedTools: ['mcp__playwright'] } : null;
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
@@ -594,8 +598,8 @@ export class Team extends EventEmitter implements TeamPort {
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
         env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir },
-        mcpServers: { ...mcpServers, playwright: PLAYWRIGHT },
-        allowedTools: ['mcp__playwright'],
+        mcpServers: { ...mcpServers, ...browserTools()?.mcpServers },
+        allowedTools: browserTools()?.allowedTools ?? [],
       };
     }
     if (ticket?.worktree) {
@@ -616,7 +620,8 @@ export class Team extends EventEmitter implements TeamPort {
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
         env,
-        ...(p.githubRepo ? { mcpServers: { ...mcpServers, playwright: PLAYWRIGHT }, allowedTools: ['mcp__playwright'] } : { mcpServers }),
+        mcpServers: { ...mcpServers, ...(p.githubRepo ? browserTools()?.mcpServers : {}) },
+        allowedTools: p.githubRepo ? browserTools()?.allowedTools ?? [] : [],
       };
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.

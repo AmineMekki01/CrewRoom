@@ -58,7 +58,7 @@ test('review approval posts the verdict and starts QA in a detached worktree wit
   expect(q.cwd).toMatch(/-qa$/);
   const qo = c.opened.at(-1)!.opts;
   expect(qo.cwd).toBe(q.cwd);
-  expect(qo.mcpServers!.playwright).toMatchObject({ command: 'npx', args: expect.arrayContaining(['@playwright/mcp@0.0.86', '--isolated']) });
+  expect(qo.mcpServers!.playwright).toMatchObject({ command: 'npx', args: expect.arrayContaining(['@playwright/mcp@0.0.86', '--isolated']) }); // this Mac has a browser
   expect(qo.allowedTools).toContain('mcp__playwright');
   expect(qo.env!.PORT).toBe(String(t.port! + 5));
   expect(git(q.cwd!, ['rev-parse', 'HEAD'])).toBe(git(t.worktree!, ['rev-parse', 'HEAD']));
