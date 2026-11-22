@@ -280,7 +280,7 @@ export class Store {
   }
 
   markRunningAsIdle(): number {
-    return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'waiting')").run().changes;
+    return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'waiting', 'stopped')").run().changes;
   }
 
   // Strictly later than every session in the project, so "most recently updated" holds within one millisecond.
