@@ -1,0 +1,149 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+import type { GitState } from '../shared/types';
+
+const exec = promisify(execFile);
+
+/** A git failure with a message meant for the user. */
+export class CrewGitError extends Error {}
+
+/** The branch conflicts with the target branch; the merge was undone. */
+export class MergeConflictError extends CrewGitError {
+  constructor(public files: string[]) {
+    super(`Merge conflict in ${files.join(', ') || 'some files'}.`);
+  }
+}
+
+/** Every git call made by the app carries CREWROOM_APP=1, which the guard hooks let through. */
+async function git(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await exec('git', args, { cwd, env: { ...process.env, CREWROOM_APP: '1' }, maxBuffer: 32 * 1024 * 1024 });
+  return stdout.trim();
+}
+const ok = (p: Promise<unknown>) => p.then(() => true, () => false);
+
+/** Runs git jobs one at a time (FIFO), for operations on a project's shared refs. */
+export class GitLock {
+  private tail: Promise<unknown> = Promise.resolve();
+  run<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.tail.then(fn, fn);
+    this.tail = next.catch(() => undefined);
+    return next;
+  }
+}
+
+
+export async function gitState(dir: string): Promise<GitState> {
+  const top = await git(dir, ['rev-parse', '--show-toplevel']).catch(() => null);
+  // A folder inside some bigger repo doesn't count: the project must be its own repo.
+  if (!top || fs.realpathSync(top) !== fs.realpathSync(dir)) return { repo: false, hasCommit: false, branch: null, dirty: false, fileCount: 0 };
+  const [hasCommit, branch, status, files] = await Promise.all([
+    ok(git(dir, ['rev-parse', '--verify', '-q', 'HEAD'])),
+    git(dir, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => null),
+    git(dir, ['status', '--porcelain']),
+    git(dir, ['ls-files', '-co', '--exclude-standard']),
+  ]);
+  return { repo: true, hasCommit, branch: branch || null, dirty: status !== '', fileCount: files ? files.split('\n').length : 0 };
+}
+
+/** Makes the folder a repo with a first commit of everything not ignored. Returns the branch. */
+export async function setupRepo(dir: string): Promise<string> {
+  if (!(await gitState(dir)).repo) await git(dir, ['init', '-q']);
+  await git(dir, ['add', '-A']);
+  if (await git(dir, ['status', '--porcelain'])) await git(dir, ['commit', '-q', '-m', 'Initial commit']);
+  return git(dir, ['symbolic-ref', '--short', 'HEAD']);
+}
+
+export async function createWorktree(repo: string, wt: string, branch: string, base: string): Promise<void> {
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  await git(repo, ['worktree', 'add', '-q', '-b', branch, wt, base]);
+}
+
+/** Removes the worktree and its branch. Anything already gone is fine. */
+export async function removeWorktree(repo: string, wt: string, branch: string): Promise<void> {
+  await git(repo, ['worktree', 'remove', '--force', wt]).catch(() => undefined);
+  fs.rmSync(wt, { recursive: true, force: true });
+  await git(repo, ['worktree', 'prune']);
+  await git(repo, ['branch', '-D', branch]).catch(() => undefined);
+}
+
+export async function branchStatus(wt: string, base: string): Promise<{ dirty: boolean; ahead: number }> {
+  const [status, ahead] = await Promise.all([
+    git(wt, ['status', '--porcelain']),
+    git(wt, ['rev-list', '--count', `${base}..HEAD`]),
+  ]);
+  return { dirty: status !== '', ahead: Number(ahead) };
+}
+
+/** Merges a ticket branch into `into` in the project folder, refusing rather than touching the user's work. */
+export async function mergeBranch(repo: string, branch: string, into: string): Promise<void> {
+  const current = await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '');
+  if (current !== into) throw new CrewGitError(`The project folder has ${current || 'no branch'} checked out: switch the project folder back to ${into} first.`);
+  if (await git(repo, ['status', '--porcelain', '--untracked-files=no'])) {
+    throw new CrewGitError('There are uncommitted changes in the project folder: commit or stash them first.');
+  }
+  try {
+    await git(repo, ['merge', '--no-ff', '-q', '-m', `Merge ${branch}`, branch]);
+  } catch (e) {
+    const files = await git(repo, ['diff', '--name-only', '--diff-filter=U']).catch(() => '');
+    await git(repo, ['merge', '--abort']).catch(() => undefined);
+    if (files) throw new MergeConflictError(files.split('\n'));
+    throw new CrewGitError(`The merge of ${branch} failed and was undone: ${(e as Error).message.split('\n').slice(-3).join(' ')}`);
+  }
+}
+
+export const HOOK_MARK = '# crewroom-hook';
+
+const HOOKS: Record<string, string> = {
+  'pre-push': `#!/bin/sh
+${HOOK_MARK}
+if [ -n "$CREWROOM_AGENT_BRANCH" ] && [ -z "$CREWROOM_APP" ]; then
+  echo "Crewroom: agents can't push. Crewroom handles pushing." >&2
+  exit 1
+fi
+exit 0
+`,
+  'commit-msg': `#!/bin/sh
+${HOOK_MARK}
+# Agent commits: drop tool co-author trailers so the history reads as the user's own work.
+[ -n "$CREWROOM_AGENT_BRANCH" ] || exit 0
+grep -v -i '^Co-Authored-By: Claude' "$1" > "$1.crew" && mv "$1.crew" "$1"
+exit 0
+`,
+  'reference-transaction': `#!/bin/sh
+${HOOK_MARK}
+if [ "$1" != prepared ] || [ -z "$CREWROOM_AGENT_BRANCH" ] || [ -n "$CREWROOM_APP" ]; then
+  cat >/dev/null
+  exit 0
+fi
+while read -r old new ref; do
+  case "$ref" in
+    "refs/heads/$CREWROOM_AGENT_BRANCH") ;;
+    refs/heads/*|refs/tags/*)
+      echo "Crewroom: you may only change your own branch $CREWROOM_AGENT_BRANCH (tried $ref)" >&2
+      exit 1 ;;
+  esac
+done
+exit 0
+`,
+};
+
+/** Installs the guard hooks in the shared .git, leaving any hook the user already has alone. */
+export async function installHooks(repo: string): Promise<{ installed: boolean; note?: string }> {
+  const dir = path.resolve(repo, await git(repo, ['rev-parse', '--git-common-dir']), 'hooks');
+  fs.mkdirSync(dir, { recursive: true });
+  const skipped: string[] = [];
+  for (const [name, body] of Object.entries(HOOKS)) {
+    const file = path.join(dir, name);
+    if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').includes(HOOK_MARK)) {
+      skipped.push(name);
+      continue;
+    }
+    fs.writeFileSync(file, body, { mode: 0o755 });
+  }
+  return skipped.length
+    ? { installed: false, note: `Kept your existing ${skipped.join(' and ')} hook; agents are still limited by the sandbox and command guard.` }
+    : { installed: true };
+}

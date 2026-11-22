@@ -31,7 +31,7 @@ test('start stores session, user_text event, status running', () => {
   expect(s.title).toBe('Add dark mode');
   expect(store.getSession(s.id)!.status).toBe('running');
   expect(store.listEvents(s.id).map((e) => e.event)).toEqual([{ kind: 'user_text', text: 'Add dark mode\nplease' }]);
-  expect(opened[0].opts).toMatchObject({ cwd: '/tmp/proj', model: 'sonnet', personality: 'Be Amine.', resumeId: undefined });
+  expect(opened[0].opts).toMatchObject({ cwd: '/tmp/proj', model: 'sonnet', systemPromptAppend: 'Be Amine.', resumeId: undefined });
   expect(opened[0].send).toHaveBeenCalledWith('Add dark mode\nplease');
 });
 
@@ -173,4 +173,57 @@ test('removeProject closes its live sessions and denies their pending requests',
   expect(await p).toBe('deny');
   expect(opened[0].close).toHaveBeenCalled();
   expect(store.listProjects()).toEqual([]);
+});
+
+test('start passes role, ticket and cwd to the session setup', () => {
+  const { store, project, opened } = setup();
+  const seen: any[] = [];
+  const mgr2 = new SessionManager(store, {
+    charactersDir: (setup as any).lastChars ?? fs.mkdtempSync(path.join(os.tmpdir(), 'c-')),
+    createSession: (opts) => { const f = { opts, send: vi.fn(), interrupt: vi.fn(), close: vi.fn() }; opened.push(f); return f as any; },
+    sessionSetup: (s) => { seen.push(s); return { cwd: s.cwd!, systemPromptAppend: 'dev prompt', env: { PORT: '4100' } }; },
+    loadCharacter: () => ({ name: 'Amine', tool: 'claude-code', roles: ['dev'], personality: 'x', file: '', unsupported: false, model: 'sonnet' }),
+  });
+  const s = mgr2.start({ projectId: project.id, character: 'Amine', prompt: 'Start ticket #1', role: 'dev', ticketId: 1, cwd: '/w/1', title: '#1 Search' });
+  expect(s).toMatchObject({ role: 'dev', ticketId: 1, cwd: '/w/1', title: '#1 Search' });
+  expect(seen[0].id).toBe(s.id);
+  expect(opened.at(-1)!.opts).toMatchObject({ cwd: '/w/1', systemPromptAppend: 'dev prompt', env: { PORT: '4100' }, model: 'sonnet' });
+});
+
+test('deliver to an idle session with wake opens and sends it', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEvent({ kind: 'session_started', nativeId: 'n1', model: 'm' });
+  opened[0].opts.onEnd();
+  mgr.deliver(s.id, 'Nora', 'what shape for /users?', { wake: true });
+  expect(opened).toHaveLength(2);
+  expect(opened[1].send).toHaveBeenCalledWith('Message from Nora: what shape for /users?');
+  expect(store.listEvents(s.id).at(-1)!.event).toEqual({ kind: 'message_in', from: 'Nora', text: 'what shape for /users?' });
+  expect(store.getSession(s.id)!.status).toBe('running');
+});
+
+test('deliver without wake to an idle session only records', () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  opened[0].opts.onEnd();
+  mgr.deliver(s.id, 'Nora', 'fyi', { wake: false });
+  expect(opened).toHaveLength(1);
+  expect(store.listEvents(s.id).at(-1)!.event.kind).toBe('message_in');
+});
+
+test('deliver to a live session sends it even without wake', () => {
+  const { project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  mgr.deliver(s.id, 'Nora', 'fyi', { wake: false });
+  expect(opened[0].send).toHaveBeenLastCalledWith('Message from Nora: fyi');
+});
+
+test('a pending permission sets status waiting, and resolving it sets running', async () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const asked = opened[0].opts.onPermission('Bash', { command: 'ls' }, new AbortController().signal);
+  expect(store.getSession(s.id)!.status).toBe('waiting');
+  mgr.resolvePermission(mgr.pendingPermissions()[0].requestId, 'allow');
+  expect(await asked).toBe('allow');
+  expect(store.getSession(s.id)!.status).toBe('running');
 });

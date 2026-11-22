@@ -1,5 +1,6 @@
 import type { Character, CharacterError, ClaudeAccount, Project, Session } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
+import type { View } from '../App';
 import { Avatar } from './Avatar';
 
 interface Props {
@@ -18,6 +19,9 @@ interface Props {
   onNewSession: () => void;
   themeChoice: ThemeChoice;
   onCycleTheme: () => void;
+  view: View;
+  onBoard: () => void;
+  openTickets: number;
 }
 
 const THEME_LABEL: Record<ThemeChoice, string> = { system: '◐ System', light: '☀ Light', night: '☾ Night' };
@@ -46,13 +50,23 @@ export function Sidebar(p: Props) {
         ) : <div className="note">Add a project folder to start.</div>}
       </section>
 
+      {p.projectId != null && (
+        <section>
+          <div className={`item ${p.view === 'board' || p.view === 'plan' ? 'selected' : ''}`} onClick={p.onBoard}
+            role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onBoard()}>
+            <span className="title">Board</span>
+            <span className="note">{p.openTickets ? `${p.openTickets} open` : ''}</span>
+          </div>
+        </section>
+      )}
+
       <section>
         <h2>Characters <button onClick={p.onOpenCharacters}>Edit</button></h2>
         {p.characters.map((c) => (
           <div key={c.name} className="item" title={c.unsupported ? `${c.tool} arrives in a later stage` : c.personality}>
             <Avatar name={c.name} />
             <span className="title">{c.name}</span>
-            <span className="note">{c.unsupported ? c.tool : c.model ?? ''}</span>
+            <span className="note">{c.unsupported ? c.tool : c.roles.join(', ')}</span>
           </div>
         ))}
         {p.characterErrors.map((e) => (
@@ -67,7 +81,7 @@ export function Sidebar(p: Props) {
             role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onSession(s.id)}>
             <span className={`dot ${s.status}`} title={s.status} />
             <span className="title">{s.title}</span>
-            <span className="note">{s.character}</span>
+            <span className="note">{s.role === 'lead' ? `${s.character} · lead` : s.character}</span>
           </div>
         ))}
       </section>

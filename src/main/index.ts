@@ -5,7 +5,9 @@ import { openDb } from '../core/db';
 import { Store } from '../core/store';
 import { SessionManager } from '../core/sessionManager';
 import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
-import { charactersDir, dbPath } from '../core/paths';
+import { charactersDir, dbPath, swarmHome } from '../core/paths';
+import { Team } from '../core/team';
+import { gitState, installHooks } from '../core/git';
 import { claudeAccount } from '../core/account';
 import { spawnPty, writePty, resizePty, killPty, killAllPty } from './pty';
 
@@ -32,7 +34,8 @@ function createWindow(): void {
   if (process.env.CREWROOM_SMOKE) {
     win.webContents.once('did-finish-load', async () => {
       await new Promise((r) => setTimeout(r, 1500));
-      console.log('SMOKE:', await win!.webContents.executeJavaScript(process.env.CREWROOM_SMOKE!));
+      // Never hang: a script error is reported and the app still quits.
+      console.log('SMOKE:', await win!.webContents.executeJavaScript(process.env.CREWROOM_SMOKE!).catch((e) => `ERR ${e.message}`));
       if (process.env.CREWROOM_SMOKE_SHOT) {
         await new Promise((r) => setTimeout(r, 800));
         writeFileSync(process.env.CREWROOM_SMOKE_SHOT, (await win!.webContents.capturePage()).toPNG());
@@ -46,8 +49,17 @@ function setup(): SessionManager {
   const store = new Store(openDb(dbPath()));
   const dir = charactersDir();
   ensureDefaultCharacter(dir);
-  const mgr = new SessionManager(store, { charactersDir: dir });
+  let team!: Team;
+  const mgr = new SessionManager(store, { charactersDir: dir, sessionSetup: (s) => team.sessionSetup(s) });
+  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir });
   mgr.recoverOnStartup();
+  team.recover();
+  for (const p of store.listProjects()) {
+    if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
+    void team.tick(p.id);
+  }
+  const confirm = async (message: string, detail: string, ok: string) =>
+    process.env.CREWROOM_SMOKE_YES === '1' || (await dialog.showMessageBox(win!, { type: 'question', buttons: [ok, 'Cancel'], defaultId: 0, cancelId: 1, message, detail })).response === 0;
 
   const toWindow = (channel: string, payload: unknown) => {
     if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -57,6 +69,9 @@ function setup(): SessionManager {
   mgr.on('session', send('swarm:session'));
   mgr.on('permission', send('swarm:permission'));
   mgr.on('permissionResolved', send('swarm:permissionResolved'));
+  team.on('ticket', send('swarm:ticket'));
+  team.on('ticketDeleted', send('swarm:ticketDeleted'));
+  team.on('project', send('swarm:project'));
 
   const handlers: Record<string, (...a: any[]) => unknown> = {
     listProjects: () => store.listProjects(),
@@ -89,6 +104,33 @@ function setup(): SessionManager {
     send: (sessionId: number, text: string) => mgr.send(sessionId, text),
     stop: (sessionId: number) => mgr.stop(sessionId),
     resolvePermission: (requestId: string, d: 'allow' | 'deny') => mgr.resolvePermission(requestId, d),
+    projectGit: (projectId: number) => gitState(store.getProject(projectId)!.path),
+    setupProject: async (projectId: number) => {
+      const p = store.getProject(projectId)!;
+      const st = await gitState(p.path);
+      const ok = await confirm(
+        `Set up git in "${p.name}"?`,
+        `Crewroom will ${st.repo ? '' : 'create a git repo and '}commit ${st.fileCount} file${st.fileCount === 1 ? '' : 's'} as "Initial commit" (files in .gitignore are skipped). Each agent then works on its own copy and branch.`,
+        'Set up git',
+      );
+      return ok ? team.setupProject(projectId) : null;
+    },
+    startPlan: (i: { projectId: number; lead: string; spec: string }) => team.startPlan(i.projectId, i.lead, i.spec),
+    listTickets: (projectId: number) => store.listTickets(projectId),
+    approvePlan: (projectId: number) => team.approvePlan(projectId),
+    discardPlan: async (projectId: number) => {
+      if (await confirm('Discard this plan?', 'The proposed tickets are deleted. Nothing has run yet.', 'Discard')) team.discardPlan(projectId);
+    },
+    editTicket: (id: number, patch) => team.editTicket(id, patch),
+    deleteTicket: (id: number) => team.deleteTicket(id),
+    setMaxConcurrent: (projectId: number, n: number) => team.setMaxConcurrent(projectId, n),
+    merge: async (ticketId: number) => {
+      const t = store.getTicket(ticketId)!;
+      const p = store.getProject(t.projectId)!;
+      if (!(await confirm(`Merge "${t.title}" into ${p.defaultBranch}?`, `Merges ${t.branch} in ${p.path}, then removes the ticket's worktree and branch.`, 'Merge'))) return false;
+      await team.merge(ticketId);
+      return true;
+    },
     ptySpawn: (cwd: string) =>
       spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code })),
     ptyWrite: writePty,

@@ -10,6 +10,16 @@ const migrations: string[] = [
    CREATE TABLE events (id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES sessions(id),
      ts INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);
    CREATE INDEX events_by_session ON events(session_id, id);`,
+  `ALTER TABLE projects ADD COLUMN default_branch TEXT;
+   ALTER TABLE projects ADD COLUMN max_concurrent INTEGER NOT NULL DEFAULT 3;
+   ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'dev';
+   ALTER TABLE sessions ADD COLUMN ticket_id INTEGER;
+   ALTER TABLE sessions ADD COLUMN cwd TEXT;
+   CREATE TABLE tickets (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+     title TEXT NOT NULL, spec TEXT NOT NULL, acceptance TEXT NOT NULL, depends_on TEXT NOT NULL,
+     assignee TEXT NOT NULL, status TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', branch TEXT, worktree TEXT,
+     port INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE INDEX tickets_by_project ON tickets(project_id, id);`,
 ];
 
 export function openDb(file: string): Db {
