@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
+import { Memory } from './memory';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
@@ -79,14 +80,20 @@ export class Team extends EventEmitter implements TeamPort {
   readonly pipeline: Pipeline;
 
   readonly browser: Browser | null;
+  /** Long-term memory (spec §10, §22). */
+  readonly memory: Memory;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
-    mgr.on('event', (se: StoredEvent) => this.watch(se));
+    this.memory = o.memory ?? new Memory(store.db, null);
+    mgr.on('event', (se: StoredEvent) => {
+      if (se.event.kind === 'turn_done') this.memory.queueIndex(se.sessionId);
+      this.watch(se);
+    });
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
       if (!s) return;

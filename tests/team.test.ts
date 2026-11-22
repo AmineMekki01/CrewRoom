@@ -9,7 +9,7 @@ import { SessionManager } from '../src/core/sessionManager';
 import { Team } from '../src/core/team';
 import type { ClaudeSessionOpts } from '../src/core/claudeSession';
 import type { TicketDraft } from '../src/shared/types';
-import { fakeGitHub } from './harness';
+import { crew, fakeGitHub } from './harness';
 
 const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const git = (cwd: string, args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, stdio: 'pipe' }).toString().trim();
@@ -300,4 +300,13 @@ test('the lead learns whether the repo has browser tests', async () => {
   fs.writeFileSync(path.join(proj, 'package.json'), JSON.stringify({ devDependencies: { '@playwright/test': '1.50.0' } }));
   team.startPlan(projectId, 'Lea', 'y');
   expect(opened.at(-1)!.opts.systemPromptAppend).not.toContain('no browser tests yet');
+});
+
+test('a finished turn gets indexed for recall', async () => {
+  const c = await crew();
+  const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+  const f = c.opened.at(-1)!;
+  f.opts.onEvent({ kind: 'assistant_text', text: 'the tab bar overlap is fixed' });
+  f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
+  await vi.waitFor(() => expect(c.store.db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE session_id = ?').get(s.id)).toEqual({ n: 1 }));
 });

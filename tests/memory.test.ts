@@ -93,3 +93,38 @@ test('without the embedding model, search falls back to keywords and fills vecto
   memory.setEmbedder(fakeEmbedder());
   expect(await memory.embedPending()).toBeGreaterThan(0);
 });
+
+test('history is chunked by message, tool output is trimmed, and a second run only adds new events', async () => {
+  const { store, memory, p } = setup();
+  const s = store.createSession({ projectId: p, character: 'Amine', title: 't' });
+  for (let i = 0; i < 30; i++) store.appendEvent(s.id, { kind: 'assistant_text', text: `step ${i}: ${'looking at the tab bar '.repeat(8)}` });
+  store.appendEvent(s.id, { kind: 'tool_call', toolUseId: 'x', name: 'Bash', input: { command: 'cat big.log' } });
+  store.appendEvent(s.id, { kind: 'tool_result', toolUseId: 'x', isError: false, text: 'Z'.repeat(10_000) });
+  store.appendEvent(s.id, { kind: 'rate_limit', status: 'allowed' });
+  expect(await memory.indexSession(s.id)).toBeGreaterThan(1);
+  const chunks = store.db.prepare('SELECT text FROM chunks WHERE session_id = ?').all(s.id) as { text: string }[];
+  for (const c of chunks) expect(c.text.length).toBeLessThan(4100);
+  const all = chunks.map((c) => c.text).join('\n');
+  expect(all).toContain('Amine: step 0');
+  expect(all).toContain('Amine ran Bash');
+  expect(all).toContain(`Result: ${'Z'.repeat(500)}`);
+  expect(all).not.toContain('Z'.repeat(501));
+  expect(await memory.indexSession(s.id)).toBe(0);
+  store.appendEvent(s.id, { kind: 'message_in', from: 'Lea', text: 'use C.muted' });
+  store.appendEvent(s.id, { kind: 'user_text', text: 'thanks' });
+  expect(await memory.indexSession(s.id)).toBeGreaterThanOrEqual(1);
+  expect(memory.history(s.id, 0, 1e9)).toMatch(/\[e\d+\] From Lea: use C\.muted/);
+});
+
+test('search finds history of this project only', async () => {
+  const { store, memory, p, other } = setup();
+  const a = store.createSession({ projectId: p, character: 'Amine', title: 't' });
+  const b = store.createSession({ projectId: other, character: 'Nora', title: 't' });
+  store.appendEvent(a.id, { kind: 'assistant_text', text: 'fixed the tab bar overlap' });
+  store.appendEvent(b.id, { kind: 'assistant_text', text: 'fixed the tab bar in the other app' });
+  await memory.indexSession(a.id);
+  await memory.indexSession(b.id);
+  const r = await memory.search('tab bar', { projectId: p });
+  expect(r.history.map((h) => h.sessionId)).toEqual([a.id]);
+  expect(r.history[0].character).toBe('Amine');
+});
