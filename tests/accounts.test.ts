@@ -40,3 +40,49 @@ test("caps are clamped to 10-100 and account 1 can't be removed", () => {
   accounts.remove(b.id);
   expect(accounts.list().map((x) => x.id)).toEqual([a.id]);
 });
+
+const u = (fiveHour: number | null, weekly: number | null, resetsAt: number | null = null) => ({ fiveHour, weekly, resetsAt, at: Date.now() });
+
+test('usage comes from the usage call and from stream events', async () => {
+  const { accounts } = accountsSetup({ usageOf: async () => u(31, 18) });
+  const a = accounts.ensureDefault();
+  await accounts.refresh();
+  expect(accounts.usage(a.id)).toMatchObject({ fiveHour: 31, weekly: 18 });
+  expect(accounts.room(a.id)).toBe(69);
+  accounts.observe(a.id, { kind: 'rate_limit', status: 'allowed_warning', limitType: 'seven_day', utilization: 0.5 });
+  expect(accounts.usage(a.id)!.weekly).toBe(50);
+  accounts.observe(a.id, { kind: 'rate_limit', status: 'allowed', limitType: 'five_hour' });
+  expect(accounts.usage(a.id)!.fiveHour).toBe(31);
+});
+
+test('a failing usage call keeps the last known usage and never throws', async () => {
+  let fail = false;
+  const { accounts } = accountsSetup({ usageOf: async () => { if (fail) throw new Error('changed shape'); return u(40, 10); } });
+  const a = accounts.ensureDefault();
+  await accounts.refresh();
+  fail = true;
+  await expect(accounts.refresh()).resolves.toBeUndefined();
+  expect(accounts.usage(a.id)!.fiveHour).toBe(40);
+});
+
+test('a limit error marks the account full until its reset', () => {
+  const { accounts } = accountsSetup();
+  const a = accounts.ensureDefault();
+  expect(accounts.usage(a.id)).toBeNull();
+  expect(accounts.overCap(a.id)).toBe(false);
+  accounts.observe(a.id, { kind: 'rate_limit', status: 'rejected', limitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 600 });
+  expect(accounts.overCap(a.id)).toBe(true);
+  const b = accounts.add();
+  accounts.limitHit(b.id);
+  expect(accounts.usage(b.id)).toMatchObject({ fiveHour: 100, weekly: 100 });
+  expect(accounts.usage(b.id)!.resetsAt).toBeGreaterThan(Date.now() + 50 * 60_000);
+});
+
+test('over cap when either window reaches the cap', async () => {
+  const { accounts } = accountsSetup({ usageOf: async () => u(20, 72) });
+  const a = accounts.ensureDefault();
+  await accounts.refresh();
+  expect(accounts.overCap(a.id)).toBe(false);
+  accounts.update(a.id, { cap: 70 });
+  expect(accounts.overCap(a.id)).toBe(true);
+});
