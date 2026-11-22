@@ -15,7 +15,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -505,6 +505,31 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   private learned = new Set<number>();
+
+  /** An agent's own note (spec §22): never at user scope; it may only correct notes it can see that aren't the user's. */
+  remember(ctx: ToolCtx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }): MemoryNote {
+    if (i.replaces != null) {
+      const old = this.memory.getNote(i.replaces);
+      if (!old || old.scope === 'user' || !this.memory.visible(old.id, ctx.projectId, ctx.character)) {
+        throw new Error(`you can't change n${i.replaces}. Tell the user (ask_human) if it is wrong.`);
+      }
+    }
+    const events = this.store.listEvents(ctx.sessionId);
+    const n = { scope: i.scope === 'me' ? 'character' as const : 'project' as const, kind: i.kind, text: i.text, projectId: ctx.projectId,
+      character: ctx.character, ticketId: ctx.ticketId, sources: events.length ? [events[events.length - 1].id] : [] };
+    const note = i.replaces != null ? this.memory.replaceNote(i.replaces, n) : this.memory.addNote(n);
+    void this.memory.embedPending().catch(() => undefined);
+    return note;
+  }
+
+  recall(ctx: ToolCtx, query: string): Promise<RecallResult> {
+    return this.memory.search(query, { projectId: ctx.projectId, character: ctx.character });
+  }
+
+  history(ctx: ToolCtx, sessionId: number, from: number, to: number): string | null {
+    const s = this.store.getSession(sessionId);
+    return s && s.projectId === ctx.projectId ? this.memory.history(sessionId, from, to) : null;
+  }
 
   /**
    * Spec §22: after a merge, the note writer turns the ticket's sessions, verdicts and the user's words into memory
