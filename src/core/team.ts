@@ -463,12 +463,12 @@ export class Team extends EventEmitter implements TeamPort {
     this.resolveTicketItems(t.id);
     const s = this.store.sessionForTicket(t.id);
     if (s && t.worktree && fs.existsSync(t.worktree)) {
-      const updated = this.store.updateTicket(t.id, { status: 'in_progress', notes: '' });
+      const updated = this.store.updateTicket(t.id, { status: 'in_progress', notes: '', failures: 0 });
       this.emit('ticket', updated);
       this.mgr.deliver(s.id, USER, `Please try again on your ticket.${note?.trim() ? ` ${note.trim()}` : ''} If something is still missing, block it again and say exactly what.`, { wake: true });
       return updated;
     }
-    const updated = this.store.updateTicket(t.id, { status: 'approved', notes: '', worktree: null, branch: null, port: null });
+    const updated = this.store.updateTicket(t.id, { status: 'approved', notes: '', worktree: null, branch: null, port: null, failures: 0 });
     this.emit('ticket', updated);
     void this.tick(t.projectId);
     return updated;
