@@ -103,13 +103,19 @@ export class Team extends EventEmitter implements TeamPort {
   sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message {
     const names = this.characters().map((c) => c.name);
     if (to !== USER && to !== BROADCAST && !names.includes(to)) throw new Error(`no character named ${to}. Team: ${names.join(', ')}.`);
-    const key = this.pairKey(from, to, ticketId);
+    const key = this.pairKey(projectId, from, to);
     if (key && this.paused.has(key)) {
       throw new Error(`you and ${from === to ? from : [from, to].find((n) => n !== from)} are paused after ${LOOP_LIMIT} messages without progress. The user was alerted; wait for them.`);
     }
     const run = this.runs.get(projectId);
     if (run && to === run.lead && run.helpers.includes(from)) run.sent.add(from);
     const m = this.store.addMessage({ projectId, ticketId, from, to, text });
+    // Count before delivering: the message that trips the loop guard is kept in the chat but not delivered.
+    if (key && this.countChatter(projectId, key, from, to, ticketId)) {
+      const held = this.store.getMessage(m.id)!;
+      this.emit('message', held);
+      return held;
+    }
     const delivered: number[] = [];
     if (to === BROADCAST) {
       for (const s of this.store.listSessions(projectId)) {
@@ -131,7 +137,6 @@ export class Team extends EventEmitter implements TeamPort {
     if (delivered.length && to !== BROADCAST) this.store.markRead([m.id]);
     const stored = this.store.getMessage(m.id)!;
     this.emit('message', stored);
-    if (key) this.countChatter(projectId, key, from, to);
     return stored;
   }
 
@@ -520,25 +525,27 @@ export class Team extends EventEmitter implements TeamPort {
       .flatMap((p) => p.features.filter((_, i) => !(p.picked ?? []).includes(i)).map((f) => f.title));
   }
 
-  private pairKey(from: string, to: string, ticketId?: number): string | null {
+  /** One loop-guard counter per pair of agents in a project, whatever tickets they name. */
+  private pairKey(projectId: number, from: string, to: string): string | null {
     if ([from, to].some((n) => n === USER || n === BROADCAST)) return null;
-    return `${ticketId ?? 0}:${[from, to].sort().join('|')}`;
+    return `${projectId}:${[from, to].sort().join('|')}`;
   }
 
-  private countChatter(projectId: number, key: string, a: string, b: string): void {
+  /** Counts a message between two agents; at the limit it pauses both, alerts the user and returns true. */
+  private countChatter(projectId: number, key: string, a: string, b: string, ticketId?: number): boolean {
     const n = (this.chatter.get(key) ?? 0) + 1;
     this.chatter.set(key, n);
-    if (n < LOOP_LIMIT) return;
+    if (n < LOOP_LIMIT) return false;
     this.chatter.delete(key);
     this.paused.add(key);
-    const sessions = [a, b].map((name) => this.sessionOf(projectId, name, Number(key.split(':')[0]) || undefined)).filter((s): s is Session => !!s);
+    const sessions = [a, b].map((name) => this.sessionOf(projectId, name)).filter((s): s is Session => !!s);
     for (const s of sessions) void this.mgr.stop(s.id);
     const [x, y] = [a, b].sort();
     const text = `${x} and ${y} exchanged ${LOOP_LIMIT} messages without editing or running anything, so both are paused. Read the team chat, then resume them or message either one.`;
     const sessionIds = sessions.map((s) => s.id);
     this.emit('alert', { projectId, text, sessionIds });
-    const ticketId = Number(key.split(':')[0]) || null;
-    this.addItem({ projectId, kind: 'alert', sessionIds, ticketId, text });
+    this.addItem({ projectId, kind: 'alert', sessionIds, ticketId: ticketId ?? null, text });
+    return true;
   }
 
   /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
