@@ -63,6 +63,8 @@ export class Team extends EventEmitter implements TeamPort {
   private paused = new Set<string>();
   /** The last thing each session said, to quote when a reviewer or QA stops without a verdict. */
   private lastSaid = new Map<number, string>();
+  /** Reviewer app runs, as "<ticket>:<round>" (spec §21: the reviewer runs it; a restart asks for a new run). */
+  readonly reviewerRan = new Set<string>();
   // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
   private runs = new Map<number, {
     question: string; lead: string; helpers: string[]; sessionIds: number[];
@@ -590,10 +592,9 @@ export class Team extends EventEmitter implements TeamPort {
     // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
     const scratch = path.join(this.o.home, 'tmp', String(p.id));
     const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch] } });
-    if (ctx.role === 'dev') {
-      const t = this.store.getTicket(ctx.ticketId!)!;
-      this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
-    }
+    const t = this.store.getTicket(ctx.ticketId!)!;
+    if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
+    if (ctx.role === 'reviewer') this.reviewerRan.add(`${t.id}:${t.round}`);
     return url;
   }
 

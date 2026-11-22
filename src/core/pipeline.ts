@@ -114,6 +114,9 @@ export class Pipeline {
     if (t.status !== expected) throw new Error(`#${t.id} isn't waiting for ${step === 'review' ? 'a review' : 'QA'} right now.`);
     const p = team.store.getProject(t.projectId)!;
     const proofs = listProof(evidenceDir(this.o.home, t, step));
+    if (step === 'review' && p.devCommand && team.browser && !team.reviewerRan.has(`${t.id}:${t.round}`)) {
+      throw new Error('Run the app first (start_app) and look at the change, then review.');
+    }
     if (step === 'qa' && team.browser && !proofs.some((x) => x.kind === 'image')) {
       throw new Error('Attach proof: screenshots of key passes and every failure.');
     }
