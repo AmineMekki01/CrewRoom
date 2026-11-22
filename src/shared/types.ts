@@ -54,6 +54,10 @@ export interface Ticket {
   qa: string | null;
   failures: number;
   verdicts: Verdict[];
+  /** Goes up each time the dev's work goes to review. */
+  round: number;
+  /** The round in which the dev last started the app. */
+  appRound: number;
   createdAt: number;
   updatedAt: number;
 }

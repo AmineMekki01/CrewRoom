@@ -6,7 +6,7 @@ const project: Project = { id: 1, path: '/p/app', name: 'app', createdAt: 0, def
 const ticket: Ticket = {
   id: 7, projectId: 1, title: 'Search', spec: 'Add search', acceptance: ['filters notes'], dependsOn: [], assignee: 'Amine',
   status: 'in_progress', notes: '', branch: 'swarm/7-search', worktree: '/w/7', port: 4100, createdAt: 0, updatedAt: 0,
-  issue: null, pr: null, reviewer: null, qa: null, failures: 0, verdicts: [],
+  issue: null, pr: null, reviewer: null, qa: null, failures: 0, verdicts: [], round: 1, appRound: 0,
 };
 
 test('dev prompt has personality, ticket checklist, branch and roster', () => {
