@@ -66,6 +66,12 @@ export class SessionManager extends EventEmitter {
 
   /** Sends to the live session, opening it if needed; parks the text when no account has room. */
   private dispatch(sessionId: number, text: string): boolean {
+    // A turn is about to start: if the session's account is no longer usable (cap lowered, switched off), move first.
+    const accountId = this.store.getSession(sessionId)?.accountId;
+    if (this.opts.accounts && accountId != null && this.live.has(sessionId) && !this.opts.accounts.usable(accountId)) {
+      this.live.get(sessionId)!.close();
+      this.live.delete(sessionId);
+    }
     let live: Live;
     try {
       live = this.live.get(sessionId) ?? this.open(sessionId);

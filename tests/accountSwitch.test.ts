@@ -140,3 +140,16 @@ test('a missing transcript starts fresh on the new account with a handoff', asyn
   expect(sent).toContain('The secret word is pelican.');
   expect(sent.endsWith('next')).toBe(true);
 });
+
+test('a cap lowered while a session sits idle moves it before its next turn starts', async () => {
+  const c = switchSetup();
+  const { s, f } = await running(c);
+  f.opts.onEvent(turnDone());
+  expect(f.close).not.toHaveBeenCalled();
+  c.accounts.update(c.a2.id, { cap: 10 });
+  c.mgr.send(s.id, 'next');
+  expect(f.close).toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalledWith('next');
+  expect(c.opened[1].opts.resumeId).toBe('n1');
+  expect(c.opened[1].send).toHaveBeenCalledWith('next');
+});
