@@ -208,7 +208,7 @@ export class Team extends EventEmitter implements TeamPort {
     for (const id of run?.sessionIds ?? []) if (id !== sessionId) this.mgr.close(id);
     this.runs.delete(projectId);
     this.emit('proposal', p);
-    this.addItem({ projectId, kind: 'plan', sessionIds: [sessionId],
+    this.addItem({ projectId, kind: 'proposal', sessionIds: [sessionId],
       text: `${lead} proposed ${features.length} feature${features.length === 1 ? '' : 's'}. Pick the ones to build.` });
     return p;
   }
@@ -229,7 +229,7 @@ export class Team extends EventEmitter implements TeamPort {
       ...(note?.trim() ? [`\nNote from the user: ${note.trim()}`] : []),
     ].join('\n');
     this.emit('proposal', this.store.closeProposal(proposalId, 'accepted', picked));
-    this.resolveWhere((i) => i.projectId === p.projectId && i.kind === 'plan' && i.text.includes('feature'));
+    this.resolveWhere((i) => i.projectId === p.projectId && i.kind === 'proposal');
     return this.startPlan(p.projectId, p.lead, spec);
   }
 
@@ -237,7 +237,7 @@ export class Team extends EventEmitter implements TeamPort {
     const p = this.store.getProposal(proposalId);
     if (!p || p.status !== 'open') return;
     this.emit('proposal', this.store.closeProposal(proposalId, 'dismissed'));
-    this.resolveWhere((i) => i.projectId === p.projectId && i.kind === 'plan' && i.text.includes('feature'));
+    this.resolveWhere((i) => i.projectId === p.projectId && i.kind === 'proposal');
   }
 
   startPlan(projectId: number, lead: string, spec: string): Session {
@@ -301,6 +301,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
   async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string): Promise<Ticket> {
     const t = this.ticket(ticketId);
+    if (t.status === status) return t; // repeated call: nothing new to tell the user
     if (status === 'in_review') {
       const p = this.project(t.projectId);
       if (!t.worktree || !p.defaultBranch) throw new Error('this ticket has no worktree');
@@ -313,6 +314,7 @@ export class Team extends EventEmitter implements TeamPort {
     const updated = this.store.updateTicket(ticketId, { status, notes });
     this.emit('ticket', updated);
     const s = this.store.sessionForTicket(ticketId);
+    this.resolveTicketItems(ticketId);
     if (status === 'blocked') this.alertBlocked(updated);
     else this.addItem({ projectId: t.projectId, kind: 'review', sessionIds: s ? [s.id] : [], ticketId,
       text: `#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.` });
@@ -335,7 +337,7 @@ export class Team extends EventEmitter implements TeamPort {
       // The merge is done: record it before any cleanup, so a cleanup error can never undo it.
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
-      this.resolveWhere((i) => i.ticketId === t.id && i.kind === 'review');
+      this.resolveTicketItems(t.id);
       const s = this.store.sessionForTicket(t.id);
       try {
         if (s) this.mgr.close(s.id);
@@ -355,7 +357,7 @@ export class Team extends EventEmitter implements TeamPort {
   private sendBackForConflict(t: Ticket, p: Project, files: string[]): Error {
     const list = files.join(', ');
     this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', notes: `Sent back: conflicts with ${p.defaultBranch} in ${list}.` }));
-    this.resolveWhere((i) => i.ticketId === t.id && i.kind === 'review');
+    this.resolveTicketItems(t.id);
     const s = this.store.sessionForTicket(t.id);
     if (s) {
       this.mgr.deliver(s.id, 'Crewroom', `${p.defaultBranch} changed and your branch now conflicts with it in ${list}. ` +

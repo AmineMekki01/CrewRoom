@@ -36,7 +36,7 @@ test('propose_features stores a ranked proposal and stops the helpers', async ()
   expect(team.listProposals(projectId)).toEqual([expect.objectContaining({ id: p.id, question: 'q', features: feats, status: 'open' })]);
   expect(opened[1].close).toHaveBeenCalled();
   expect(opened[2].close).toHaveBeenCalled();
-  expect(team.inbox(projectId)).toEqual([expect.objectContaining({ kind: 'plan', text: expect.stringMatching(/Lea proposed 3 features/) })]);
+  expect(team.inbox(projectId)).toEqual([expect.objectContaining({ kind: 'proposal', text: expect.stringMatching(/Lea proposed 3 features/) })]);
 });
 
 test('acceptProposal turns the picked features into a plan run', async () => {

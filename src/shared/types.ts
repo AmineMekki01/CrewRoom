@@ -88,7 +88,7 @@ export interface CharacterError { file: string; message: string }
 /** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
 export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
 
-export type InboxKind = 'question' | 'alert' | 'plan' | 'review' | 'permission';
+export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission';
 
 /** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
 export interface InboxItem {

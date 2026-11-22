@@ -83,7 +83,7 @@ function setup(): SessionManager {
   // Only things that need the user notify (spec §11); agent chat never does.
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', review: 'Ready to merge', permission: 'Permission needed',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed',
   };
   function notify(item: InboxItem): void {
     if (!Notification.isSupported() || process.env.CREWROOM_SMOKE) return;

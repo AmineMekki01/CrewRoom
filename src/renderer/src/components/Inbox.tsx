@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { InboxItem } from '../../../shared/types';
 
-const LABEL: Record<InboxItem['kind'], string> = { question: 'Question', alert: 'Alert', plan: 'Plan', review: 'Ready to merge', permission: 'Permission' };
+const LABEL: Record<InboxItem['kind'], string> = { question: 'Question', alert: 'Alert', plan: 'Plan', proposal: 'Ideas', review: 'Ready to merge', permission: 'Permission' };
 
 function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (a: string) => void }) {
   const [text, setText] = useState('');

@@ -228,7 +228,7 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 .inbox-item .row-actions { flex-wrap: wrap; }
 .inbox-answer { display: flex; flex-wrap: wrap; gap: 6px; }
 .inbox-answer input { flex: 1; min-width: 120px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-small); padding: 4px 8px; }
-.tag.question, .tag.plan, .tag.permission { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); margin-left: 0; }
+.tag.question, .tag.plan, .tag.proposal, .tag.permission { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); margin-left: 0; }
 .tag.alert { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); margin-left: 0; }
 .tag.review { margin-left: 0; }
 
