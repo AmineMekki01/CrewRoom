@@ -3,7 +3,8 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
-import { deniedGitCommand, devSandbox } from './guard';
+import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
+import { Pipeline, QA_PORT_OFFSET, scratchDir as scratchFor } from './pipeline';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
@@ -18,7 +19,12 @@ const MAX_SLOTS = 50;
 // Claude Code's own cross-session tools reach every Claude session on the machine: crew agents talk through the crew tools only.
 const NO_CROSS_SESSION = ['SendMessage', 'ListAgents'];
 const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_SESSION];
-const ACTIVE: Ticket['status'][] = ['in_progress', 'in_review', 'blocked'];
+// Tickets holding a port and worktree.
+const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa', 'ready_to_merge', 'blocked'];
+// Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work).
+const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa'];
+// Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
+const PLAYWRIGHT = { type: 'stdio' as const, command: 'npx', args: ['-y', '@playwright/mcp@0.0.86', '--isolated', '--headless', '--browser', 'chrome'] };
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
@@ -52,10 +58,13 @@ export class Team extends EventEmitter implements TeamPort {
   readonly github: GitHub;
   readonly apps: AppRunner;
 
-  constructor(public store: Store, private mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner }) {
+  readonly pipeline: Pipeline;
+
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
+    this.pipeline = new Pipeline(this, { home: o.home });
     mgr.on('event', (se: StoredEvent) => this.watch(se));
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
@@ -365,6 +374,7 @@ export class Team extends EventEmitter implements TeamPort {
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
+      if (p.githubRepo) return this.pipeline.devDone(ticketId, notes);
     }
     const updated = this.store.updateTicket(ticketId, { status, notes });
     this.emit('ticket', updated);
@@ -482,7 +492,8 @@ export class Team extends EventEmitter implements TeamPort {
     for (const i of this.store.openInbox()) if (i.kind === 'permission') this.store.resolveInbox(i.id);
   }
 
-  private blockTicket(id: number, notes: string): void {
+  /** @internal used by the pipeline */
+  blockTicket(id: number, notes: string): void {
     const t = this.store.updateTicket(id, { status: 'blocked', notes });
     this.emit('ticket', t);
     this.alertBlocked(t);
@@ -495,11 +506,13 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** A ticket's state changed: its open review and alert items no longer apply. */
-  private resolveTicketItems(ticketId: number): void {
+  /** @internal used by the pipeline */
+  resolveTicketItems(ticketId: number): void {
     this.resolveWhere((i) => i.ticketId === ticketId && (i.kind === 'review' || i.kind === 'alert'));
   }
 
-  private addItem(i: Parameters<Store['addInbox']>[0]): InboxItem {
+  /** @internal used by the pipeline */
+  addItem(i: Parameters<Store['addInbox']>[0]): InboxItem {
     const item = this.store.addInbox(i);
     this.emit('inbox', item);
     return item;
@@ -531,6 +544,31 @@ export class Team extends EventEmitter implements TeamPort {
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
     }
+    if (s.role === 'reviewer' && ticket?.worktree) {
+      const tmpDir = scratchFor(this.o.home, ticket, '-review');
+      fs.mkdirSync(tmpDir, { recursive: true });
+      return {
+        cwd: ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        sandbox: reviewSandbox({ worktree: ticket.worktree, tmpDir }), additionalDirectories: [tmpDir],
+        preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
+        env: { TMPDIR: tmpDir },
+      };
+    }
+    if (s.role === 'qa' && ticket && s.cwd) {
+      const tmpDir = scratchFor(this.o.home, ticket, '-qa');
+      fs.mkdirSync(tmpDir, { recursive: true });
+      const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
+      return {
+        cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
+        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches }),
+        additionalDirectories: [tmpDir],
+        preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
+        disallowedTools: NO_CROSS_SESSION,
+        env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir },
+        mcpServers: { ...mcpServers, playwright: PLAYWRIGHT },
+        allowedTools: ['mcp__playwright'],
+      };
+    }
     if (ticket?.worktree) {
       // A scratch folder outside the worktree, so quick checks never end up in the commit.
       const tmpDir = scratchDir!;
@@ -549,7 +587,7 @@ export class Team extends EventEmitter implements TeamPort {
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
         env,
-        mcpServers,
+        ...(p.githubRepo ? { mcpServers: { ...mcpServers, playwright: PLAYWRIGHT }, allowedTools: ['mcp__playwright'] } : { mcpServers }),
       };
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.
@@ -564,7 +602,7 @@ export class Team extends EventEmitter implements TeamPort {
 
   private hasActiveWork(s: Session): boolean {
     if (this.runs.get(s.projectId)?.sessionIds.includes(s.id)) return true; // part of a live Improve run
-    return s.ticketId != null && this.store.getTicket(s.ticketId)?.status === 'in_progress';
+    return s.ticketId != null && BUSY.includes(this.store.getTicket(s.ticketId)?.status as Ticket['status']);
   }
 
   /** Titles of features proposed before and not picked, so ideation doesn't repeat them blindly. */
@@ -622,7 +660,9 @@ export class Team extends EventEmitter implements TeamPort {
     const merged = new Set(tickets.filter((t) => t.status === 'merged').map((t) => t.id));
     for (const t of tickets.filter((x) => x.status === 'approved')) {
       tickets = this.store.listTickets(projectId);
-      if (tickets.filter((x) => x.status === 'in_progress').length >= p.maxConcurrent) return;
+      // Without GitHub, in_review means "waiting for the user's merge", not agent work.
+      const busy = tickets.filter((x) => BUSY.includes(x.status) && (p.githubRepo || x.status !== 'in_review')).length;
+      if (busy >= p.maxConcurrent) return;
       if (!t.dependsOn.every((dep) => merged.has(dep))) continue;
       await this.startTicket(p, t, tickets);
     }
@@ -683,7 +723,8 @@ export class Team extends EventEmitter implements TeamPort {
     return p;
   }
 
-  private lock(projectId: number): GitLock {
+  /** @internal used by the pipeline */
+  lock(projectId: number): GitLock {
     let l = this.locks.get(projectId);
     if (!l) this.locks.set(projectId, (l = new GitLock()));
     return l;

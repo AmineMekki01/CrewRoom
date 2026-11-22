@@ -11,8 +11,10 @@ Do not edit any files: you plan, the devs build. The user reviews and approves y
 - Commit your work on your branch. Never push, never touch other branches: Crewroom handles that.
 - Use send_message for direct messages to teammates when your work touches theirs (avoid "all").
 - Use ask_human when you need a decision from the user.
+- Use start_app to run the app on your own port and try your change yourself (and the browser tools when you have them).
 - When everything is committed and tested, call update_ticket with status in_review and a short summary of
-  what you built and how you tested it. If you are stuck, call update_ticket with status blocked and say why.`,
+  what you built and how you tested it. On GitHub projects Crewroom then pushes your branch, opens the PR, and a
+  reviewer and QA check it; if they ask for changes you get their notes as a message. If you are stuck, call update_ticket with status blocked and say why.`,
   ideator: `You lead an Improve run: the user asked an open question about making the app better. Explore the app and the
 code yourself, and collect ideas your helpers send you as messages (wait for them: their ideas arrive as messages).
 Then merge everything into one ranked list and call the propose_features tool exactly once. For each feature give the

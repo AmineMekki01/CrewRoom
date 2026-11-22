@@ -83,3 +83,17 @@ export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir
     },
   };
 }
+
+/**
+ * Sandbox for a reviewer: it may read everything and run read-only commands without asking, but write only its
+ * scratch folder. The worktree it reviews is denied explicitly, because Claude Code makes the working folder writable.
+ */
+export function reviewSandbox(o: { worktree: string; tmpDir: string }): SandboxSettings {
+  return {
+    enabled: true,
+    autoAllowBashIfSandboxed: true,
+    allowUnsandboxedCommands: false,
+    network: { allowedDomains: [] },
+    filesystem: { allowWrite: [o.tmpDir], denyWrite: [o.worktree] },
+  };
+}

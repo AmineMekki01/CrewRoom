@@ -171,8 +171,9 @@ export class Store {
     return this.getSession(id)!;
   }
 
-  sessionForTicket(ticketId: number): Session | undefined {
-    const r = this.db.prepare('SELECT * FROM sessions WHERE ticket_id = ? ORDER BY id DESC LIMIT 1').get(ticketId) as Row | undefined;
+  /** The newest session of a ticket in a role (the dev by default; reviewer and QA sessions share the ticket). */
+  sessionForTicket(ticketId: number, role: Role = 'dev'): Session | undefined {
+    const r = this.db.prepare('SELECT * FROM sessions WHERE ticket_id = ? AND role = ? ORDER BY id DESC LIMIT 1').get(ticketId, role) as Row | undefined;
     return r && toSession(r);
   }
 
