@@ -189,3 +189,19 @@ test('a missing worktree after restart blocks the ticket', async () => {
   again.team.recover();
   expect(again.store.getTicket(a.id)).toMatchObject({ status: 'blocked', notes: expect.stringMatching(/worktree missing/) });
 });
+
+test('a cleanup failure after a successful merge still marks the ticket merged', async () => {
+  const { team, store, proj, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  commitIn(store.getTicket(a.id)!.worktree!, 'a.txt');
+  await team.setTicketStatus(a.id, 'in_review', 'done', 'Amine');
+  const spy = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw Object.assign(new Error('ENOTEMPTY: directory not empty'), { code: 'ENOTEMPTY' }); });
+  try {
+    expect(await team.merge(a.id)).toMatchObject({ status: 'merged', worktree: null, port: null });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(fs.existsSync(path.join(proj, 'a.txt'))).toBe(true);
+});

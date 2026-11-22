@@ -121,15 +121,22 @@ export class Team extends EventEmitter implements TeamPort {
     const t = this.ticket(ticketId);
     if (t.status !== 'in_review') throw new Error('Only tickets waiting for review can be merged.');
     const p = this.project(t.projectId);
-    await this.lock(p.id).run(async () => {
+    const merged = await this.lock(p.id).run(async () => {
       await mergeBranch(p.path, t.branch!, p.defaultBranch!);
+      // The merge is done: record it before any cleanup, so a cleanup error can never undo it.
+      const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
+      this.emit('ticket', done);
       const s = this.store.sessionForTicket(t.id);
-      if (s) this.mgr.close(s.id);
-      await removeWorktree(p.path, t.worktree!, t.branch!);
-      fs.rmSync(path.join(this.o.home, 'tmp', String(p.id), String(t.id)), { recursive: true, force: true });
+      try {
+        if (s) this.mgr.close(s.id);
+        await removeWorktree(p.path, t.worktree!, t.branch!);
+        // ponytail: best effort; the closing agent process may still be writing here. Leftovers are harmless scratch files.
+        fs.rmSync(path.join(this.o.home, 'tmp', String(p.id), String(t.id)), { recursive: true, force: true, maxRetries: 3 });
+      } catch (e) {
+        console.error(`cleanup after merging #${t.id} failed:`, (e as Error).message);
+      }
+      return done;
     });
-    const merged = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
-    this.emit('ticket', merged);
     void this.tick(p.id);
     return merged;
   }
