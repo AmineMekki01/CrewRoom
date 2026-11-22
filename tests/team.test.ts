@@ -292,3 +292,12 @@ test('abandon removes the worktree and branch and frees dependents', async () =>
   expect(store.getTicket(b.id)).toMatchObject({ dependsOn: [], status: 'in_progress' });
   expect(devSessions(opened)).toHaveLength(2);
 });
+
+test('the lead learns whether the repo has browser tests', async () => {
+  const { team, opened, proj, projectId } = await setup();
+  team.startPlan(projectId, 'Lea', 'x');
+  expect(opened.at(-1)!.opts.systemPromptAppend).toContain('no browser tests yet');
+  fs.writeFileSync(path.join(proj, 'package.json'), JSON.stringify({ devDependencies: { '@playwright/test': '1.50.0' } }));
+  team.startPlan(projectId, 'Lea', 'y');
+  expect(opened.at(-1)!.opts.systemPromptAppend).not.toContain('no browser tests yet');
+});

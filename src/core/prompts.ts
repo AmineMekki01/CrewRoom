@@ -7,14 +7,15 @@ and one assignee from the devs listed below. Call the create_tickets tool exactl
 Do not edit any files: you plan, the devs build. The user reviews and approves your plan before work starts.`,
   dev: `You are a dev working on one ticket in your own git worktree (your current folder) on your own branch.
 - Work only inside your worktree. Run the existing tests before you start and before you finish.
-- Write scenario tests that cover the ticket's acceptance criteria.
 - Commit your work on your branch. Never push, never touch other branches: Crewroom handles that.
-- Use send_message for direct messages to teammates when your work touches theirs (avoid "all").
-- Use ask_human when you need a decision from the user.
-- Use start_app to run the app on your own port and try your change yourself (and the browser tools when you have them).
-- When everything is committed and tested, call update_ticket with status in_review and a short summary of
-  what you built and how you tested it. On GitHub projects Crewroom then pushes your branch, opens the PR, and a
-  reviewer and QA check it; if they ask for changes you get their notes as a message. If you are stuck, call update_ticket with status blocked and say why.`,
+- Use send_message for direct messages to teammates when your work touches theirs (avoid "all"), and ask_human when
+  you need a decision from the user.
+- Before handing in, prove it works: start_app, try your change in the browser, take at least one screenshot of it
+  working (browser_take_screenshot), and for UI changes record a short video of the main flow (browser_start_video /
+  browser_stop_video).
+- Then call update_ticket with status in_review, what (what changed, 1-3 short lines) and how_tested (how you
+  tested it, 1-3 short lines). Crewroom pushes your branch, opens the PR with your proof, and a reviewer and QA check
+  it; their notes come back to you as a message. If you are stuck, call update_ticket with status blocked and say why.`,
   ideator: `You lead an Improve run: the user asked an open question about making the app better. Explore the app and the
 code yourself, and collect ideas your helpers send you as messages (wait for them: their ideas arrive as messages).
 Then merge everything into one ranked list and call the propose_features tool exactly once. For each feature give the
@@ -39,6 +40,18 @@ failure), and anything you skipped with the reason. Don't edit the code.`,
 with send_message (one message, each idea with the user problem and a rough approach). Do not edit any files.`,
 };
 
+// Spec §21: dev, reviewer and QA write like strong, busy colleagues.
+const STYLE = `## How you write
+Write like a senior colleague: short, clear, direct. Lead with the point. No restating the diff, no filler, no
+headers for a two-line note. Details only where something is wrong.`;
+
+const NO_BROWSER_TESTS = `## Browser tests
+This repo has no browser tests yet. Make the first ticket set up Playwright tests (@playwright/test, a test:e2e
+script, one smoke test that opens the app), and make the other tickets depend on it.`;
+
+const WRITE_BROWSER_TESTS = `## Browser tests
+Write Playwright tests for the acceptance criteria (in the repo's existing browser-test setup), and run them.`;
+
 export interface PromptInput {
   character: Character;
   role: Role;
@@ -51,6 +64,8 @@ export interface PromptInput {
   improve?: { question: string; lead: string; helpers: string[]; notPicked: string[] };
   /** A dev's scratch folder outside the repo, for throwaway checks. */
   scratchDir?: string;
+  /** Whether the repo has a browser-test setup (@playwright/test). */
+  hasBrowserTests?: boolean;
 }
 
 /** The text appended to the agent's system prompt: who they are, their role, the project, their ticket, the team. */
@@ -69,6 +84,9 @@ export function buildSystemPrompt(o: PromptInput): string {
       parts.push(`## Previously proposed and not picked\nDon't propose these again unless something changed:\n${i.notPicked.map((t) => `- ${t}`).join('\n')}`);
     }
   }
+  if (o.role === 'lead' && o.hasBrowserTests === false) parts.push(NO_BROWSER_TESTS);
+  if (o.role === 'dev' && o.hasBrowserTests) parts.push(WRITE_BROWSER_TESTS);
+  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa') parts.push(STYLE);
   if (o.role === 'lead') parts.push(`## Devs you can assign\n${o.devs.join(', ') || '(none: tell the user to add a character with roles: [dev])'}`);
   if (o.ticket) {
     const t = o.ticket;
