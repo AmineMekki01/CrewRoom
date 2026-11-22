@@ -18,7 +18,8 @@ const PORT_BASE = 4100;
 const PORT_STEP = 10;
 const MAX_SLOTS = 50;
 // Claude Code's own cross-session tools reach every Claude session on the machine: crew agents talk through the crew tools only.
-const NO_CROSS_SESSION = ['SendMessage', 'ListAgents'];
+// The user's personal Playwright plugin asks permission on every step; crew agents use Crewroom's own browser server.
+const NO_CROSS_SESSION = ['SendMessage', 'ListAgents', 'mcp__plugin_playwright_playwright'];
 const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_SESSION];
 // Tickets holding a port and worktree.
 const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa', 'ready_to_merge', 'blocked'];
@@ -27,8 +28,8 @@ const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 
 // Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
 // ponytail: browser found once per app run; restart Crewroom after installing one.
 const BROWSER = findBrowser();
-const browserTools = (): { mcpServers: Record<string, ReturnType<typeof playwrightServer>>; allowedTools: string[] } | null =>
-  BROWSER ? { mcpServers: { playwright: playwrightServer(BROWSER) }, allowedTools: ['mcp__playwright'] } : null;
+const browserTools = (ticketId: number): { mcpServers: Record<string, ReturnType<typeof playwrightServer>>; allowedTools: string[] } | null =>
+  BROWSER ? { mcpServers: { playwright: playwrightServer(BROWSER, `/tmp/crewroom-pw-${ticketId}`) }, allowedTools: ['mcp__playwright'] } : null;
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
@@ -52,6 +53,8 @@ export class Team extends EventEmitter implements TeamPort {
   /** Loop guard: messages per pair of agents (per ticket) since either did real work. */
   private chatter = new Map<string, number>();
   private paused = new Set<string>();
+  /** The last thing each session said, to quote when a reviewer or QA stops without a verdict. */
+  private lastSaid = new Map<number, string>();
   // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
   private runs = new Map<number, {
     question: string; lead: string; helpers: string[]; sessionIds: number[];
@@ -598,8 +601,8 @@ export class Team extends EventEmitter implements TeamPort {
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
         env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir },
-        mcpServers: { ...mcpServers, ...browserTools()?.mcpServers },
-        allowedTools: browserTools()?.allowedTools ?? [],
+        mcpServers: { ...mcpServers, ...browserTools(ticket.id)?.mcpServers },
+        allowedTools: browserTools(ticket.id)?.allowedTools ?? [],
       };
     }
     if (ticket?.worktree) {
@@ -620,8 +623,8 @@ export class Team extends EventEmitter implements TeamPort {
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
         env,
-        mcpServers: { ...mcpServers, ...(p.githubRepo ? browserTools()?.mcpServers : {}) },
-        allowedTools: p.githubRepo ? browserTools()?.allowedTools ?? [] : [],
+        mcpServers: { ...mcpServers, ...(p.githubRepo ? browserTools(ticket.id)?.mcpServers : {}) },
+        allowedTools: p.githubRepo ? browserTools(ticket.id)?.allowedTools ?? [] : [],
       };
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.
@@ -637,6 +640,15 @@ export class Team extends EventEmitter implements TeamPort {
   private hasActiveWork(s: Session): boolean {
     if (this.runs.get(s.projectId)?.sessionIds.includes(s.id)) return true; // part of a live Improve run
     return s.ticketId != null && BUSY.includes(this.store.getTicket(s.ticketId)?.status as Ticket['status']);
+  }
+
+  /** A reviewer or QA ended its turn while its ticket still waits on it: tell the user what it said. */
+  private checkVerdictGiven(s: Session): void {
+    const t = this.store.getTicket(s.ticketId!);
+    if (!t || t.status !== (s.role === 'reviewer' ? 'in_review' : 'in_qa')) return;
+    const said = (this.lastSaid.get(s.id) ?? '').trim().slice(0, 600);
+    this.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id, sessionIds: [s.id],
+      text: `${s.character} stopped without a verdict on #${t.id}${said ? `: "${said}"` : '.'} Open the session to answer, or message them.` });
   }
 
   /** Titles of features proposed before and not picked, so ideation doesn't repeat them blindly. */
@@ -673,9 +685,11 @@ export class Team extends EventEmitter implements TeamPort {
   /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
   private watch(se: StoredEvent): void {
     const e = se.event;
+    if (e.kind === 'assistant_text') this.lastSaid.set(se.sessionId, e.text);
     if (e.kind === 'turn_done') {
       const s = this.store.getSession(se.sessionId);
       if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
+      if ((s?.role === 'reviewer' || s?.role === 'qa') && s.ticketId != null) this.checkVerdictGiven(s);
       return;
     }
     const isWork = e.kind === 'tool_call' && WORK_TOOLS.has(e.name);
