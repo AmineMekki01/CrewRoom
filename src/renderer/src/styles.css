@@ -272,3 +272,22 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 .term-tabs button.on { color: var(--text); background: var(--sel); }
 .term-tabs .hand-back { margin-left: auto; background: var(--accent); color: var(--on-accent); }
 .event-note { align-self: center; font-style: italic; }
+
+/* Stage 3.5: proof and findings */
+.proof-row { display: flex; flex-direction: column; gap: 4px; }
+.proof-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.proof-thumb { padding: 0; border-radius: var(--r-small); overflow: hidden; width: 96px; height: 64px; background: var(--bg); }
+.proof-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.proof-video { width: 180px; border-radius: var(--r-small); border: 1px solid var(--line); background: #000; }
+.proof-lightbox { position: fixed; inset: 0; background: rgb(0 0 0 / 0.7); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; z-index: 20; cursor: zoom-out; }
+.proof-lightbox img { max-width: 90vw; max-height: 82vh; border-radius: var(--r); box-shadow: 0 8px 30px rgb(0 0 0 / 0.4); }
+.proof-lightbox .note { color: #e4e8ee; }
+.verdict-detail { display: flex; flex-direction: column; gap: 6px; }
+.findings { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.findings code { margin-right: 6px; }
+.sev { font-size: 11px; font-weight: 600; border-radius: 4px; padding: 0 6px; margin-right: 6px; }
+.sev.blocking { color: var(--bad); background: var(--bad-bg); }
+.sev.should_fix { color: var(--warn); background: var(--warn-bg); }
+.sev.nit { color: var(--muted); border: 1px solid var(--line); }
+.questions { margin: 0; padding-left: 1.2em; font-size: 13px; color: var(--muted); }
+.card-foot { flex-wrap: wrap; }

@@ -33,6 +33,8 @@ export function fakeGitHub(o: { repo?: string | null } = {}) {
     prState: (...a) => rec('prState', a, () => prStates.get(a[1] as number) ?? { state: 'OPEN', mergeable: 'UNKNOWN' }),
     mergePr: (...a) => rec('mergePr', a, () => { prStates.set(a[1] as number, { state: 'MERGED', mergeable: 'UNKNOWN' }); }),
     closePr: (...a) => rec('closePr', a, () => { prStates.set(a[1] as number, { state: 'CLOSED', mergeable: 'UNKNOWN' }); }),
+    editPr: (...a) => rec('editPr', a, () => undefined),
+    review: (...a) => rec('review', a, () => undefined),
   };
   return { gh, calls, failNext: (m: string) => failing.add(m), setPr: (pr: number, s: PrState) => prStates.set(pr, s),
     called: (m: string) => calls.filter((c) => c.method === m) };
@@ -45,7 +47,7 @@ export const git = (cwd: string, args: string[]) =>
 export interface Fake { opts: ClaudeSessionOpts; send: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }
 
 /** A real store, session manager and team on a real git repo, with fake agent sessions. */
-export async function crew(o: { github?: ReturnType<typeof fakeGitHub> } = {}) {
+export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null } = {}) {
   const proj = tmp('proj-');
   fs.writeFileSync(path.join(proj, 'App.js'), 'app');
   git(proj, ['init', '-q', '-b', 'main']);
@@ -71,7 +73,7 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub> } = {}) {
   });
   const github = o.github ?? fakeGitHub();
   const apps = new AppRunner();
-  team = new Team(store, mgr, { home, charactersDir: chars, github: github.gh, apps });
+  team = new Team(store, mgr, { home, charactersDir: chars, github: github.gh, apps, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser });
   const project = store.addProject(proj);
   await team.setupProject(project.id);
   const projectId = project.id;

@@ -4,12 +4,13 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
-import { Pipeline, QA_PORT_OFFSET, qaWorktree, scratchDir as scratchFor, type VerdictInput } from './pipeline';
+import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
 import { AppRunner, detectDevCommand } from './apps';
-import { findBrowser, playwrightServer } from './browser';
+import { findBrowser, playwrightServer, type Browser } from './browser';
+import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
 import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
@@ -19,21 +20,29 @@ const PORT_STEP = 10;
 const MAX_SLOTS = 50;
 // Claude Code's own cross-session tools reach every Claude session on the machine: crew agents talk through the crew tools only.
 // The user's personal Playwright plugin asks permission on every step; crew agents use Crewroom's own browser server.
-const NO_CROSS_SESSION = ['SendMessage', 'ListAgents', 'mcp__plugin_playwright_playwright'];
+// browser_run_code_unsafe runs arbitrary code in the (unsandboxed) browser server: crew agents never get it.
+const NO_CROSS_SESSION = ['SendMessage', 'ListAgents', 'mcp__plugin_playwright_playwright', 'mcp__playwright__browser_run_code_unsafe'];
 const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_SESSION];
 // Tickets holding a port and worktree.
 const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa', 'ready_to_merge', 'blocked'];
 // Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work).
 const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa'];
 // Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
-// ponytail: browser found once per app run; restart Crewroom after installing one.
-const BROWSER = findBrowser();
-const browserTools = (ticketId: number): { mcpServers: Record<string, ReturnType<typeof playwrightServer>>; allowedTools: string[] } | null =>
-  BROWSER ? { mcpServers: { playwright: playwrightServer(BROWSER, `/tmp/crewroom-pw-${ticketId}`) }, allowedTools: ['mcp__playwright'] } : null;
+// ponytail: browser found once per app run (see Team's constructor); restart Crewroom after installing one.
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
 const BROADCAST = 'all';
+
+/** Whether the project has a browser-test setup: @playwright/test in package.json. */
+function hasPlaywrightTests(projectPath: string): boolean {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'));
+    return !!(pkg.dependencies?.['@playwright/test'] || pkg.devDependencies?.['@playwright/test']);
+  } catch {
+    return false;
+  }
+}
 
 const issueBody = (t: Ticket) =>
   `${t.spec}\n\n## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}\n\n---\nTracked by Crewroom (ticket #${t.id}).`;
@@ -55,6 +64,8 @@ export class Team extends EventEmitter implements TeamPort {
   private paused = new Set<string>();
   /** The last thing each session said, to quote when a reviewer or QA stops without a verdict. */
   private lastSaid = new Map<number, string>();
+  /** Reviewer app runs, as "<ticket>:<round>" (spec §21: the reviewer runs it; a restart asks for a new run). */
+  readonly reviewerRan = new Set<string>();
   // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
   private runs = new Map<number, {
     question: string; lead: string; helpers: string[]; sessionIds: number[];
@@ -67,10 +78,13 @@ export class Team extends EventEmitter implements TeamPort {
 
   readonly pipeline: Pipeline;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner }) {
+  readonly browser: Browser | null;
+
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
+    this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
     mgr.on('event', (se: StoredEvent) => this.watch(se));
     mgr.on('permission', (r: PermissionRequest) => {
@@ -338,9 +352,29 @@ export class Team extends EventEmitter implements TeamPort {
       if (githubRepo !== p.githubRepo || devCommand !== p.devCommand) this.emit('project', this.store.updateProject(p.id, { githubRepo, devCommand }));
       if (githubRepo && !p.githubRepo) {
         // Tickets that were waiting for a local merge now go through the PR flow instead of getting stuck.
-        for (const t of this.store.listTickets(p.id)) if (t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, t.notes);
+        for (const t of this.store.listTickets(p.id)) if (t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, { what: t.notes || t.title, howTested: '(built before the PR flow)' });
       }
     }
+  }
+
+  /** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
+  private agentCache(): string {
+    const dir = path.join(this.o.home, 'agent-cache');
+    fs.mkdirSync(path.join(dir, 'npm'), { recursive: true });
+    return dir;
+  }
+
+  private agentCacheEnv(): Record<string, string> {
+    const dir = this.agentCache();
+    return { npm_config_cache: path.join(dir, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(dir, 'ms-playwright') };
+  }
+
+  /** The browser server for a ticket's session, saving proof to that role's folder for the current round. */
+  private browserTools(t: Ticket, role: ProofRole) {
+    if (!this.browser) return null;
+    const proofDir = evidenceDir(this.o.home, t, role);
+    fs.mkdirSync(proofDir, { recursive: true });
+    return { mcpServers: { playwright: playwrightServer(this.browser, `/tmp/crewroom-pw-${t.id}`, proofDir) }, allowedTools: ['mcp__playwright'], proofDir };
   }
 
   /** @internal Reviewer or QA for a ticket approved before those roles existed. */
@@ -393,18 +427,30 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
-  async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string): Promise<Ticket> {
+  async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string, done?: DevDone): Promise<Ticket> {
     const t = this.ticket(ticketId);
     if (t.status === status) return t; // repeated call: nothing new to tell the user
     if (status === 'in_review') {
       const p = this.project(t.projectId);
       if (!t.worktree || !p.defaultBranch) throw new Error('this ticket has no worktree');
+      // Screenshots saved with a file name land in the worktree: move them to the proof folder before checking it's clean.
+      if (p.githubRepo) await sweepProof(t.worktree, evidenceDir(this.o.home, t, 'dev'));
       const st = await branchStatus(t.worktree, p.defaultBranch, t.branch ?? undefined);
       if (st.midOperation) throw new Error('finish or abort the rebase or merge in progress first');
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
-      if (p.githubRepo) return this.pipeline.devDone(ticketId, notes);
+      if (p.githubRepo) {
+        if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
+        // Spec §21: the dev proves it works, when proof is possible (an app command and a browser).
+        if (p.devCommand && this.browser) {
+          if (t.appRound < t.round) throw new Error('Run the app first (start_app) and try your change in the browser.');
+          if (!listProof(evidenceDir(this.o.home, t, 'dev')).some((x) => x.kind === 'image')) {
+            throw new Error('Attach proof: take at least one screenshot of the feature working with browser_take_screenshot (no filename); for UI changes also record a short video (browser_start_video / browser_stop_video).');
+          }
+        }
+        return this.pipeline.devDone(ticketId, done);
+      }
     }
     const updated = this.store.updateTicket(ticketId, { status, notes });
     this.emit('ticket', updated);
@@ -558,7 +604,14 @@ export class Team extends EventEmitter implements TeamPort {
   async startApp(ctx: ToolCtx): Promise<string> {
     const { key, cwd, port, p } = this.appFor(ctx);
     if (!p.devCommand) throw new Error("the app command isn't set. Ask the user (ask_human) to set it on the Board.");
-    return (await this.apps.start(key, { cwd, command: p.devCommand, port })).url;
+    // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
+    const scratch = path.join(this.o.home, 'tmp', String(p.id));
+    const npmCache = path.join(this.agentCache(), 'npm');
+    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache } });
+    const t = this.store.getTicket(ctx.ticketId!)!;
+    if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
+    if (ctx.role === 'reviewer') this.reviewerRan.add(`${t.id}:${t.round}`);
+    return url;
   }
 
   stopApp(ctx: ToolCtx): void {
@@ -573,8 +626,9 @@ export class Team extends EventEmitter implements TeamPort {
     const t = ctx.ticketId != null ? this.store.getTicket(ctx.ticketId) : undefined;
     if (!t?.worktree || t.port == null) throw new Error('You have no ticket with a worktree to run.');
     const p = this.project(t.projectId);
-    const qa = ctx.role === 'qa';
-    return { key: `${t.id}-${qa ? 'qa' : 'dev'}`, cwd: qa ? qaWorktree(this.o.home, t) : t.worktree, port: t.port + (qa ? QA_PORT_OFFSET : 0), p };
+    if (ctx.role === 'qa') return { key: `${t.id}-qa`, cwd: qaWorktree(this.o.home, t), port: t.port + QA_PORT_OFFSET, p };
+    if (ctx.role === 'reviewer') return { key: `${t.id}-review`, cwd: reviewWorktree(this.o.home, t), port: t.port + REVIEW_PORT_OFFSET, p };
+    return { key: `${t.id}-dev`, cwd: t.worktree, port: t.port, p };
   }
 
   rosterText(projectId: number): string {
@@ -594,7 +648,10 @@ export class Team extends EventEmitter implements TeamPort {
       ? { question: run.question, lead: run.lead, helpers: run.helpers, notPicked: this.notPicked(p.id) }
       : undefined;
     const scratchDir = ticket ? path.join(this.o.home, 'tmp', String(p.id), String(ticket.id)) : undefined;
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir });
+    const hasBrowserTests = hasPlaywrightTests(p.path);
+    // Proof is only asked for when the agent can make it: an app command and a browser (devs: on GitHub projects).
+    const canProve = !!p.devCommand && !!this.browser && (s.role !== 'dev' || !!p.githubRepo);
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve });
     const mcpServers = { crew: crewServer(ctx) };
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
@@ -602,38 +659,49 @@ export class Team extends EventEmitter implements TeamPort {
     if (s.role === 'reviewer' && ticket?.worktree) {
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
       fs.mkdirSync(tmpDir, { recursive: true });
+      const dev = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
+      // A reviewer from before Stage 3.5 works in the dev's worktree: it resumes read-only (no copy of its own).
+      const ownCopy = s.cwd && s.cwd !== ticket.worktree ? s.cwd : null;
+      const own = ownCopy ? gitDirsSync(ownCopy, p.defaultBranch ?? 'main') : null;
+      const review = ownCopy ? this.browserTools(ticket, 'review') : null;
       return {
-        cwd: ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        sandbox: (() => {
-          const dirs = gitDirsSync(ticket.worktree!, p.defaultBranch ?? 'main');
-          return reviewSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own });
-        })(),
+        cwd: ownCopy ?? ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        sandbox: reviewSandbox({ worktree: ticket.worktree, ownCopy: ownCopy ?? tmpDir, ownGitDir: own?.own ?? tmpDir, tmpDir,
+          gitDir: dev.common, devGitDir: dev.own, agentCache: this.agentCache() }),
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         // A branch that never exists: the hooks then refuse every ref change from this session.
-        env: { TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-review` },
+        env: {
+          PORT: String(ticket.port! + REVIEW_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-review`,
+          ...this.agentCacheEnv(), ...(review ? { CREWROOM_PROOF_DIR: review.proofDir } : {}),
+        },
+        ...(review ? { mcpServers: { ...mcpServers, ...review.mcpServers }, allowedTools: review.allowedTools } : {}),
       };
     }
     if (s.role === 'qa' && ticket && s.cwd) {
+      const qaBrowser = this.browserTools(ticket, 'qa');
       const tmpDir = scratchFor(this.o.home, ticket, '-qa');
       fs.mkdirSync(tmpDir, { recursive: true });
       const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
       return {
         cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true }),
+        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: this.agentCache() }),
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
-        env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa` },
-        mcpServers: { ...mcpServers, ...browserTools(ticket.id)?.mcpServers },
-        allowedTools: browserTools(ticket.id)?.allowedTools ?? [],
+        env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...this.agentCacheEnv(), ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
+        mcpServers: { ...mcpServers, ...qaBrowser?.mcpServers },
+        allowedTools: qaBrowser?.allowedTools ?? [],
       };
     }
-    if (ticket?.worktree) {
+    if (s.role === 'dev' && ticket?.worktree) {
       // A scratch folder outside the worktree, so quick checks never end up in the commit.
       const tmpDir = scratchDir!;
       fs.mkdirSync(tmpDir, { recursive: true });
-      const env: Record<string, string> = { PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir };
+      const devBrowser = p.githubRepo ? this.browserTools(ticket, 'dev') : null;
+      const env: Record<string, string> = {
+        PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...this.agentCacheEnv(), ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
+      };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
       return {
         cwd: ticket.worktree,
@@ -641,14 +709,14 @@ export class Team extends EventEmitter implements TeamPort {
         permissionMode: 'acceptEdits',
         sandbox: (() => {
           const dirs = gitDirsSync(ticket.worktree!, p.defaultBranch ?? 'main');
-          return devSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches });
+          return devSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache() });
         })(),
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
         env,
-        mcpServers: { ...mcpServers, ...(p.githubRepo ? browserTools(ticket.id)?.mcpServers : {}) },
-        allowedTools: p.githubRepo ? browserTools(ticket.id)?.allowedTools ?? [] : [],
+        mcpServers: { ...mcpServers, ...devBrowser?.mcpServers },
+        allowedTools: devBrowser?.allowedTools ?? [],
       };
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.

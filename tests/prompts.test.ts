@@ -6,7 +6,7 @@ const project: Project = { id: 1, path: '/p/app', name: 'app', createdAt: 0, def
 const ticket: Ticket = {
   id: 7, projectId: 1, title: 'Search', spec: 'Add search', acceptance: ['filters notes'], dependsOn: [], assignee: 'Amine',
   status: 'in_progress', notes: '', branch: 'swarm/7-search', worktree: '/w/7', port: 4100, createdAt: 0, updatedAt: 0,
-  issue: null, pr: null, reviewer: null, qa: null, failures: 0, verdicts: [],
+  issue: null, pr: null, reviewer: null, qa: null, failures: 0, verdicts: [], round: 1, appRound: 0,
 };
 
 test('dev prompt has personality, ticket checklist, branch and roster', () => {
@@ -27,4 +27,36 @@ test('lead prompt names create_tickets and the devs', () => {
   expect(p).toContain('create_tickets');
   expect(p).toContain('Amine, Nora');
   expect(p).not.toContain('in_review');
+});
+
+const STYLE = 'Write like a senior colleague: short, clear, direct.';
+
+test('dev, reviewer and QA prompts carry the style block; the lead and helpers do not', () => {
+  for (const role of ['dev', 'reviewer', 'qa'] as const) {
+    expect(buildSystemPrompt({ character: ch('Amine'), role, project, ticket, devs: [], roster: [], hasBrowserTests: true })).toContain(STYLE);
+  }
+  expect(buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [], hasBrowserTests: true })).not.toContain(STYLE);
+});
+
+test('the lead is told to set up browser tests first when there are none', () => {
+  const p = buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [], hasBrowserTests: false });
+  expect(p).toContain('This repo has no browser tests yet. Make the first ticket set up Playwright tests');
+  expect(buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [], hasBrowserTests: true }))
+    .not.toContain('no browser tests yet');
+});
+
+test('the dev is told to write browser tests when the repo has them, and to prove it works', () => {
+  const p = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], hasBrowserTests: true });
+  expect(p).toContain('Write Playwright tests for the acceptance criteria');
+  expect(p).toMatch(/what.*how_tested/s);
+});
+
+test('agents are only asked for proof when they can make it, and told to screenshot without a file name', () => {
+  const can = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], hasBrowserTests: true, canProve: true });
+  expect(can).toContain('browser_take_screenshot (no filename)');
+  for (const role of ['dev', 'reviewer', 'qa'] as const) {
+    const cant = buildSystemPrompt({ character: ch('Amine'), role, project, ticket, devs: [], roster: [], hasBrowserTests: true, canProve: false });
+    expect(cant).not.toContain('browser_take_screenshot');
+    expect(cant).not.toContain('start_app');
+  }
 });

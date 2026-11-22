@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { crew, fakeGitHub, git } from './harness';
@@ -13,7 +14,7 @@ async function ghCrew() {
     fs.writeFileSync(path.join(wt, `${draftKey}.txt`), draftKey);
     git(wt, ['add', '-A']);
     git(wt, ['commit', '-qm', `work ${draftKey}`]);
-    await c.team.setTicketStatus(t.id, 'in_review', 'Built it. Tested by hand.', assignee);
+    await c.team.setTicketStatus(t.id, 'in_review', '', assignee, { what: 'Built it.', howTested: 'Tested by hand.' });
     return c.store.getTicket(t.id)!;
   };
   const sessionOf = (ticketId: number, role: string) =>
@@ -24,10 +25,15 @@ async function ghCrew() {
 
 const reviewer = (c: any, t: any) => {
   const s = c.sessionOf(t.id, 'reviewer');
+  c.team.reviewerRan.add(`${t.id}:${c.store.getTicket(t.id).round}`); // as if the reviewer ran the app
   return { sessionId: s.id, character: s.character, role: 'reviewer' as const };
 };
 const qa = (c: any, t: any) => {
   const s = c.sessionOf(t.id, 'qa');
+  const t2 = c.store.getTicket(t.id);
+  const dir = path.join(c.home, 'evidence', String(t2.projectId), String(t2.id), `r${t2.round}-qa`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'qa-pass.png'), 'png');
   return { sessionId: s.id, character: s.character, role: 'qa' as const };
 };
 
@@ -37,10 +43,10 @@ test('dev done pushes, opens a PR that closes the issue, and starts the reviewer
   expect(c.github.called('pushBranch')).toEqual([{ method: 'pushBranch', args: [c.proj, t.branch] }]);
   const [pr] = c.github.called('createPr');
   expect(pr.args[1]).toMatchObject({ head: t.branch, base: 'main', title: 'Ticket a' });
-  expect((pr.args[1] as any).body).toMatch(/Built it[\s\S]*## Acceptance criteria[\s\S]*- \[ \] works[\s\S]*Closes #\d+/);
+  expect((pr.args[1] as any).body).toMatch(/## What changed\nBuilt it[\s\S]*## Acceptance criteria[\s\S]*- \[ \] works[\s\S]*Closes #\d+/);
   expect(t).toMatchObject({ status: 'in_review', pr: expect.any(Number) });
   const r = c.sessionOf(t.id, 'reviewer')!;
-  expect(r).toMatchObject({ character: 'Lea', cwd: t.worktree });
+  expect(r).toMatchObject({ character: 'Lea', cwd: expect.stringMatching(/-review$/) });
   const ro = c.opened.at(-1)!.opts;
   expect(ro.disallowedTools).toEqual(expect.arrayContaining(['Write', 'Edit']));
   expect(ro.sandbox!.filesystem!.denyWrite).toContain(t.worktree);
@@ -94,7 +100,7 @@ test('second round force-pushes and reuses the PR', async () => {
   fs.writeFileSync(path.join(t.worktree!, 'fix.txt'), 'fix');
   git(t.worktree!, ['add', '-A']);
   git(t.worktree!, ['commit', '-qm', 'fix']);
-  await c.team.setTicketStatus(t.id, 'in_review', 'Fixed.', 'Amine');
+  await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Fixed.', howTested: 'checked' });
   expect(c.github.called('createPr')).toHaveLength(1);
   expect(c.github.called('pushBranch')).toHaveLength(2);
   expect(c.store.getTicket(t.id)!.status).toBe('in_review');
@@ -109,7 +115,7 @@ test('three failures block the ticket and alert', async () => {
       fs.writeFileSync(path.join(t.worktree!, `r${i}.txt`), 'x');
       git(t.worktree!, ['add', '-A']);
       git(t.worktree!, ['commit', '-qm', `r${i}`]);
-      await c.team.setTicketStatus(t.id, 'in_review', 'again', 'Amine');
+      await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'again', howTested: 'checked' });
       t = c.store.getTicket(t.id)!;
     }
   }
@@ -149,8 +155,8 @@ test('only the assigned reviewer, at the review step, can give a review verdict'
 
 test('dev and QA run the real app on their own ports from their own folders', async () => {
   const c = await ghCrew();
-  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
   let t = await c.done();
+  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
   t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
   const q = c.sessionOf(t.id, 'qa')!;
   const base = { team: c.team, projectId: c.projectId, ticketId: t.id };
@@ -288,7 +294,7 @@ async function blockAfterThree(c: Awaited<ReturnType<typeof ghCrew>>) {
       fs.writeFileSync(path.join(t.worktree!, `r${i}.txt`), 'x');
       git(t.worktree!, ['add', '-A']);
       git(t.worktree!, ['commit', '-qm', `r${i}`]);
-      await c.team.setTicketStatus(t.id, 'in_review', 'again', 'Amine');
+      await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'again', howTested: 'checked' });
       t = c.store.getTicket(t.id)!;
     }
   }
@@ -329,7 +335,7 @@ test('a closed PR is replaced by a new one on the next round', async () => {
   fs.writeFileSync(path.join(t.worktree!, 'again.txt'), 'x');
   git(t.worktree!, ['add', '-A']);
   git(t.worktree!, ['commit', '-qm', 'again']);
-  await c.team.setTicketStatus(t.id, 'in_review', 'Second try.', 'Amine');
+  await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Second try.', howTested: 'checked' });
   const after = c.store.getTicket(t.id)!;
   expect(after.pr).not.toBe(t.pr);
   expect(after.status).toBe('in_review');
@@ -363,4 +369,303 @@ test('overlapping GitHub checks share one run', async () => {
   await Promise.all([c.team.pipeline.poll(), c.team.pipeline.poll(), c.team.pipeline.poll(c.projectId)]);
   expect(c.github.called('prState').length - before).toBe(1);
   expect(c.store.getTicket(t.id)!.status).toBe('ready_to_merge');
+});
+
+test('dev, reviewer and QA each get their own proof folder for the round', async () => {
+  const c = await ghCrew();
+  const outDir = (o: any) => { const a = o.opts.mcpServers.playwright.args as string[]; return a[a.indexOf('--output-dir') + 1]; };
+  const [t0] = c.team.proposePlan(c.projectId, 0, [c.draft('p')]);
+  await c.team.approvePlan(c.projectId);
+  await c.team.tick(c.projectId);
+  const dev = c.opened.find((o) => o.opts.cwd === c.store.getTicket(t0.id)!.worktree)!;
+  const base = path.join(c.home, 'evidence', String(c.projectId), String(t0.id));
+  expect(outDir(dev)).toBe(path.join(base, 'r1-dev'));
+  expect(dev.opts.env!.CREWROOM_PROOF_DIR).toBe(path.join(base, 'r1-dev'));
+  const t = await c.done('q');
+  expect(outDir(c.opened.at(-1)!)).toMatch(/r\d+-review$/);
+  await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  expect(outDir(c.opened.at(-1)!)).toMatch(/r\d+-qa$/);
+});
+
+describe('the dev proves it works', () => {
+  const PROOF_TEXT = /Attach proof: take at least one screenshot/;
+  async function started(o: { browser?: null } = {}) {
+    const c = await crew({ github: fakeGitHub({ repo: 'me/notes' }), ...o });
+    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
+    const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    const wt = c.store.getTicket(t.id)!.worktree!;
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'a');
+    git(wt, ['add', '-A']);
+    git(wt, ['commit', '-qm', 'a']);
+    const done = { what: 'Adds the × button.', howTested: 'Typed, tapped ×, list came back.' };
+    const proof = (round: number) => {
+      const d = path.join(c.home, 'evidence', String(c.projectId), String(t.id), `r${round}-dev`);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'after.png'), 'png');
+    };
+    const sessionOf = (ticketId: number, role: string) => c.store.listSessions(c.projectId).find((s) => s.ticketId === ticketId && s.role === role);
+    return { ...c, t, done, proof, sessionOf };
+  }
+
+  test('in_review is refused until the dev ran the app', async () => {
+    const c = await started();
+    c.proof(1);
+    await expect(c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done)).rejects.toThrow('Run the app first (start_app) and try your change in the browser.');
+  });
+
+  test('in_review is refused without a screenshot', async () => {
+    const c = await started();
+    c.store.updateTicket(c.t.id, { appRound: 1 });
+    await expect(c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done)).rejects.toThrow(PROOF_TEXT);
+  });
+
+  test('on GitHub, in_review needs what changed and how it was tested', async () => {
+    const c = await started();
+    c.store.updateTicket(c.t.id, { appRound: 1 });
+    c.proof(1);
+    await expect(c.team.setTicketStatus(c.t.id, 'in_review', 'done', 'Amine')).rejects.toThrow(/what changed \(what\) and how you tested it \(how_tested\)/);
+  });
+
+  test('with an app run and a screenshot the PR shows What changed, How I tested and the proof', async () => {
+    const c = await started();
+    c.store.updateTicket(c.t.id, { appRound: 1 });
+    c.proof(1);
+    const t = await c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done);
+    const body = (c.github.called('createPr')[0].args[1] as any).body as string;
+    expect(body).toMatch(/^## What changed\nAdds the × button\.\n\n## How I tested\nTyped, tapped ×, list came back\.\n\n## Proof\n`after\.png` \(in Crewroom\)\n\n## Acceptance criteria\n- \[ \] works\n\nCloses #\d+$/);
+    expect(t).toMatchObject({ status: 'in_review', round: 1 });
+  });
+
+  test('proof from an earlier round doesn\'t count', async () => {
+    const c = await started();
+    c.store.updateTicket(c.t.id, { appRound: 1 });
+    c.proof(1);
+    let t = await c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done);
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: false, notes: 'fix x' });
+    fs.writeFileSync(path.join(t.worktree!, 'b.txt'), 'b');
+    git(t.worktree!, ['add', '-A']);
+    git(t.worktree!, ['commit', '-qm', 'b']);
+    await expect(c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', c.done)).rejects.toThrow('Run the app first');
+    c.store.updateTicket(t.id, { appRound: 2 });
+    await expect(c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', c.done)).rejects.toThrow(PROOF_TEXT);
+    c.proof(2);
+    await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', c.done);
+    expect(c.github.called('editPr')).toHaveLength(1);
+  });
+
+  test('no browser: no proof gate', async () => {
+    const c = await started({ browser: null });
+    const t = await c.team.setTicketStatus(c.t.id, 'in_review', '', 'Amine', c.done);
+    expect(t.status).toBe('in_review');
+  });
+
+  test('starting the app as the dev counts for this round', async () => {
+    const c = await started();
+    c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"`);
+    await c.team.startApp({ team: c.team, sessionId: 1, character: 'Amine', role: 'dev', projectId: c.projectId, ticketId: c.t.id });
+    c.apps.stopAll();
+    expect(c.store.getTicket(c.t.id)!.appRound).toBe(1);
+  });
+});
+
+describe('a real review', () => {
+  const findings = (sev: string[]) => sev.map((severity, i) => ({ severity: severity as any, file: 'App.js', line: 10 + i, text: `issue ${i}` }));
+
+  test('the reviewer gets its own copy and can run the app', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    const r = c.sessionOf(t.id, 'reviewer')!;
+    expect(fs.existsSync(path.join(r.cwd!, 'a.txt'))).toBe(true);
+    expect(git(r.cwd!, ['rev-parse', 'HEAD'])).toBe(git(t.worktree!, ['rev-parse', 'HEAD']));
+    const ro = c.opened.at(-1)!.opts;
+    const common = fs.realpathSync(path.join(c.proj, '.git'));
+    expect(ro.sandbox!.filesystem!.allowWrite).toContain(r.cwd);
+    expect(ro.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([t.worktree, `${common}/refs`, `${common}/hooks`]));
+    c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
+    const url = await c.team.startApp({ team: c.team, sessionId: r.id, character: 'Lea', role: 'reviewer', projectId: c.projectId, ticketId: t.id });
+    try {
+      expect(url).toBe(`http://localhost:${t.port! + 7}`);
+      expect(fs.realpathSync(await (await fetch(url)).text())).toBe(fs.realpathSync(r.cwd!));
+    } finally { c.apps.stopAll(); }
+  });
+
+  test('a review with a blocking finding sends work back; nits alone approve', async () => {
+    const c = await ghCrew();
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'Small and clean.', findings: findings(['nit', 'should_fix']) });
+    expect(t.status).toBe('in_qa');
+    const c2 = await ghCrew();
+    let t2 = await c2.done();
+    t2 = await c2.team.pipeline.verdict(t2.id, reviewer(c2, t2), { summary: 'Breaks empty notes.', findings: findings(['blocking']) });
+    expect(t2.status).toBe('changes_needed');
+  });
+
+  test('the review body follows the format, and findings with a line become line comments', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    await c.team.pipeline.verdict(t.id, reviewer(c, t), {
+      summary: 'Looks good, one thing before merge.',
+      findings: [
+        { severity: 'blocking', file: 'App.js', line: 42, text: 'Empty query still shows ×; check trim().' },
+        { severity: 'nit', text: 'Name the handler onClearSearch.' },
+      ],
+      questions: ['Should Reminders get the same button?'],
+    });
+    const [call] = c.github.called('review');
+    const [, repo, pr, r] = call.args as [string, string, number, { body: string; comments: unknown[] }];
+    expect([repo, pr]).toEqual(['me/notes', t.pr]);
+    expect(r.body).toBe([
+      '🔍 Review by Lea: ❌ changes needed',
+      'Looks good, one thing before merge.',
+      '',
+      '**Blocking** · App.js:42 — Empty query still shows ×; check trim().',
+      '**Nit** — Name the handler onClearSearch.',
+      '',
+      '**Questions**',
+      '- Should Reminders get the same button?',
+    ].join('\n'));
+    expect(r.comments).toEqual([{ path: 'App.js', line: 42, body: '**Blocking**: Empty query still shows ×; check trim().' }]);
+    expect(c.github.called('comment')).toEqual([]);
+  });
+
+  test('review falls back to a plain comment when line comments are rejected', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    c.github.failNext('review');
+    await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'One issue.', findings: findings(['should_fix']) });
+    expect(c.github.called('comment').at(-1)!.args[2]).toMatch(/^🔍 Review by Lea: ✅ approved\nOne issue\.\n\n\*\*Should fix\*\* · App\.js:10 — issue 0/);
+  });
+});
+
+describe('QA reports', () => {
+  async function inQa() {
+    const c = await ghCrew();
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'Fine.', findings: [] });
+    return { c, t };
+  }
+  const results = [
+    { name: 'Empty search shows no ×', ok: true },
+    { name: 'Tap × clears the field', ok: false, steps: 'Type "zz", tap ×', expected: 'field empty, full list', actual: 'field empty, list stays filtered' },
+  ];
+
+  test('QA without a screenshot is refused', async () => {
+    const { c, t } = await inQa();
+    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
+    const s = c.sessionOf(t.id, 'qa')!;
+    await expect(c.team.pipeline.verdict(t.id, { sessionId: s.id, character: s.character, role: 'qa' }, { summary: 'x', results: [] }))
+      .rejects.toThrow('Attach proof: screenshots of key passes and every failure, with browser_take_screenshot (no filename).');
+  });
+
+  test('QA comment lists failures with steps, passes in one line each, skipped with reasons, and proof', async () => {
+    const { c, t } = await inQa();
+    await c.team.pipeline.verdict(t.id, qa(c, t), { summary: 'Clearing works, the list does not refresh.', results, skipped: [{ name: 'Reload', reason: 'no data to persist' }] });
+    const body = c.github.called('comment').at(-1)!.args[2] as string;
+    expect(body).toBe([
+      '🧪 QA by ' + c.sessionOf(t.id, 'qa')!.character + ': ❌ changes needed (1/2 scenarios)',
+      'Clearing works, the list does not refresh.',
+      '',
+      '**Failed**',
+      '- Tap × clears the field — Type "zz", tap × → expected field empty, full list / got field empty, list stays filtered',
+      '',
+      '**Passed**',
+      '- Empty search shows no ×',
+      '',
+      '**Skipped**',
+      '- Reload — no data to persist',
+      '',
+      '**Proof**',
+      '`qa-pass.png` (in Crewroom)',
+    ].join('\n'));
+  });
+
+  test('any failed scenario means changes needed; all passing approves with counts', async () => {
+    const { c, t } = await inQa();
+    const after = await c.team.pipeline.verdict(t.id, qa(c, t), { summary: 'x', results });
+    expect(after).toMatchObject({ status: 'changes_needed', round: 2 });
+    const { c: c2, t: t2 } = await inQa();
+    const ok = await c2.team.pipeline.verdict(t2.id, qa(c2, t2), { summary: 'All good.', results: [results[0]] });
+    expect(ok.status).toBe('ready_to_merge');
+    expect(ok.verdicts.at(-1)).toMatchObject({ ok: true, scenarios: { passed: 1, total: 1 }, results: [results[0]] });
+  });
+});
+
+test('a reviewer must run the app before reviewing, when the project can run it', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"`);
+  const r = reviewer(c, t);
+  c.team.reviewerRan.clear();
+  await expect(c.team.pipeline.verdict(t.id, r, { summary: 'Fine.', findings: [] })).rejects.toThrow('Run the app first (start_app) and look at the change, then review.');
+  await c.team.startApp({ team: c.team, sessionId: r.sessionId, character: 'Lea', role: 'reviewer', projectId: c.projectId, ticketId: t.id });
+  c.apps.stopAll();
+  t = await c.team.pipeline.verdict(t.id, r, { summary: 'Fine.', findings: [] });
+  expect(t.status).toBe('in_qa');
+});
+
+describe('review fixes', () => {
+  test('a screenshot saved with a file name in the worktree still counts as proof, and leaves the worktree clean', async () => {
+    const c = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
+    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
+    const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    const wt = c.store.getTicket(t.id)!.worktree!;
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'a');
+    git(wt, ['add', '-A']);
+    git(wt, ['commit', '-qm', 'a']);
+    fs.writeFileSync(path.join(wt, 'home.png'), 'png'); // browser_take_screenshot({ filename: 'home.png' })
+    c.store.updateTicket(t.id, { appRound: 1 });
+    const after = await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'x', howTested: 'y' });
+    expect(after.status).toBe('in_review');
+    expect(fs.existsSync(path.join(wt, 'home.png'))).toBe(false);
+    expect(fs.existsSync(path.join(c.home, 'evidence', String(c.projectId), String(t.id), 'r1-dev', 'home.png'))).toBe(true);
+  });
+
+  test('QA is not asked for proof when the project has no app command', async () => {
+    const c = await ghCrew(); // no app command, browser present
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'ok', findings: [] });
+    const s = c.sessionOf(t.id, 'qa')!;
+    const after = await c.team.pipeline.verdict(t.id, { sessionId: s.id, character: s.character, role: 'qa' }, { summary: 'Code checks only.', results: [{ name: 'reads fine', ok: true }] });
+    expect(after.status).toBe('ready_to_merge');
+  });
+
+  test('a reviewer session from before Stage 3.5 resumes read-only, never with the dev\'s setup', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    const old = c.mgr.start({ projectId: c.projectId, character: 'Lea', role: 'reviewer', ticketId: t.id, cwd: t.worktree!, prompt: 'old review', title: 'old' });
+    const o = c.opened.at(-1)!.opts;
+    expect(o.sandbox!.filesystem!.denyWrite).toContain(t.worktree);
+    expect(o.sandbox!.filesystem!.allowWrite).not.toContain(t.worktree);
+    expect(o.env!.CREWROOM_AGENT_BRANCH).toMatch(/^swarm\/none-/);
+    expect(o.permissionMode).toBe('default');
+    expect(old.role).toBe('reviewer');
+  });
+
+  test('the reviewer sandbox also denies the dev\'s worktree admin folder and git objects', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    const ro = c.opened.at(-1)!.opts;
+    const common = fs.realpathSync(path.join(c.proj, '.git'));
+    const devAdmin = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-dir'], { cwd: t.worktree! }).toString().trim();
+    expect(ro.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([devAdmin, `${common}/objects`]));
+  });
+
+  test('crew agents cannot run arbitrary code through the browser, and use their own npm cache and browser folder', async () => {
+    const c = await ghCrew();
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'ok', findings: [] });
+    const dev = c.opened.find((o) => o.opts.cwd === t.worktree && o.opts.permissionMode === 'acceptEdits')!.opts;
+    const qaO = c.opened.at(-1)!.opts;
+    for (const o of [dev, qaO]) {
+      expect(o.disallowedTools).toContain('mcp__playwright__browser_run_code_unsafe');
+      expect(o.env!.npm_config_cache).toBe(path.join(c.home, 'agent-cache', 'npm'));
+      expect(o.env!.PLAYWRIGHT_BROWSERS_PATH).toBe(path.join(c.home, 'agent-cache', 'ms-playwright'));
+      expect(o.sandbox!.filesystem!.allowWrite).not.toContain('~/.npm');
+      expect(o.sandbox!.filesystem!.allowWrite).toContain(path.join(c.home, 'agent-cache'));
+    }
+  });
 });
