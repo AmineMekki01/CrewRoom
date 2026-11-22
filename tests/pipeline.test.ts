@@ -224,3 +224,26 @@ test('close-out updates the local default branch', async () => {
   await c.team.pipeline.poll(c.projectId);
   expect(fs.existsSync(path.join(c.proj, 'a.txt'))).toBe(true);
 });
+
+test('a reviewer or QA that stops without a verdict alerts the user with what it said', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  const q = c.sessionOf(t.id, 'qa')!;
+  const fake = c.opened.find((o) => o.opts.cwd === q.cwd)!;
+  fake.opts.onEvent({ kind: 'assistant_text', text: "The browser couldn't start, so I have no verdict." });
+  fake.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 0, outputTokens: 0 });
+  expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({
+    kind: 'alert', ticketId: t.id, sessionIds: [q.id],
+    text: expect.stringMatching(/stopped without a verdict.*browser couldn't start/s),
+  })]);
+});
+
+test('the browser server gets a short socket folder, and the personal Playwright plugin is off for crew agents', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  const qo = c.opened.at(-1)!.opts;
+  expect((qo.mcpServers!.playwright as any).env.PWTEST_SOCKETS_DIR).toMatch(/^\/tmp\/crewroom-pw-\d+$/);
+  expect(qo.disallowedTools).toContain('mcp__plugin_playwright_playwright');
+});

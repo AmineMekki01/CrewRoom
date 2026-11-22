@@ -34,8 +34,14 @@ export function findBrowser(o: { apps?: string; cache?: string } = {}): Browser 
   return null;
 }
 
-/** The Playwright MCP server for a session: its own in-memory profile, headless, on the browser found. */
-export function playwrightServer(b: Browser) {
+/**
+ * The Playwright MCP server for a session: its own in-memory profile, headless, on the browser found. Its socket
+ * folder is short and fixed, because Playwright puts sockets under TMPDIR and macOS caps socket paths at 104 bytes.
+ */
+export function playwrightServer(b: Browser, socketsDir = '/tmp/crewroom-pw') {
   const browser = 'channel' in b ? ['--browser', b.channel] : ['--executable-path', b.executablePath];
-  return { type: 'stdio' as const, command: 'npx', args: ['-y', PLAYWRIGHT_MCP, '--isolated', '--headless', ...browser] };
+  return {
+    type: 'stdio' as const, command: 'npx', args: ['-y', PLAYWRIGHT_MCP, '--isolated', '--headless', ...browser],
+    env: { PWTEST_SOCKETS_DIR: socketsDir },
+  };
 }

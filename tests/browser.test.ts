@@ -29,5 +29,6 @@ test('otherwise Brave or Edge, else nothing', () => {
 
 test('the Playwright server uses what was found', () => {
   expect(playwrightServer({ channel: 'chrome' }).args).toEqual(['-y', '@playwright/mcp@0.0.86', '--isolated', '--headless', '--browser', 'chrome']);
+  expect(playwrightServer({ channel: 'chrome' }, '/tmp/x').env).toEqual({ PWTEST_SOCKETS_DIR: '/tmp/x' });
   expect(playwrightServer({ executablePath: '/x/Chromium' }).args).toEqual(['-y', '@playwright/mcp@0.0.86', '--isolated', '--headless', '--executable-path', '/x/Chromium']);
 });
