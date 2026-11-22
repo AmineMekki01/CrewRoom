@@ -37,7 +37,9 @@ export class Pipeline {
     try {
       const pr = await team.lock(p.id).run(async () => {
         await team.github.pushBranch(p.path, t.branch!);
-        return t.pr ?? team.github.createPr(p.path, { head: t.branch!, base: p.defaultBranch!, title: t.title, body: prBody(t, notes) });
+        // A PR closed on GitHub (and blocked, then retried) is replaced by a new one.
+        const open = t.pr != null && (await team.github.prState(p.path, t.pr)).state === 'OPEN';
+        return open ? t.pr! : team.github.createPr(p.path, { head: t.branch!, base: p.defaultBranch!, title: t.title, body: prBody(t, notes) });
       });
       t = team.store.updateTicket(t.id, { status: 'in_review', notes, pr });
     } catch (e) {
@@ -104,10 +106,11 @@ export class Pipeline {
     const projects = team.store.listProjects().filter((p) => p.githubRepo && (projectId == null || p.id === projectId));
     for (const p of projects) {
       for (const t of team.store.listTickets(p.id)) {
-        if (!t.pr || !['in_review', 'in_qa', 'ready_to_merge', 'changes_needed'].includes(t.status)) continue;
+        // Every open ticket with a PR: the user may merge on GitHub even a blocked or retried one (spec §9.11).
+        if (!t.pr || t.status === 'merged') continue;
         const state = await team.github.prState(p.path, t.pr).catch(() => null);
         if (state?.state === 'MERGED') await this.closeOut(t.id);
-        else if (state?.state === 'CLOSED') team.blockTicket(t.id, `PR #${t.pr} was closed without merging.`);
+        else if (state?.state === 'CLOSED' && t.status !== 'blocked') team.blockTicket(t.id, `PR #${t.pr} was closed without merging.`);
       }
     }
   }

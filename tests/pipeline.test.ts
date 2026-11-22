@@ -279,3 +279,59 @@ test('abandon during QA stops every session and app, removes both copies and clo
   expect(c.github.called('closePr')).toEqual([{ method: 'closePr', args: [c.proj, t.pr, 'Abandoned in Crewroom.'] }]);
   expect(git(c.proj, ['worktree', 'list'])).not.toMatch(/-qa/);
 });
+
+async function blockAfterThree(c: Awaited<ReturnType<typeof ghCrew>>) {
+  let t = await c.done();
+  for (let i = 1; i <= 3; i++) {
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: false, notes: `round ${i}` });
+    if (i < 3) {
+      fs.writeFileSync(path.join(t.worktree!, `r${i}.txt`), 'x');
+      git(t.worktree!, ['add', '-A']);
+      git(t.worktree!, ['commit', '-qm', `r${i}`]);
+      await c.team.setTicketStatus(t.id, 'in_review', 'again', 'Amine');
+      t = c.store.getTicket(t.id)!;
+    }
+  }
+  return t;
+}
+
+test('a blocked ticket whose PR the user merged on GitHub is closed out', async () => {
+  const c = await ghCrew();
+  const t = await blockAfterThree(c);
+  expect(t.status).toBe('blocked');
+  c.github.setPr(t.pr!, { state: 'MERGED', mergeable: 'UNKNOWN' });
+  await c.team.pipeline.poll(c.projectId);
+  expect(c.store.getTicket(t.id)!.status).toBe('merged');
+});
+
+test('polling a closed PR blocks once, not on every check', async () => {
+  const c = await ghCrew();
+  const t = await readyTicket(c);
+  c.github.setPr(t.pr!, { state: 'CLOSED', mergeable: 'UNKNOWN' });
+  await c.team.pipeline.poll(c.projectId);
+  await c.team.pipeline.poll(c.projectId);
+  expect(c.team.inbox(c.projectId).filter((i) => i.kind === 'alert')).toHaveLength(1);
+});
+
+test('retry after the failure limit starts the count again', async () => {
+  const c = await ghCrew();
+  const t = await blockAfterThree(c);
+  c.team.retryTicket(t.id, 'Try a smaller change.');
+  expect(c.store.getTicket(t.id)).toMatchObject({ status: 'in_progress', failures: 0 });
+});
+
+test('a closed PR is replaced by a new one on the next round', async () => {
+  const c = await ghCrew();
+  const t = await readyTicket(c);
+  c.github.setPr(t.pr!, { state: 'CLOSED', mergeable: 'UNKNOWN' });
+  await c.team.pipeline.poll(c.projectId);
+  c.team.retryTicket(t.id);
+  fs.writeFileSync(path.join(t.worktree!, 'again.txt'), 'x');
+  git(t.worktree!, ['add', '-A']);
+  git(t.worktree!, ['commit', '-qm', 'again']);
+  await c.team.setTicketStatus(t.id, 'in_review', 'Second try.', 'Amine');
+  const after = c.store.getTicket(t.id)!;
+  expect(after.pr).not.toBe(t.pr);
+  expect(after.status).toBe('in_review');
+  expect(c.github.called('createPr')).toHaveLength(2);
+});
