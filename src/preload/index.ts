@@ -36,6 +36,9 @@ const api: SwarmApi = {
   deleteTicket: invoke('deleteTicket'),
   setMaxConcurrent: invoke('setMaxConcurrent'),
   merge: invoke('merge'),
+  setDevCommand: invoke('setDevCommand'),
+  openExternal: invoke('openExternal'),
+  pollGitHub: invoke('pollGitHub'),
   retryTicket: invoke('retryTicket'),
   abandonTicket: invoke('abandonTicket'),
   onTicket: on('ticket'),
@@ -56,6 +59,8 @@ const api: SwarmApi = {
   acceptProposal: invoke('acceptProposal'),
   dismissProposal: invoke('dismissProposal'),
   onProposal: on('proposal'),
+  takeOver: invoke('takeOver'),
+  handBack: invoke('handBack'),
   pty: {
     spawn: invoke('ptySpawn'),
     write: invoke('ptyWrite'),

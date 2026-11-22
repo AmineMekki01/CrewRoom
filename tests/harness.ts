@@ -9,6 +9,34 @@ import { SessionManager } from '../src/core/sessionManager';
 import { Team } from '../src/core/team';
 import type { ClaudeSessionOpts } from '../src/core/claudeSession';
 import type { TicketDraft } from '../src/shared/types';
+import type { GitHub, PrState } from '../src/core/github';
+import { AppRunner } from '../src/core/apps';
+
+/** A recording GitHub. repo null = a project without a GitHub remote. */
+export function fakeGitHub(o: { repo?: string | null } = {}) {
+  const calls: { method: string; args: unknown[] }[] = [];
+  const failing = new Set<string>();
+  let n = 10;
+  const prStates = new Map<number, PrState>();
+  const rec = <T>(method: string, args: unknown[], value: () => T): Promise<T> => {
+    calls.push({ method, args });
+    if (failing.delete(method)) return Promise.reject(new Error(`${method} failed: HTTP 502`));
+    return Promise.resolve(value());
+  };
+  const gh: GitHub = {
+    repoOf: (...a) => rec('repoOf', a, () => o.repo ?? null),
+    createIssue: (...a) => rec('createIssue', a, () => ++n),
+    closeIssue: (...a) => rec('closeIssue', a, () => undefined),
+    pushBranch: (...a) => rec('pushBranch', a, () => undefined),
+    createPr: (...a) => rec('createPr', a, () => { const pr = ++n; prStates.set(pr, { state: 'OPEN', mergeable: 'MERGEABLE' }); return pr; }),
+    comment: (...a) => rec('comment', a, () => undefined),
+    prState: (...a) => rec('prState', a, () => prStates.get(a[1] as number) ?? { state: 'OPEN', mergeable: 'UNKNOWN' }),
+    mergePr: (...a) => rec('mergePr', a, () => { prStates.set(a[1] as number, { state: 'MERGED', mergeable: 'UNKNOWN' }); }),
+    closePr: (...a) => rec('closePr', a, () => { prStates.set(a[1] as number, { state: 'CLOSED', mergeable: 'UNKNOWN' }); }),
+  };
+  return { gh, calls, failNext: (m: string) => failing.add(m), setPr: (pr: number, s: PrState) => prStates.set(pr, s),
+    called: (m: string) => calls.filter((c) => c.method === m) };
+}
 
 export const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 export const git = (cwd: string, args: string[]) =>
@@ -17,7 +45,7 @@ export const git = (cwd: string, args: string[]) =>
 export interface Fake { opts: ClaudeSessionOpts; send: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }
 
 /** A real store, session manager and team on a real git repo, with fake agent sessions. */
-export async function crew() {
+export async function crew(o: { github?: ReturnType<typeof fakeGitHub> } = {}) {
   const proj = tmp('proj-');
   fs.writeFileSync(path.join(proj, 'App.js'), 'app');
   git(proj, ['init', '-q', '-b', 'main']);
@@ -25,9 +53,10 @@ export async function crew() {
   git(proj, ['config', 'user.name', 't']);
   const home = tmp('home-');
   const chars = tmp('chars-');
-  fs.writeFileSync(path.join(chars, 'Lea.md'), '---\nname: Lea\nroles: [lead]\n---\nLea plans.');
+  fs.writeFileSync(path.join(chars, 'Lea.md'), '---\nname: Lea\nroles: [lead, reviewer]\n---\nLea plans and reviews.');
   fs.writeFileSync(path.join(chars, 'Amine.md'), '---\nname: Amine\nroles: [dev]\n---\nAmine builds.');
-  fs.writeFileSync(path.join(chars, 'Nora.md'), '---\nname: Nora\nroles: [dev]\n---\nNora builds.');
+  fs.writeFileSync(path.join(chars, 'Nora.md'), '---\nname: Nora\nroles: [dev, qa]\n---\nNora builds.');
+  fs.writeFileSync(path.join(chars, 'Kai.md'), '---\nname: Kai\nroles: [qa]\n---\nKai tests thoroughly.');
   const store = new Store(openDb(':memory:'));
   const opened: Fake[] = [];
   let team!: Team;
@@ -40,7 +69,9 @@ export async function crew() {
     },
     sessionSetup: (s) => team.sessionSetup(s),
   });
-  team = new Team(store, mgr, { home, charactersDir: chars });
+  const github = o.github ?? fakeGitHub();
+  const apps = new AppRunner();
+  team = new Team(store, mgr, { home, charactersDir: chars, github: github.gh, apps });
   const project = store.addProject(proj);
   await team.setupProject(project.id);
   const projectId = project.id;
@@ -55,5 +86,5 @@ export async function crew() {
     const fakeFor = (ticketId: number) => opened.find((o) => o.opts.cwd === store.getTicket(ticketId)!.worktree)!;
     return { a, b, amine: fakeFor(a.id), nora: fakeFor(b.id) };
   };
-  return { store, mgr, team, opened, proj, home, projectId, draft, twoDevs };
+  return { store, mgr, team, opened, proj, home, projectId, draft, twoDevs, github, apps };
 }

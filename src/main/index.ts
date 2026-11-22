@@ -55,6 +55,11 @@ function setup(): SessionManager {
   team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir });
   mgr.recoverOnStartup();
   team.recover();
+  // GitHub: PRs merged or closed on github.com (also while Crewroom was closed) are picked up here.
+  const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
+  void team.refreshProjects().catch((e) => console.error('project check failed:', e)).then(pollGitHub);
+  setInterval(pollGitHub, 60_000);
+  app.on('before-quit', () => team.apps.stopAll());
   for (const p of store.listProjects()) {
     if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
     void team.tick(p.id);
@@ -156,7 +161,10 @@ function setup(): SessionManager {
     merge: async (ticketId: number) => {
       const t = store.getTicket(ticketId)!;
       const p = store.getProject(t.projectId)!;
-      if (!(await confirm(`Merge "${t.title}" into ${p.defaultBranch}?`, `Merges ${t.branch} in ${p.path}, then removes the ticket's worktree and branch.`, 'Merge'))) return false;
+      const detail = p.githubRepo
+        ? `Merges PR #${t.pr} on GitHub (${p.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${p.defaultBranch} here and removes the ticket's worktrees.`
+        : `Merges ${t.branch} in ${p.path}, then removes the ticket's worktree and branch.`;
+      if (!(await confirm(p.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${p.defaultBranch}?`, detail, 'Merge'))) return false;
       await team.merge(ticketId);
       return true;
     },
@@ -176,11 +184,25 @@ function setup(): SessionManager {
       mgr.send(sessionId, text);
     },
     retryTicket: (id: number, note?: string) => team.retryTicket(id, note),
+    setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
+    openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
+    pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     abandonTicket: async (id: number) => {
       const t = store.getTicket(id)!;
       if (!(await confirm(`Abandon "${t.title}"?`, `Its agent stops, and its worktree and branch ${t.branch ?? ''} are deleted with any work not merged. Tickets that depend on it no longer wait for it.`, 'Abandon'))) return false;
       await team.abandonTicket(id);
       return true;
+    },
+    takeOver: (sessionId: number) => {
+      const s = store.getSession(sessionId)!;
+      const { cwd, nativeId } = mgr.takeOver(sessionId);
+      const ptyId = spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
+        `claude --resume '${nativeId.replace(/[^\w-]/g, '')}'`);
+      return { ptyId, title: `${s.character} · ${s.title}` };
+    },
+    handBack: (sessionId: number, ptyId: string) => {
+      killPty(ptyId);
+      mgr.handBack(sessionId);
     },
     ptySpawn: (cwd: string) =>
       spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code })),

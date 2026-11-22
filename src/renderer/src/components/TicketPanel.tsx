@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Character, Session, Ticket } from '../../../shared/types';
+import { swarm } from '../api';
 import { Markdown } from './Markdown';
 
 type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee'>>;
@@ -15,6 +16,8 @@ export function TicketPanel(p: {
   onRetry: (note: string) => void;
   onAbandon: () => void;
   onOpenSession: (id: number) => void;
+  githubRepo: string | null;
+  onCheckGitHub: () => void;
   onClose: () => void;
 }) {
   const t = p.ticket;
@@ -28,7 +31,7 @@ export function TicketPanel(p: {
     <aside className="ticket-panel">
       <div className="panel-head">
         <span className="tid">#{t.id}</span>
-        <span className="note">{t.status.replace('_', ' ')}</span>
+        <span className="note">{t.status.replaceAll('_', ' ')}</span>
         <button className="linkish" onClick={p.onClose} aria-label="Close">Close</button>
       </div>
 
@@ -58,6 +61,24 @@ export function TicketPanel(p: {
         <div className="ticket-read">
           <h2>{t.title}</h2>
           <div className="note">{t.assignee}{t.branch ? ` · ${t.branch}` : ''}{t.port ? ` · port ${t.port}` : ''}</div>
+          {(t.reviewer || t.qa) && <div className="note">Review: {t.reviewer ?? 'nobody'} · QA: {t.qa ?? 'nobody'}</div>}
+          {p.githubRepo && (t.issue || t.pr) && (
+            <div className="row-actions">
+              {t.issue ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${p.githubRepo}/issues/${t.issue}`)}>Issue #{t.issue}</button> : null}
+              {t.pr ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${p.githubRepo}/pull/${t.pr}`)}>PR #{t.pr}</button> : null}
+              {t.pr ? <button className="linkish" onClick={p.onCheckGitHub}>Check GitHub</button> : null}
+            </div>
+          )}
+          {t.verdicts.length > 0 && (
+            <div className="verdicts">
+              {t.verdicts.map((v) => (
+                <div key={v.at} className={`verdict ${v.ok ? 'ok' : 'bad'}`}>
+                  <div className="verdict-head">{v.step === 'review' ? '🔍 Review' : '🧪 QA'} by {v.by}: {v.ok ? '✅ approved' : '❌ changes needed'}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
+                  {v.notes && <Markdown text={v.notes} />}
+                </div>
+              ))}
+            </div>
+          )}
           {t.notes && <div className={`callout small ${t.status === 'blocked' ? 'bad' : ''}`}><Markdown text={t.notes} /></div>}
           <Markdown text={t.spec} />
           <h3>Acceptance criteria</h3>
@@ -69,7 +90,7 @@ export function TicketPanel(p: {
             </label>
           )}
           <div className="row-actions">
-            {t.status === 'in_review' && <button className="primary" onClick={p.onMerge}>Merge</button>}
+            {((p.githubRepo && t.status === 'ready_to_merge') || (!p.githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge}>Merge</button>}
             {t.status === 'blocked' && <button className="primary" onClick={() => { p.onRetry(retryNote); setRetryNote(''); }}>Retry</button>}
             {p.session && <button onClick={() => p.onOpenSession(p.session!.id)}>Open session</button>}
             {t.status !== 'merged' && <button className="linkish" onClick={p.onAbandon}>Abandon</button>}

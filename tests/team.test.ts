@@ -9,6 +9,7 @@ import { SessionManager } from '../src/core/sessionManager';
 import { Team } from '../src/core/team';
 import type { ClaudeSessionOpts } from '../src/core/claudeSession';
 import type { TicketDraft } from '../src/shared/types';
+import { fakeGitHub } from './harness';
 
 const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const git = (cwd: string, args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, stdio: 'pipe' }).toString().trim();
@@ -34,7 +35,7 @@ function build(dbFile: string, home: string, chars: string) {
     },
     sessionSetup: (s) => team.sessionSetup(s),
   });
-  team = new Team(store, mgr, { home, charactersDir: chars });
+  team = new Team(store, mgr, { home, charactersDir: chars, github: fakeGitHub().gh });
   return { store, mgr, team, opened };
 }
 

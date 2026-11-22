@@ -41,6 +41,10 @@ The text under the header is their personality. `roles` says what they do:
 
 - `lead`: plans the work into tickets (any character can be picked as lead, leads come first in the list)
 - `dev`: builds tickets; the lead may only assign tickets to devs
+- `reviewer`: reviews a ticket's pull request
+- `qa`: tests a ticket's pull request by running the app in a browser
+
+Nobody reviews or tests a ticket they built.
 
 A broken file shows its error in the sidebar instead of stopping the app.
 
@@ -55,9 +59,19 @@ A broken file shows its error in the sidebar instead of stopping the app.
 3. **Approve.** Edit or delete proposed tickets on the Board, then **Approve plan**. Nothing runs before that.
 4. **Watch.** Devs start in parallel (set **Agents at once**), each in its own worktree and branch
    `swarm/<id>-<title>`. A ticket waits until the tickets it depends on are merged.
-5. **Merge.** When a dev finishes, the ticket shows in **Waiting on you**. **Merge** merges its branch into your
-   project's branch. If it conflicts, the ticket goes back to its dev to rebase, then comes back to you.
-   Push your branch yourself when you're happy (GitHub PRs arrive in Stage 3).
+5. **Review, QA and merge.** It depends on whether the project has a GitHub remote (`gh` must be logged in):
+   - **On GitHub:** every approved ticket becomes a GitHub issue. When a dev finishes, Crewroom pushes the branch and
+     opens a PR that closes the issue. The reviewer reads the diff. QA gets its own copy of the branch, starts the app
+     (the **App command** on the Board, `$PORT` = its own port), and tests it in a real browser with Playwright. Both
+     post their verdict on the PR. Changes requested go back to the dev; after 3 failures you get an alert. When both
+     approve, the ticket shows in **Waiting on you**: click **Merge** (or merge on GitHub). The issue closes, your local
+     branch is updated, and tickets that waited on it start. Crewroom checks GitHub every minute, so merges you do on
+     github.com are picked up too.
+   - **Without GitHub:** a finished ticket waits in **Waiting on you**, and **Merge** merges its branch into your
+     project's branch on your Mac. If it conflicts, the ticket goes back to its dev to rebase.
+
+   Worktrees get a fast copy of your project's installed `node_modules`. QA's browser is Google Chrome if installed,
+   otherwise Playwright's own Chromium (`npx playwright install chromium`), headless and in a fresh profile each time.
 
 **Inbox** (right column) collects what needs you: agents' questions, permission requests, blocked tickets, plans
 and proposals to review, work ready to merge. Each one also shows a Mac notification; clicking it opens the
@@ -69,6 +83,9 @@ their next step. In a session, **Stop & send** interrupts the agent first.
 If two agents trade 6 messages without editing or running anything, both pause and the inbox offers
 **Resume both**.
 
+**Take over:** in any session, **Take over** stops the agent and opens its Claude session in a terminal tab, where you
+work with it yourself. **Hand back** closes the tab and the agent continues from there.
+
 ## Safety
 
 - Devs run in Claude Code's sandbox, inside their worktree and scratch folder. Commands there run without asking;
@@ -78,5 +95,4 @@ If two agents trade 6 messages without editing or running anything, both pause a
 - The lead and helpers can't edit files.
 - Agent commits carry no tool co-author line.
 
-Not yet: GitHub PRs with reviewer and QA agents (Stage 3), long-term memory (Stage 4), Codex, OpenCode and
-switching between accounts (Stage 5).
+Not yet: long-term memory (Stage 4), Codex, OpenCode and switching between accounts (Stage 5).
