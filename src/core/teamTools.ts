@@ -2,7 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
 import type { Character, Feature, Message, Proposal, Role, Ticket, TicketDraft } from '../shared/types';
-import type { VerdictInput } from './pipeline';
+import type { Finding, VerdictInput } from './pipeline';
 
 /** What the crew tools need from the team orchestrator (Team implements it; tests fake it). */
 export interface TeamPort {
@@ -61,8 +61,15 @@ const shapes = {
     })).describe('Ranked, best first'),
   },
   submit_review: {
-    verdict: z.enum(['approved', 'changes_needed']),
-    notes: z.string().describe('What you checked and found; for changes, exactly what to fix (and steps to reproduce)'),
+    verdict: z.enum(['approved', 'changes_needed']).optional().describe('QA only; a review is changes_needed exactly when a finding is blocking'),
+    summary: z.string().optional().describe('Reviewer: one line of overall judgement'),
+    findings: z.array(z.object({
+      severity: z.enum(['blocking', 'should_fix', 'nit']),
+      file: z.string().optional(), line: z.number().optional().describe('A line in the new version of the file, inside the diff'),
+      text: z.string().describe('One line: what is wrong and what to do'),
+    })).optional().describe('Reviewer: only real findings'),
+    questions: z.array(z.string()).optional(),
+    notes: z.string().optional().describe('QA: what you checked and found'),
     scenarios_passed: z.number().optional().describe('QA: scenarios that passed'),
     scenarios_total: z.number().optional().describe('QA: scenarios you ran'),
   },
@@ -146,11 +153,17 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     ctx.team.proposeFeatures(ctx.projectId, ctx.sessionId, features);
     return `Proposed ${features.length} feature${features.length === 1 ? '' : 's'}. The user will pick which ones to build.`;
   },
-  async submit_review(ctx, a: { verdict: 'approved' | 'changes_needed'; notes: string; scenarios_passed?: number; scenarios_total?: number }) {
+  async submit_review(ctx, a: {
+    verdict?: 'approved' | 'changes_needed'; notes?: string; scenarios_passed?: number; scenarios_total?: number;
+    summary?: string; findings?: Finding[]; questions?: string[];
+  }) {
     if (ctx.role !== 'reviewer' && ctx.role !== 'qa') return 'Error: only the reviewer or QA of a ticket can submit a review.';
     const scenarios = a.scenarios_total != null ? { passed: a.scenarios_passed ?? 0, total: a.scenarios_total } : undefined;
+    if (ctx.role === 'reviewer' && a.summary == null) return 'Error: give a one-line summary, and your findings (or an empty list).';
     try {
-      await ctx.team.submitVerdict(ctx, { ok: a.verdict === 'approved', notes: a.notes, ...(scenarios ? { scenarios } : {}) });
+      await ctx.team.submitVerdict(ctx, ctx.role === 'reviewer'
+        ? { summary: a.summary, findings: a.findings ?? [], questions: a.questions }
+        : { ok: a.verdict === 'approved', notes: a.notes ?? '', ...(scenarios ? { scenarios } : {}) });
       return 'Your verdict was posted on the PR. You are done with this ticket.';
     } catch (e) {
       return `Error: ${(e as Error).message}`;

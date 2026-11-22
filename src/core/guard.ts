@@ -86,22 +86,23 @@ export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir
 }
 
 /**
- * Sandbox for a reviewer: it may read everything and run read-only commands without asking, but write only its
- * scratch folder. The worktree it reviews is denied explicitly, because Claude Code makes the working folder writable.
+ * Sandbox for a reviewer: it works in its own copy of the branch (so it can run tests and builds), but never writes the
+ * dev's worktree or the shared git data (refs, hooks, config), which the app later uses outside any sandbox.
  */
-export function reviewSandbox(o: { worktree: string; tmpDir: string; gitDir: string; worktreeGitDir: string }): SandboxSettings {
+export function reviewSandbox(o: { worktree: string; ownCopy: string; ownGitDir: string; tmpDir: string; gitDir: string }): SandboxSettings {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
     allowUnsandboxedCommands: false,
     network: { allowedDomains: [] },
     filesystem: {
-      allowWrite: [o.tmpDir],
+      // Its own copy (tests, builds) and scratch folder; never the dev's worktree.
+      allowWrite: [o.tmpDir, o.ownCopy, o.ownGitDir, '~/.npm', '~/.cache'],
       // Claude Code makes the cwd and its repo's .git writable on its own: deny the whole shared git data explicitly,
       // since the app later runs .git/hooks and .git/config outside any sandbox.
       denyWrite: [
-        o.worktree, o.worktreeGitDir, `${o.gitDir}/hooks`, `${o.gitDir}/config`, `${o.gitDir}/HEAD`, `${o.gitDir}/index`,
-        `${o.gitDir}/packed-refs`, `${o.gitDir}/refs`, `${o.gitDir}/objects`, `${o.gitDir}/info`,
+        o.worktree, `${o.gitDir}/hooks`, `${o.gitDir}/config`, `${o.gitDir}/HEAD`, `${o.gitDir}/index`,
+        `${o.gitDir}/packed-refs`, `${o.gitDir}/refs`, `${o.gitDir}/info`,
       ],
     },
   };

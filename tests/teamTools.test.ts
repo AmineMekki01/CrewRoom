@@ -114,7 +114,7 @@ test('only reviewer and qa can submit a review', async () => {
   const got: unknown[] = [];
   const { ctx } = setup({ submitVerdict: async (...a: unknown[]) => { got.push(a); return {} as any; } });
   expect(await handlers.submit_review(ctx({ role: 'dev', ticketId: 1 }), { verdict: 'approved', notes: '' })).toMatch(/^Error: only the reviewer or QA/);
-  expect(await handlers.submit_review(ctx({ role: 'reviewer', character: 'Lea', ticketId: 1 }), { verdict: 'approved', notes: 'good' }))
+  expect(await handlers.submit_review(ctx({ role: 'reviewer', character: 'Lea', ticketId: 1 }), { summary: 'Good.', findings: [] }))
     .toMatch(/posted on the PR/);
   expect(got).toHaveLength(1);
 });
@@ -128,7 +128,7 @@ test('submit_review passes scenarios through', async () => {
 
 test('a verdict error comes back as text', async () => {
   const { ctx } = setup({ submitVerdict: async () => { throw new Error("#1 isn't waiting for a review right now."); } });
-  expect(await handlers.submit_review(ctx({ role: 'reviewer', ticketId: 1 }), { verdict: 'approved', notes: '' })).toBe("Error: #1 isn't waiting for a review right now.");
+  expect(await handlers.submit_review(ctx({ role: 'reviewer', ticketId: 1 }), { summary: 'ok', findings: [] })).toBe("Error: #1 isn't waiting for a review right now.");
 });
 
 test('start_app needs an app command, and only devs and QA run apps', async () => {
