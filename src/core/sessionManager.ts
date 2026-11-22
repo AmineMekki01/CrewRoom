@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Accounts } from './accounts';
+import { moveTranscript } from './sessionMove';
 import { ClaudeSession, type ClaudeSessionOpts } from './claudeSession';
 import { loadCharacters } from './characters';
 import type { Store } from './store';
@@ -25,6 +26,9 @@ export interface SessionManagerOpts {
   accounts?: Accounts;
 }
 
+/** A turn that failed because the account hit its usage limit. */
+const LIMIT_ERROR = /usage limit|rate limit|limit reached|429/i;
+
 /** No Claude account has room: the session waits (spec §23). */
 export class AccountsFullError extends Error {
   constructor(readonly resetsAt: number | null) {
@@ -41,6 +45,10 @@ export class SessionManager extends EventEmitter {
   private live = new Map<number, Live>();
   /** Messages for sessions waiting on an account with room, in order (spec §23). */
   private parked = new Map<number, string[]>();
+  /** The last text sent to each session, resent after a limit error moved it. */
+  private lastSent = new Map<number, string>();
+  /** A short history to send first when a moved session couldn't keep its transcript. */
+  private handoff = new Map<number, string>();
   private pending = new Map<string, Pending>();
   private stopping = new Set<number>(); // sessions whose current turn the user stopped
   private takenOver = new Set<number>(); // sessions the user is running in a terminal: the agent stays paused
@@ -79,7 +87,10 @@ export class SessionManager extends EventEmitter {
       return false;
     }
     this.setStatus(sessionId, 'running');
-    live.send(text);
+    this.lastSent.set(sessionId, text);
+    const brief = this.handoff.get(sessionId);
+    this.handoff.delete(sessionId);
+    live.send(brief ? `${brief}\n\n${text}` : text);
     return true;
   }
 
@@ -214,13 +225,13 @@ export class SessionManager extends EventEmitter {
     const s = this.store.getSession(sessionId)!;
     const ch = this.character(s.character);
     const project = this.store.getProject(s.projectId)!;
-    const account = this.accountFor(s, ch);
     const setup: SessionSetup = this.opts.sessionSetup?.(s) ?? { cwd: s.cwd ?? project.path, systemPromptAppend: ch.personality };
+    const { account, resume } = this.accountFor(s, ch, setup.cwd);
     const live = this.createSession({
       ...setup,
       ...(account?.configDir ? { configDir: account.configDir } : {}),
       model: ch.model,
-      resumeId: s.nativeId ?? undefined,
+      resumeId: resume ? s.nativeId ?? undefined : undefined,
       onEvent: (e) => this.onEvent(sessionId, e),
       onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),
       onEnd: (err) => {
@@ -235,14 +246,36 @@ export class SessionManager extends EventEmitter {
     return live;
   }
 
-  /** The account a session opens on: its own while usable, else the one with the most room (spec §23). */
-  private accountFor(s: Session, ch: Character): Account | null {
+  /**
+   * The account a session opens on: its own while usable, else the one with the most room (spec §23). Moving copies
+   * the transcript to the new account; when that fails the session starts fresh with a handoff (resume false).
+   */
+  private accountFor(s: Session, ch: Character, cwd: string): { account: Account | null; resume: boolean } {
     const accounts = this.opts.accounts;
-    if (!accounts) return null;
+    if (!accounts) return { account: null, resume: true };
     const account = accounts.usable(s.accountId) ? accounts.get(s.accountId!)! : accounts.pick(accounts.resolve(ch.account));
     if (!account) throw new AccountsFullError(accounts.earliestReset());
-    if (account.id !== s.accountId) this.store.updateSession(s.id, { accountId: account.id });
-    return account;
+    if (account.id === s.accountId) return { account, resume: true };
+    const prev = s.accountId != null ? accounts.get(s.accountId) : undefined;
+    this.store.updateSession(s.id, { accountId: account.id });
+    if (!prev || !s.nativeId) return { account, resume: true };
+    let moved = false;
+    try {
+      moved = moveTranscript(accounts.dirOf(prev), accounts.dirOf(account), cwd, s.nativeId);
+    } catch (e) {
+      console.error(`moving session ${s.id} to ${account.label} failed:`, (e as Error).message);
+    }
+    this.record(s.id, { kind: 'note', text: `Moved to ${account.label} (${prev.label} was at its cap).` });
+    if (!moved) this.handoff.set(s.id, this.handoffBrief(s.id));
+    return { account, resume: moved };
+  }
+
+  /** What a fresh session needs to carry on: its last 10 messages, from Crewroom's own history. */
+  private handoffBrief(sessionId: number): string {
+    const lines = this.store.listEvents(sessionId).map(({ event: e }) =>
+      e.kind === 'user_text' ? `- Asked: ${e.text}` : e.kind === 'assistant_text' ? `- You said: ${e.text}` : e.kind === 'message_in' ? `- ${e.from} wrote: ${e.text}` : null,
+    ).filter(Boolean).slice(-10).map((l) => l!.slice(0, 1500));
+    return `You are continuing work another session started (it ran on another account and its history couldn't be moved). What happened so far:\n${lines.join('\n')}\n\nCheck the current state of the files before you continue. Now:`;
   }
 
   private onEvent(sessionId: number, e: SwarmEvent): void {
@@ -256,7 +289,28 @@ export class SessionManager extends EventEmitter {
     }
     this.record(sessionId, e);
     if (e.kind === 'session_started') this.emit('session', this.store.updateSession(sessionId, { nativeId: e.nativeId, model: e.model }));
-    if (e.kind === 'turn_done') this.setStatus(sessionId, e.isError ? 'error' : 'idle');
+    if (e.kind === 'turn_done' && !this.checkAccount(sessionId, e)) this.setStatus(sessionId, e.isError ? 'error' : 'idle');
+  }
+
+  /**
+   * Spec §23, at a turn boundary: on a limit error the session moves now and resends its last message; over the
+   * cap it closes, so the next message opens it on another account. With no account left it waits (no loop).
+   */
+  private checkAccount(sessionId: number, e: Extract<SwarmEvent, { kind: 'turn_done' }>): boolean {
+    const accounts = this.opts.accounts;
+    const accountId = this.store.getSession(sessionId)?.accountId;
+    if (!accounts || accountId == null) return false;
+    if (this.parked.has(sessionId)) return true; // already waiting for an account: a late turn end changes nothing
+    const limited = e.isError && LIMIT_ERROR.test(e.errorText ?? '');
+    if (limited) accounts.limitHit(accountId);
+    if (!limited && !accounts.overCap(accountId)) return false;
+    this.live.get(sessionId)?.close();
+    this.live.delete(sessionId);
+    const last = this.lastSent.get(sessionId);
+    if (!limited || !last) return false;
+    this.setStatus(sessionId, 'idle');
+    this.dispatch(sessionId, last);
+    return true;
   }
 
   private ask(sessionId: number, toolName: string, input: unknown, signal: AbortSignal): Promise<'allow' | 'deny'> {

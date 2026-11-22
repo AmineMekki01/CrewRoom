@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Db } from './db';
 import { query } from '@anthropic-ai/claude-agent-sdk';
@@ -50,6 +51,8 @@ const clampCap = (n: number) => Math.min(100, Math.max(10, Math.round(n)));
 
 export interface AccountsOptions {
   home: string;
+  /** Where the terminal login keeps its files (default ~/.claude). Tests point it elsewhere. */
+  terminalDir?: string;
   /** Usage of the login in this config dir (null = the terminal login). Tests inject it. */
   usageOf?: (configDir: string | null) => Promise<Usage>;
   /** Email and plan of the login in this config dir. */
@@ -131,6 +134,11 @@ export class Accounts {
     const usable = this.list().filter((a) => a.enabled && !this.overCap(a.id));
     const p = pinned != null ? usable.find((a) => a.id === pinned) : undefined;
     return p ?? usable.sort((a, b) => this.room(b.id) - this.room(a.id) || a.id - b.id)[0] ?? null;
+  }
+
+  /** The config folder an account's sessions live in. */
+  dirOf(a: Account): string {
+    return a.configDir ?? this.o.terminalDir ?? path.join(os.homedir(), '.claude');
   }
 
   /** A character's `account:` (an account id or label) → its id, or null. */
