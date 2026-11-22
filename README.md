@@ -70,7 +70,8 @@ A broken file shows its error in the sidebar instead of stopping the app.
    - **Without GitHub:** a finished ticket waits in **Waiting on you**, and **Merge** merges its branch into your
      project's branch on your Mac. If it conflicts, the ticket goes back to its dev to rebase.
 
-   Worktrees reuse your project's installed `node_modules`. QA's browser uses your Chrome, in a fresh profile each time.
+   Worktrees get a fast copy of your project's installed `node_modules`. QA's browser is Google Chrome if installed,
+   otherwise Playwright's own Chromium (`npx playwright install chromium`), headless and in a fresh profile each time.
 
 **Inbox** (right column) collects what needs you: agents' questions, permission requests, blocked tickets, plans
 and proposals to review, work ready to merge. Each one also shows a Mac notification; clicking it opens the
