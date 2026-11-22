@@ -57,9 +57,8 @@ export function App() {
     }
   };
 
-  const reloadCharacters = useCallback(() => {
-    swarm.listCharacters().then((r) => { setCharacters(r.characters); setCharacterErrors(r.errors); });
-  }, []);
+  const reloadCharacters = useCallback(() =>
+    swarm.listCharacters().then((r) => { setCharacters(r.characters); setCharacterErrors(r.errors); }), []);
 
   useEffect(() => {
     swarm.listProjects().then((ps) => { setProjects(ps); if (ps[0]) setProjectId(ps[0].id); });

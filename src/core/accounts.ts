@@ -72,9 +72,22 @@ export class Accounts {
     return () => this.listeners.delete(fn);
   }
 
+  private wake: ReturnType<typeof setTimeout> | null = null;
+
   private set(id: number, u: Usage): void {
     this.usages.set(id, u);
-    for (const fn of this.listeners) fn();
+    this.notify();
+  }
+
+  /** Tells listeners (UI, waiting sessions), each on its own; and wakes them again at the next known reset. */
+  private notify(): void {
+    for (const fn of this.listeners) {
+      try { fn(); } catch (e) { console.error('accounts: a listener failed:', e); }
+    }
+    if (this.wake) clearTimeout(this.wake);
+    const next = [...this.usages.values()].map((x) => x.resetsAt).filter((t): t is number => !!t && t > Date.now());
+    // A limit that resets frees the account even when the usage call is down (spec §23).
+    if (next.length) this.wake = setTimeout(() => this.notify(), Math.min(Math.min(...next) - Date.now() + 1000, 2 ** 31 - 1));
   }
 
   usage(id: number): Usage | null {
@@ -106,7 +119,6 @@ export class Accounts {
       try {
         const i = await infoOf(a.configDir);
         this.update(a.id, { email: i.email || null, plan: i.plan || null });
-        for (const fn of this.listeners) fn();
       } catch (e) {
         console.error(`accounts: ${a.label} isn't logged in yet:`, (e as Error).message);
       }
@@ -140,13 +152,14 @@ export class Accounts {
 
   /** Percent left before the fuller window runs out (unknown counts as empty). */
   room(id: number): number {
-    const u = this.usages.get(id);
+    const raw = this.usages.get(id);
+    const u = raw?.resetsAt != null && raw.resetsAt <= Date.now() ? undefined : raw; // past its reset: unknown again
     return 100 - Math.max(u?.fiveHour ?? 0, u?.weekly ?? 0);
   }
 
   /** The usable account with the most room (a pinned one first while it's usable); null when every one is full. */
   pick(pinned?: number | null): Account | null {
-    const usable = this.list().filter((a) => a.enabled && !this.overCap(a.id));
+    const usable = this.list().filter((a) => this.usable(a.id));
     const p = pinned != null ? usable.find((a) => a.id === pinned) : undefined;
     return p ?? usable.sort((a, b) => this.room(b.id) - this.room(a.id) || a.id - b.id)[0] ?? null;
   }
@@ -163,9 +176,16 @@ export class Accounts {
     return a?.id ?? null;
   }
 
+  /** Enabled, under its cap, and logged in (an added account counts once its email is known). */
   usable(id: number | null | undefined): boolean {
     const a = id != null ? this.get(id) : undefined;
-    return !!a && a.enabled && !this.overCap(a.id);
+    return !!a && a.enabled && (a.configDir == null || !!a.email) && !this.overCap(a.id);
+  }
+
+  /** An account's folder by id, also for one that was removed (its folder stays on disk). */
+  dirOfId(id: number): string {
+    const a = this.get(id);
+    return a ? this.dirOf(a) : path.join(this.o.home, 'accounts', String(id));
   }
 
   /** The earliest time an enabled account's limit resets, when known. */
@@ -203,6 +223,11 @@ export class Accounts {
     const id = Number(r.lastInsertRowid);
     const dir = path.join(this.o.home, 'accounts', String(id));
     fs.mkdirSync(dir, { recursive: true });
+    // The same agents on another account: share the terminal login's Claude settings, instructions and subagents.
+    const terminal = this.o.terminalDir ?? path.join(os.homedir(), '.claude');
+    for (const f of ['settings.json', 'CLAUDE.md', 'agents']) {
+      if (fs.existsSync(path.join(terminal, f)) && !fs.existsSync(path.join(dir, f))) fs.symlinkSync(path.join(terminal, f), path.join(dir, f));
+    }
     this.db.prepare('UPDATE accounts SET config_dir = ? WHERE id = ?').run(dir, id);
     return this.get(id)!;
   }
@@ -213,6 +238,7 @@ export class Accounts {
     this.db.prepare('UPDATE accounts SET cap = ?, enabled = ?, label = ?, email = ?, plan = ? WHERE id = ?').run(
       patch.cap != null ? clampCap(patch.cap) : a.cap, (patch.enabled ?? a.enabled) ? 1 : 0, patch.label?.trim() || a.label,
       patch.email !== undefined ? patch.email : a.email, patch.plan !== undefined ? patch.plan : a.plan, id);
+    this.notify();
     return this.get(id)!;
   }
 
@@ -221,5 +247,7 @@ export class Accounts {
     if (!a) return;
     if (a.configDir == null) throw new Error("The terminal login can't be removed.");
     this.db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+    this.usages.delete(id);
+    this.notify();
   }
 }

@@ -102,10 +102,8 @@ export class Team extends EventEmitter implements TeamPort {
       const at = x.resetsAt ? ` The first resets at ${new Date(x.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : '';
       this.addItem({ projectId: x.projectId, kind: 'alert', text: `${ACCOUNTS_FULL}.${at}` });
     });
-    mgr.on('accounts-free', () => {
-      for (const p of this.store.listProjects()) {
-        for (const i of this.store.openInbox(p.id)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
-      }
+    mgr.on('accounts-free', (x: { projectId: number }) => {
+      for (const i of this.store.openInbox(x.projectId)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
     });
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
@@ -643,6 +641,11 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** On startup: in-progress tickets keep their worktree; one whose folder is gone becomes blocked. */
   recover(): void {
+    // Spec §23: "accounts full" alerts from before the restart are stale; waiting work is queued again below.
+    for (const p of this.store.listProjects()) {
+      for (const i of this.store.openInbox(p.id)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
+    }
+    this.mgr.resumeWaiting();
     for (const p of this.store.listProjects()) {
       for (const t of this.store.listTickets(p.id)) {
         if (t.status === 'in_progress' && (!t.worktree || !fs.existsSync(t.worktree))) {

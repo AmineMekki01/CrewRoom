@@ -91,7 +91,7 @@ test('a pinned account is used while it has room', async () => {
   const usage = new Map<string | null, ReturnType<typeof u>>();
   const { accounts } = accountsSetup({ usageOf: async (d) => usage.get(d) ?? u(null, null) });
   const a = accounts.ensureDefault();
-  const b = accounts.add();
+  const b = accounts.update(accounts.add().id, { email: 'b@example.com' });
   usage.set(null, u(10, 10));
   usage.set(b.configDir, u(60, 10));
   await accounts.refresh();
@@ -100,4 +100,16 @@ test('a pinned account is used while it has room', async () => {
   expect(accounts.pick(accounts.resolve('Claude 2'))!.id).toBe(b.id);
   accounts.update(b.id, { cap: 50 });
   expect(accounts.pick(b.id)!.id).toBe(a.id);
+});
+
+test('I7: a new account shares the terminal login\'s Claude settings', () => {
+  const terminalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'term-'));
+  fs.writeFileSync(path.join(terminalDir, 'settings.json'), '{"x":1}');
+  fs.writeFileSync(path.join(terminalDir, 'CLAUDE.md'), 'Be brief.');
+  const { accounts } = accountsSetup({ terminalDir });
+  accounts.ensureDefault();
+  const b = accounts.add();
+  expect(fs.readFileSync(path.join(b.configDir!, 'settings.json'), 'utf8')).toBe('{"x":1}');
+  expect(fs.readFileSync(path.join(b.configDir!, 'CLAUDE.md'), 'utf8')).toBe('Be brief.');
+  expect(fs.existsSync(path.join(b.configDir!, 'agents'))).toBe(false);
 });

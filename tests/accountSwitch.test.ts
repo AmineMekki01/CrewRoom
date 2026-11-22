@@ -22,7 +22,7 @@ export function switchSetup() {
   const usage = new Map<string | null, Usage>();
   const accounts = new Accounts(store.db, { home, terminalDir: path.join(home, 'terminal-login'), usageOf: async (dir) => usage.get(dir) ?? u(null, null) });
   const a1 = accounts.ensureDefault();
-  const a2 = accounts.add();
+  const a2 = accounts.update(accounts.add().id, { email: 'second@example.com' });
   const opened: { opts: ClaudeSessionOpts; send: any; interrupt: any; close: any }[] = [];
   const mgr = new SessionManager(store, {
     charactersDir: chars, accounts,
@@ -152,4 +152,102 @@ test('a cap lowered while a session sits idle moves it before its next turn star
   expect(f.send).not.toHaveBeenCalledWith('next');
   expect(c.opened[1].opts.resumeId).toBe('n1');
   expect(c.opened[1].send).toHaveBeenCalledWith('next');
+});
+
+// --- review fixes ---
+
+test('C1: a full account counts as free again once its reset time passes, and waiting work starts', async () => {
+  vi.useFakeTimers();
+  try {
+    const c = switchSetup();
+    c.accounts.limitHit(c.a1.id, Date.now() + 1000);
+    c.accounts.limitHit(c.a2.id, Date.now() + 1000);
+    const s = c.mgr.start({ projectId: c.project.id, character: 'Amine', prompt: 'hi' });
+    expect(c.opened).toHaveLength(0);
+    vi.advanceTimersByTime(2 * 60 * 60_000);
+    expect(c.accounts.pick()).not.toBeNull();
+    expect(c.opened).toHaveLength(1);
+    expect(c.store.getSession(s.id)!.status).toBe('running');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('I1: a session from before accounts existed keeps its conversation when it opens on another account', async () => {
+  const c = switchSetup();
+  await c.setUsage(c.a1.id, u(60));
+  await c.setUsage(c.a2.id, u(5));
+  const s = c.store.createSession({ projectId: c.project.id, character: 'Amine', title: 'old', cwd: c.home });
+  c.store.updateSession(s.id, { nativeId: 'old-native' });
+  const old = transcriptPath(c.accounts.dirOf(c.a1), c.home, 'old-native');
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  fs.writeFileSync(old, 'x');
+  c.mgr.send(s.id, 'continue');
+  expect(c.opened[0].opts.configDir).toBe(c.a2.configDir);
+  expect(c.opened[0].opts.resumeId).toBe('old-native');
+  expect(fs.existsSync(transcriptPath(c.a2.configDir!, c.home, 'old-native'))).toBe(true);
+});
+
+test('I2: closing, stopping or taking over a waiting session drops its queued messages', async () => {
+  const c = switchSetup();
+  await c.setUsage(c.a1.id, u(99));
+  await c.setUsage(c.a2.id, u(99));
+  const a = c.mgr.start({ projectId: c.project.id, character: 'Amine', prompt: 'a' });
+  const b = c.mgr.start({ projectId: c.project.id, character: 'Amine', prompt: 'b' });
+  c.mgr.close(a.id);
+  await c.mgr.stop(b.id);
+  await c.setUsage(c.a1.id, u(5));
+  expect(c.opened).toHaveLength(0);
+});
+
+test('I2: a session taken over while waiting is not reopened behind the user', async () => {
+  const c = switchSetup();
+  const { s, f } = await running(c);
+  await c.setUsage(c.a1.id, u(99));
+  await c.setUsage(c.a2.id, u(99));
+  f.opts.onEvent(turnDone());
+  c.mgr.send(s.id, 'more');
+  c.mgr.takeOver(s.id);
+  await c.setUsage(c.a1.id, u(5));
+  expect(c.opened).toHaveLength(1);
+});
+
+test('I3: changing an account in Settings notifies listeners and wakes waiting work', async () => {
+  const c = switchSetup();
+  const seen: number[] = [];
+  c.accounts.onChange(() => seen.push(1));
+  await c.setUsage(c.a1.id, u(95));
+  await c.setUsage(c.a2.id, u(95));
+  c.mgr.start({ projectId: c.project.id, character: 'Amine', prompt: 'hi' });
+  seen.length = 0;
+  c.accounts.update(c.a2.id, { cap: 100 });
+  expect(seen.length).toBeGreaterThan(0);
+  expect(c.opened).toHaveLength(1);
+});
+
+test('I4: an account that is not logged in yet is never picked', async () => {
+  const c = switchSetup();
+  await c.setUsage(c.a1.id, u(30));
+  await c.setUsage(c.a2.id, u(50));
+  const a3 = c.accounts.add();
+  expect(c.accounts.pick()!.id).not.toBe(a3.id);
+  c.accounts.update(a3.id, { email: 'third@example.com' });
+  expect(c.accounts.pick()!.id).toBe(a3.id);
+});
+
+test('I5: work waiting for an account when the app quit is sent once an account has room', async () => {
+  const c = switchSetup();
+  await c.setUsage(c.a1.id, u(99));
+  await c.setUsage(c.a2.id, u(99));
+  const s = c.mgr.start({ projectId: c.project.id, character: 'Amine', prompt: 'first prompt' });
+  c.mgr.deliver(s.id, 'Lea', 'also this', { wake: true });
+  c.store.markRunningAsIdle();
+  const opened: any[] = [];
+  const mgr2 = new SessionManager(c.store, { charactersDir: path.join(c.home, 'chars'), accounts: c.accounts,
+    createSession: (opts) => { const f = { opts, send: vi.fn(), interrupt: vi.fn(async () => {}), close: vi.fn() }; opened.push(f); return f as any; } });
+  mgr2.resumeWaiting();
+  expect(opened).toHaveLength(0);
+  await c.setUsage(c.a1.id, u(5));
+  expect(opened).toHaveLength(1);
+  expect(opened[0].send.mock.calls.map((x: any[]) => x[0])).toEqual(['first prompt', 'Message from Lea: also this']);
 });

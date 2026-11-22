@@ -26,6 +26,8 @@ export interface SessionManagerOpts {
   accounts?: Accounts;
 }
 
+const WAITING = 'Waiting: all Claude accounts are at their cap.';
+
 /** A turn that failed because the account hit its usage limit. */
 const LIMIT_ERROR = /usage limit|rate limit|limit reached|429/i;
 
@@ -65,7 +67,37 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Sends to the live session, opening it if needed; parks the text when no account has room. */
+  /** A session is no longer waiting for an account (closed, stopped, taken over, removed): drop its queue. */
+  private unparkSession(sessionId: number, projectId?: number): void {
+    if (!this.parked.delete(sessionId)) return;
+    const p = projectId ?? this.store.getSession(sessionId)?.projectId;
+    if (p != null && ![...this.parked.keys()].some((id) => this.store.getSession(id)?.projectId === p)) this.emit('accounts-free', { projectId: p });
+  }
+
+  /**
+   * After a restart (spec §23): sessions that were waiting for an account get their unsent messages (everything
+   * after their last finished turn) queued again, and start once an account has room.
+   */
+  resumeWaiting(): void {
+    for (const p of this.store.listProjects()) {
+      for (const s of this.store.listSessions(p.id)) {
+        const events = this.store.listEvents(s.id).map((x) => x.event);
+        const lastIndex = (f: (e: SwarmEvent, i: number) => boolean) => { for (let i = events.length - 1; i >= 0; i--) if (f(events[i], i)) return i; return -1; };
+        const waitAt = lastIndex((e) => e.kind === 'note' && e.text === WAITING);
+        if (waitAt < 0 || events.slice(waitAt).some((e) => e.kind === 'turn_done' || e.kind === 'assistant_text')) continue;
+        const from = lastIndex((e, i) => i < waitAt && e.kind === 'turn_done') + 1;
+        const texts = events.slice(from).flatMap((e) => (e.kind === 'user_text' ? [e.text] : e.kind === 'message_in' ? [`Message from ${e.from}: ${e.text}`] : []));
+        if (!texts.length) continue;
+        this.parked.set(s.id, texts);
+        this.setStatus(s.id, 'waiting');
+        this.emit('accounts-full', { sessionId: s.id, projectId: s.projectId, resetsAt: this.opts.accounts?.earliestReset() ?? null });
+      }
+    }
+    this.unpark();
+  }
+
   private dispatch(sessionId: number, text: string): boolean {
+    if (this.takenOver.has(sessionId) || !this.store.getSession(sessionId)) return false;
     // A turn is about to start: if the session's account is no longer usable (cap lowered, switched off), move first.
     const accountId = this.store.getSession(sessionId)?.accountId;
     if (this.opts.accounts && accountId != null && this.live.has(sessionId) && !this.opts.accounts.usable(accountId)) {
@@ -79,7 +111,7 @@ export class SessionManager extends EventEmitter {
       if (e instanceof AccountsFullError) {
         const queue = this.parked.get(sessionId) ?? [];
         if (!queue.length) {
-          this.record(sessionId, { kind: 'note', text: 'Waiting: all Claude accounts are at their cap.' });
+          this.record(sessionId, { kind: 'note', text: WAITING });
           this.setStatus(sessionId, 'waiting');
           const s = this.store.getSession(sessionId)!;
           this.emit('accounts-full', { sessionId, projectId: s.projectId, resetsAt: e.resetsAt });
@@ -104,8 +136,8 @@ export class SessionManager extends EventEmitter {
   private unpark(): void {
     if (!this.parked.size || !this.opts.accounts?.pick()) return;
     for (const [sessionId, texts] of [...this.parked]) {
-      this.parked.delete(sessionId);
-      this.emit('accounts-free', { sessionId });
+      const projectId = this.store.getSession(sessionId)?.projectId;
+      this.unparkSession(sessionId, projectId);
       for (const t of texts) if (!this.dispatch(sessionId, t)) break;
     }
   }
@@ -144,6 +176,7 @@ export class SessionManager extends EventEmitter {
 
   /** Ends a session for good (e.g. its ticket was merged); it can still be reopened by sending to it. */
   close(sessionId: number): void {
+    this.unparkSession(sessionId);
     for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
     this.live.get(sessionId)?.close();
     this.live.delete(sessionId);
@@ -157,6 +190,7 @@ export class SessionManager extends EventEmitter {
   takeOver(sessionId: number): { cwd: string; nativeId: string } {
     const s = this.store.getSession(sessionId)!;
     if (!s.nativeId) throw new Error("This session hasn't started yet, so there is nothing to take over.");
+    this.unparkSession(sessionId);
     for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
     this.live.get(sessionId)?.close();
     this.live.delete(sessionId);
@@ -177,6 +211,7 @@ export class SessionManager extends EventEmitter {
   }
 
   async stop(sessionId: number): Promise<void> {
+    this.unparkSession(sessionId);
     for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
     this.stopping.add(sessionId);
     await this.live.get(sessionId)?.interrupt();
@@ -206,6 +241,7 @@ export class SessionManager extends EventEmitter {
 
   removeProject(projectId: number): void {
     for (const s of this.store.listSessions(projectId)) {
+      this.unparkSession(s.id, projectId);
       for (const [rid, p] of this.pending) if (p.sessionId === s.id) this.resolvePermission(rid, 'deny');
       this.live.get(s.id)?.close();
       this.live.delete(s.id);
@@ -262,16 +298,18 @@ export class SessionManager extends EventEmitter {
     const account = accounts.usable(s.accountId) ? accounts.get(s.accountId!)! : accounts.pick(accounts.resolve(ch.account));
     if (!account) throw new AccountsFullError(accounts.earliestReset());
     if (account.id === s.accountId) return { account, resume: true };
-    const prev = s.accountId != null ? accounts.get(s.accountId) : undefined;
+    // A session from before accounts existed ran on the terminal login (account 1).
+    const prevId = s.accountId ?? accounts.list()[0]?.id ?? null;
     this.store.updateSession(s.id, { accountId: account.id });
-    if (!prev || !s.nativeId) return { account, resume: true };
+    if (prevId == null || prevId === account.id || !s.nativeId) return { account, resume: true };
+    const prev = accounts.get(prevId);
     let moved = false;
     try {
-      moved = moveTranscript(accounts.dirOf(prev), accounts.dirOf(account), cwd, s.nativeId);
+      moved = moveTranscript(accounts.dirOfId(prevId), accounts.dirOf(account), cwd, s.nativeId);
     } catch (e) {
       console.error(`moving session ${s.id} to ${account.label} failed:`, (e as Error).message);
     }
-    this.record(s.id, { kind: 'note', text: `Moved to ${account.label} (${prev.label} was at its cap).` });
+    if (s.accountId != null) this.record(s.id, { kind: 'note', text: `Moved to ${account.label} (${prev?.label ?? 'its old account'} was at its cap).` });
     if (!moved) this.handoff.set(s.id, this.handoffBrief(s.id));
     return { account, resume: moved };
   }
