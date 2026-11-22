@@ -10,6 +10,7 @@ import { loadCharacters, ensureDefaultCharacter } from '../core/characters';
 import { charactersDir, dbPath, swarmHome } from '../core/paths';
 import { Memory } from '../core/memory';
 import { localEmbedder } from '../core/embedder';
+import { haikuComplete } from '../core/noteWriter';
 import { Team } from '../core/team';
 import type { InboxItem } from '../shared/types';
 import { gitState, installHooks } from '../core/git';
@@ -72,7 +73,10 @@ function setup(): SessionManager {
   let team!: Team;
   const mgr = new SessionManager(store, { charactersDir: dir, sessionSetup: (s) => team.sessionSetup(s) });
   const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
-  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory });
+  // Notes are written by the cheapest model, from a scratch folder outside every project.
+  const notesDir = path.join(swarmHome(), 'tmp');
+  fs.mkdirSync(notesDir, { recursive: true });
+  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, complete: haikuComplete(notesDir) });
   void memory.indexAll().catch((e) => console.error('memory backfill failed:', e));
   mgr.recoverOnStartup();
   team.recover();
@@ -109,9 +113,10 @@ function setup(): SessionManager {
   // Only things that need the user notify (spec §11); agent chat never does.
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something',
   };
   function notify(item: InboxItem): void {
+    if (item.kind === 'memory') return; // for your information: no Mac notification
     if (!Notification.isSupported() || process.env.CREWROOM_SMOKE) return;
     const n = new Notification({ title: TITLES[item.kind], body: item.text });
     shown.add(n);

@@ -48,6 +48,8 @@ export interface Fake { opts: ClaudeSessionOpts; send: ReturnType<typeof vi.fn>;
 
 /** A real store, session manager and team on a real git repo, with fake agent sessions. */
 export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null } = {}) {
+  /** The note writer's model: learns nothing unless a test says otherwise. */
+  const complete = vi.fn(async (_prompt: string) => '{"ops":[]}');
   const proj = tmp('proj-');
   fs.writeFileSync(path.join(proj, 'App.js'), 'app');
   git(proj, ['init', '-q', '-b', 'main']);
@@ -73,7 +75,7 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
   });
   const github = o.github ?? fakeGitHub();
   const apps = new AppRunner();
-  team = new Team(store, mgr, { home, charactersDir: chars, github: github.gh, apps, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser });
+  team = new Team(store, mgr, { home, charactersDir: chars, github: github.gh, apps, complete, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser });
   const project = store.addProject(proj);
   await team.setupProject(project.id);
   const projectId = project.id;
@@ -88,7 +90,7 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
     const fakeFor = (ticketId: number) => opened.find((o) => o.opts.cwd === store.getTicket(ticketId)!.worktree)!;
     return { a, b, amine: fakeFor(a.id), nora: fakeFor(b.id) };
   };
-  return { store, mgr, team, opened, proj, home, projectId, draft, twoDevs, github, apps };
+  return { store, mgr, team, opened, proj, home, projectId, draft, twoDevs, github, apps, complete };
 }
 
 /** A deterministic embedder for tests: words (after synonyms) hashed into 64 dims, normalised. */
