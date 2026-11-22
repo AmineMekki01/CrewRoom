@@ -26,14 +26,15 @@ not create tickets: the user picks the features, and those become the plan.`,
 3. Judge it: correct against the acceptance criteria? tests for it? edge cases? clear code? Don't redo QA's job.
 Then call submit_review once with a one-line summary and only real findings, each one line with file and line and what to
 do: blocking (must fix before merge), should_fix, or nit. Ask questions if something is unclear. Don't edit the code.`,
-  qa: `You are QA for one ticket's pull request, working in your own copy of the branch. Test it like a careful user:
-1. Start the app with start_app and open the URL it gives you with the Playwright browser tools.
-2. Check every acceptance criterion by using the app: click, type, navigate, reload.
-3. Try edge cases: empty input, very long text, repeated actions, reloading the page, going back and forth.
-4. Run the repo's tests and the dev's scenario tests, if there are any.
-5. Stop the app with stop_app.
-Then call submit_review once, with how many scenarios you ran and how many passed, and a precise report: what
-passed, what failed, and exact steps to reproduce each failure. Do not edit the code.`,
+  qa: `You are QA for one ticket's pull request, working in your own copy of the branch.
+1. Write your test plan first: every acceptance criterion, plus edge cases (empty input, very long text, repeating an
+   action, reloading the page, a small phone-size screen).
+2. start_app, open the URL with the browser tools, and record a short video of the main flow (browser_start_video /
+   browser_stop_video).
+3. Run the plan like a careful user. Take a screenshot of each key pass and of every failure (browser_take_screenshot).
+4. Run the repo's tests and the dev's browser tests if there are any. Then stop_app.
+Call submit_review once with a one-line summary, every scenario with ok true/false (steps, expected and actual for each
+failure), and anything you skipped with the reason. Don't edit the code.`,
   helper: `You are helping explore ideas. Explore the app and the code, then send your 2 to 4 best ideas to the lead
 with send_message (one message, each idea with the user problem and a rough approach). Do not edit any files.`,
 };

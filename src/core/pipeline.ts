@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
 import { evidenceDir, listProof, proofMarkdown, publishProof, type Proof } from './evidence';
 import type { Team } from './team';
-import type { Project, Ticket, Verdict } from '../shared/types';
+import type { Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -21,6 +21,24 @@ export interface Finding { severity: 'blocking' | 'should_fix' | 'nit'; file?: s
 export interface VerdictInput {
   ok?: boolean; notes?: string; scenarios?: { passed: number; total: number };
   summary?: string; findings?: Finding[]; questions?: string[];
+  /** QA: the test plan's scenarios and their results, and what was skipped. */
+  results?: ScenarioResult[]; skipped?: { name: string; reason: string }[];
+}
+
+/** Spec §21 QA: verdict + count, one line of summary, failures with steps, passes, skipped, proof. */
+export function qaBody(name: string, ok: boolean, summary: string, results: ScenarioResult[], skipped: { name: string; reason: string }[], proofs: Proof[]): string {
+  const failed = results.filter((r) => !r.ok);
+  const passed = results.filter((r) => r.ok);
+  const fail = (r: ScenarioResult) => `- ${r.name}${r.steps ? ` — ${r.steps}` : ''}${r.expected || r.actual ? ` → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}` : ''}`;
+  const section = (title: string, lines: string[]) => (lines.length ? ['', `**${title}**`, ...lines] : []);
+  return [
+    `🧪 QA by ${name}: ${ok ? '✅ approved' : '❌ changes needed'} (${passed.length}/${results.length} scenarios)`,
+    summary.trim(),
+    ...section('Failed', failed.map(fail)),
+    ...section('Passed', passed.map((r) => `- ${r.name}`)),
+    ...section('Skipped', skipped.map((s) => `- ${s.name} — ${s.reason}`)),
+    ...(proofs.length ? ['', '**Proof**', proofMarkdown(proofs)] : []),
+  ].join('\n');
 }
 
 const SEVERITY: Record<Finding['severity'], string> = { blocking: 'Blocking', should_fix: 'Should fix', nit: 'Nit' };
@@ -76,7 +94,7 @@ export class Pipeline {
         if (open) await team.github.editPr(p.path, t.pr!, body).catch((e) => console.error('PR body update failed:', e));
         return open ? t.pr! : team.github.createPr(p.path, { head: t.branch!, base: p.defaultBranch!, title: t.title, body });
       });
-      t = team.store.updateTicket(t.id, { status: 'in_review', notes: done.what, pr, round: t.round + 1 });
+      t = team.store.updateTicket(t.id, { status: 'in_review', notes: done.what, pr });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't push or open the PR: ${(e as Error).message}`);
       return team.store.getTicket(t.id)!;
@@ -95,13 +113,20 @@ export class Pipeline {
     const expected = step === 'review' ? 'in_review' : 'in_qa';
     if (t.status !== expected) throw new Error(`#${t.id} isn't waiting for ${step === 'review' ? 'a review' : 'QA'} right now.`);
     const p = team.store.getProject(t.projectId)!;
+    const proofs = listProof(evidenceDir(this.o.home, t, step));
+    if (step === 'qa' && team.browser && !proofs.some((x) => x.kind === 'image')) {
+      throw new Error('Attach proof: screenshots of key passes and every failure.');
+    }
+    const published = await team.lock(p.id).run(() => publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path,
+      repo: p.githubRepo!, ticketId: t.id, round: t.round, role: step, proofs }));
+    if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published);
     const structured = step === 'review' && (v.summary != null || v.findings != null);
     const findings = v.findings ?? [];
     const ok = structured ? !findings.some((f) => f.severity === 'blocking') : v.ok ?? true;
     const notes = structured ? v.summary ?? '' : v.notes ?? '';
     const postFailed = (e: unknown) => team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` });
     if (structured) {
-      const body = reviewBody(from.character, ok, notes, findings, v.questions);
+      const body = reviewBody(from.character, ok, notes, findings, v.questions) + (published.length ? `\n\n**Proof**\n${proofMarkdown(published)}` : '');
       const comments = findings.filter((f) => f.file && f.line).map((f) => ({ path: f.file!, line: f.line!, body: `**${SEVERITY[f.severity]}**: ${f.text}` }));
       // A line outside the diff makes GitHub reject the whole review (422): post the same text as a plain comment.
       await team.github.review(p.path, p.githubRepo!, t.pr!, { body, comments })
@@ -109,7 +134,7 @@ export class Pipeline {
     } else {
       await team.github.comment(p.path, t.pr!, verdictComment(step, from.character, { ...v, ok, notes })).catch(postFailed);
     }
-    const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(),
+    const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published,
       ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}) };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
@@ -118,6 +143,26 @@ export class Pipeline {
       return this.fail(updated, from.character, step, forDev);
     }
     if (step === 'review') return this.startQa(updated, p);
+    return this.ready(updated, p);
+  }
+
+  private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[]): Promise<Ticket> {
+    const { team } = this;
+    const results = v.results ?? [];
+    const ok = v.ok !== false && results.every((r) => r.ok);
+    const summary = v.summary ?? v.notes ?? '';
+    const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs);
+    await team.github.comment(p.path, t.pr!, body).catch((e) =>
+      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` }));
+    const scenarios = { passed: results.filter((r) => r.ok).length, total: results.length };
+    const record: Verdict = { by: from.character, step: 'qa', ok, notes: summary, scenarios, at: Date.now(), summary, results, skipped: v.skipped ?? [], proof: proofs };
+    const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
+    team.mgr.close(from.sessionId);
+    team.apps.stop(`${t.id}-qa`);
+    if (!ok) {
+      const failed = results.filter((r) => !r.ok).map((r) => `${r.name}: ${r.steps ?? ''} → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}`);
+      return this.fail(updated, from.character, 'qa', failed.join('\n') || summary);
+    }
     return this.ready(updated, p);
   }
 
@@ -131,7 +176,7 @@ export class Pipeline {
     if (state.state === 'MERGED') return this.closeOut(t.id);
     if (state.state === 'CLOSED') throw new Error(`PR #${t.pr} is closed on GitHub. Reopen it there, or abandon the ticket.`);
     if (state.mergeable === 'CONFLICTING') {
-      const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `PR #${t.pr} conflicts with ${p.defaultBranch}.` });
+      const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `PR #${t.pr} conflicts with ${p.defaultBranch}.`, round: t.round + 1 });
       team.emit('ticket', updated);
       team.resolveTicketItems(t.id);
       // The dev can't reach GitHub from its sandbox: fetch what GitHub has, so origin/<base> is current whatever the
@@ -300,7 +345,8 @@ export class Pipeline {
       team.blockTicket(t.id, `#${t.id} failed review or QA ${FAILURE_LIMIT} times. Last notes: ${notes}`);
       return team.store.getTicket(t.id)!;
     }
-    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `${step === 'review' ? 'Review' : 'QA'} by ${by}: ${notes}` });
+    // A new round: the dev runs the app and takes proof again.
+    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `${step === 'review' ? 'Review' : 'QA'} by ${by}: ${notes}`, round: t.round + 1 });
     team.emit('ticket', updated);
     const dev = team.store.sessionForTicket(t.id);
     if (dev) {
