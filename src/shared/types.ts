@@ -173,6 +173,10 @@ export interface SwarmApi {
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */
   pollGitHub(projectId: number): Promise<void>;
+  /** Creates or edits a character file from Settings (spec §23); the name can't change. */
+  saveCharacter(c: { name: string; model?: string; roles: string[]; personality: string; account?: number | null }, originalName?: string): Promise<Character>;
+  /** Asks, then removes a character's file; refused while they work on an open ticket. */
+  deleteCharacter(name: string): Promise<void>;
   /** Memory notes for a project: its notes, every character's and the user's (spec §22). */
   memoryList(projectId: number, includeReplaced?: boolean): Promise<MemoryNote[]>;
   /** Hybrid search over notes and this project's history. */

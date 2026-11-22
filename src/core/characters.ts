@@ -56,3 +56,39 @@ export function ensureDefaultCharacter(dir: string): void {
   if (fs.readdirSync(dir).some((f) => f.endsWith('.md'))) return;
   fs.writeFileSync(path.join(dir, 'Amine.md'), DEFAULT_AMINE);
 }
+
+const ROLES = ['lead', 'dev', 'reviewer', 'qa'];
+
+/** A character as edited in Settings (spec §23). */
+export interface CharacterInput { name: string; model?: string; roles: string[]; personality: string; account?: number | null }
+
+/**
+ * Writes a character file from the Settings form. Files stay the source of truth, so hand-edited ones keep
+ * working. The name can't change once created: sessions, tickets and memory refer to characters by name.
+ */
+export function saveCharacter(dir: string, c: CharacterInput, originalName?: string): Character {
+  const name = c.name.trim();
+  if (!name) throw new Error('Give the character a name.');
+  if (!/^[\p{L}\p{N} _-]+$/u.test(name)) throw new Error('Use letters, digits, spaces, - or _ in the name.');
+  if (originalName != null && originalName !== name) throw new Error("A character's name can't change. Create a new character instead.");
+  const { characters } = loadCharacters(dir);
+  const same = characters.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  if (same && same.name !== originalName) throw new Error(`There is already a character called ${same.name}.`);
+  if (!c.roles.length) throw new Error('Pick at least one role.');
+  const wrong = c.roles.find((r) => !ROLES.includes(r));
+  if (wrong) throw new Error(`Unknown role "${wrong}" (use ${ROLES.join(', ')}).`);
+  if (!c.personality.trim()) throw new Error('Describe the personality in a line or two.');
+  const file = same?.file ?? path.join(dir, `${name}.md`);
+  // Written by hand to stay readable; the name is quoted so "007" stays a name, not a number.
+  const header = [`name: ${JSON.stringify(name)}`, 'tool: claude-code', ...(c.model ? [`model: ${c.model}`] : []),
+    `roles: [${c.roles.join(', ')}]`, ...(c.account != null ? [`account: "${c.account}"`] : [])];
+  fs.writeFileSync(file, `---\n${header.join('\n')}\n---\n${c.personality.trim()}\n`);
+  return parseFile(file);
+}
+
+/** Removes a character's file; refused while they work on a ticket that isn't merged. */
+export function deleteCharacter(dir: string, name: string, busy: boolean): void {
+  if (busy) throw new Error(`${name} is working on a ticket. Delete them once their tickets are merged.`);
+  const c = loadCharacters(dir).characters.find((x) => x.name === name);
+  if (c) fs.rmSync(c.file);
+}

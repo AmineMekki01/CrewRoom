@@ -392,3 +392,12 @@ test('with every account full nothing starts, one inbox alert says when the firs
   expect(c.opened.some((o) => o.opts.cwd === c.store.getTicket(a.id)!.worktree)).toBe(true);
   expect(c.store.openInbox(c.projectId).filter((i) => i.text.startsWith('All Claude accounts'))).toHaveLength(0);
 });
+
+test('a character on an open ticket is busy; once merged they are free', async () => {
+  const c = await crew();
+  const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+  expect(c.team.characterBusy('Amine')).toBe(true);
+  expect(c.team.characterBusy('Kai')).toBe(false);
+  c.store.updateTicket(t.id, { status: 'merged' });
+  expect(c.team.characterBusy('Amine')).toBe(false);
+});
