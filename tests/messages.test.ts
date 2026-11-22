@@ -104,3 +104,20 @@ test('messaging a character with no session here is an error', async () => {
   const { team, projectId } = await crew();
   await expect(team.userMessage(projectId, 'Lea', 'hi', 'nudge')).rejects.toThrow(/Lea has no session in this project/);
 });
+
+test('two devs on different tickets trip the loop guard at 6, and the 6th message is held back', async () => {
+  const { team, projectId, twoDevs } = await crew();
+  const { a, b, amine, nora } = await twoDevs();
+  const alerts: unknown[] = [];
+  team.on('alert', (x) => alerts.push(x));
+  for (let i = 0; i < 5; i++) {
+    if (i % 2) team.sendMessage(projectId, 'Nora', 'Amine', `n${i}`, b.id);
+    else team.sendMessage(projectId, 'Amine', 'Nora', `a${i}`, a.id);
+  }
+  expect(alerts).toEqual([]);
+  team.sendMessage(projectId, 'Nora', 'Amine', 'sixth', b.id);
+  expect(alerts).toHaveLength(1);
+  expect(amine.send).not.toHaveBeenCalledWith('Message from Nora: sixth');
+  expect(() => team.sendMessage(projectId, 'Amine', 'Nora', 'other ticket', b.id)).toThrow(/paused/);
+  expect(nora.interrupt).toHaveBeenCalled();
+});
