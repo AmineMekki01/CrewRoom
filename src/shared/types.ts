@@ -237,3 +237,10 @@ export interface NoteInput {
 /** A piece of a session's history: events firstEvent..lastEvent. */
 export interface HistoryHit { chunkId: number; sessionId: number; character: string; firstEvent: number; lastEvent: number; text: string }
 export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
+
+/** A Claude Code login Crewroom can run agents on (spec §23). configDir null = the terminal login (~/.claude). */
+export interface Account {
+  id: number; label: string; configDir: string | null; cap: number; enabled: boolean; email: string | null; plan: string | null; createdAt: number;
+}
+/** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
+export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }
