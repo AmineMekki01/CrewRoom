@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
+import { GitLock, MergeConflictError, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox } from './guard';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
@@ -122,7 +122,12 @@ export class Team extends EventEmitter implements TeamPort {
     if (t.status !== 'in_review') throw new Error('Only tickets waiting for review can be merged.');
     const p = this.project(t.projectId);
     const merged = await this.lock(p.id).run(async () => {
-      await mergeBranch(p.path, t.branch!, p.defaultBranch!);
+      try {
+        await mergeBranch(p.path, t.branch!, p.defaultBranch!);
+      } catch (e) {
+        if (e instanceof MergeConflictError) throw this.sendBackForConflict(t, p, e.files);
+        throw e;
+      }
       // The merge is done: record it before any cleanup, so a cleanup error can never undo it.
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
@@ -139,6 +144,19 @@ export class Team extends EventEmitter implements TeamPort {
     });
     void this.tick(p.id);
     return merged;
+  }
+
+  /** Spec §9: a ticket that conflicts with main goes back to its dev to rebase, then comes back for review. */
+  private sendBackForConflict(t: Ticket, p: Project, files: string[]): Error {
+    const list = files.join(', ');
+    this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', notes: `Sent back: conflicts with ${p.defaultBranch} in ${list}.` }));
+    const s = this.store.sessionForTicket(t.id);
+    if (s) {
+      this.mgr.deliver(s.id, 'Crewroom', `${p.defaultBranch} changed and your branch now conflicts with it in ${list}. ` +
+        `Rebase your branch on ${p.defaultBranch} (git rebase ${p.defaultBranch}), resolve the conflicts keeping both features working, ` +
+        'run your checks again, commit, then call update_ticket with in_review.', { wake: true });
+    }
+    return new Error(`${list} conflict${files.length === 1 ? 's' : ''} with ${p.defaultBranch}, so the merge was undone. #${t.id} was sent back to ${t.assignee} to update the branch; it comes back to you when ready.`);
   }
 
   /** The scheduler: starts approved tickets whose dependencies are merged, up to the project's limit. */
