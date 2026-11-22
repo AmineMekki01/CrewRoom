@@ -68,7 +68,11 @@ export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir
     enabled: true,
     autoAllowBashIfSandboxed: true,
     allowUnsandboxedCommands: false,
-    network: { allowedDomains: ['registry.npmjs.org', '*.npmjs.org', 'registry.yarnpkg.com'], allowLocalBinding: true },
+    // Package registries, plus Playwright's browser downloads (devs set up and run browser tests, spec §21).
+    network: {
+      allowedDomains: ['registry.npmjs.org', '*.npmjs.org', 'registry.yarnpkg.com', 'cdn.playwright.dev', 'playwright.download.prss.microsoft.com', 'playwright.azureedge.net'],
+      allowLocalBinding: true,
+    },
     filesystem: {
       allowWrite: [
         o.worktree, o.tmpDir, '~/.npm', '~/.cache',
