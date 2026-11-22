@@ -4,13 +4,13 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
-import { Pipeline, QA_PORT_OFFSET, qaWorktree, scratchDir as scratchFor, type VerdictInput } from './pipeline';
+import { Pipeline, QA_PORT_OFFSET, qaWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
 import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
 import { AppRunner, detectDevCommand } from './apps';
 import { findBrowser, playwrightServer, type Browser } from './browser';
-import { evidenceDir, type ProofRole } from './evidence';
+import { evidenceDir, listProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
 import type { Character, Feature, InboxItem, InboxKind, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
@@ -339,7 +339,7 @@ export class Team extends EventEmitter implements TeamPort {
       if (githubRepo !== p.githubRepo || devCommand !== p.devCommand) this.emit('project', this.store.updateProject(p.id, { githubRepo, devCommand }));
       if (githubRepo && !p.githubRepo) {
         // Tickets that were waiting for a local merge now go through the PR flow instead of getting stuck.
-        for (const t of this.store.listTickets(p.id)) if (t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, t.notes);
+        for (const t of this.store.listTickets(p.id)) if (t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, { what: t.notes || t.title, howTested: '(built before the PR flow)' });
       }
     }
   }
@@ -402,7 +402,7 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
-  async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string): Promise<Ticket> {
+  async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string, done?: DevDone): Promise<Ticket> {
     const t = this.ticket(ticketId);
     if (t.status === status) return t; // repeated call: nothing new to tell the user
     if (status === 'in_review') {
@@ -413,7 +413,17 @@ export class Team extends EventEmitter implements TeamPort {
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
-      if (p.githubRepo) return this.pipeline.devDone(ticketId, notes);
+      if (p.githubRepo) {
+        if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
+        // Spec §21: the dev proves it works, when proof is possible (an app command and a browser).
+        if (p.devCommand && this.browser) {
+          if (t.appRound < t.round) throw new Error('Run the app first (start_app) and try your change in the browser.');
+          if (!listProof(evidenceDir(this.o.home, t, 'dev')).some((x) => x.kind === 'image')) {
+            throw new Error('Attach proof: take at least one screenshot of the feature working (browser_take_screenshot); for UI changes also record a short video (browser_start_video / browser_stop_video).');
+          }
+        }
+        return this.pipeline.devDone(ticketId, done);
+      }
     }
     const updated = this.store.updateTicket(ticketId, { status, notes });
     this.emit('ticket', updated);
@@ -567,7 +577,12 @@ export class Team extends EventEmitter implements TeamPort {
   async startApp(ctx: ToolCtx): Promise<string> {
     const { key, cwd, port, p } = this.appFor(ctx);
     if (!p.devCommand) throw new Error("the app command isn't set. Ask the user (ask_human) to set it on the Board.");
-    return (await this.apps.start(key, { cwd, command: p.devCommand, port })).url;
+    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port });
+    if (ctx.role === 'dev') {
+      const t = this.store.getTicket(ctx.ticketId!)!;
+      this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
+    }
+    return url;
   }
 
   stopApp(ctx: ToolCtx): void {
