@@ -131,3 +131,11 @@ test('agent commits lose tool co-author trailers; the user commits keep theirs',
   expect(agent).toContain('Body line.');
   expect(commitMsg(dir, {})).toContain('Co-Authored-By: Claude Haiku');
 });
+
+test('a project that sets core.hooksPath gets a note instead of a false "installed"', async () => {
+  const dir = await repo();
+  git(dir, ['config', 'core.hooksPath', '.husky']);
+  const r = await installHooks(dir);
+  expect(r.installed).toBe(false);
+  expect(r.note).toMatch(/core\.hooksPath/);
+});

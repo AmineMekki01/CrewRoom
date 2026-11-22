@@ -143,6 +143,11 @@ exit 0
 
 /** Installs the guard hooks in the shared .git, leaving any hook the user already has alone. */
 export async function installHooks(repo: string): Promise<{ installed: boolean; note?: string }> {
+  const hooksPath = await git(repo, ['config', '--get', 'core.hooksPath']).catch(() => '');
+  if (hooksPath) {
+    // Git runs the project's own hooks folder (e.g. husky) instead of .git/hooks; don't write into the user's tracked files.
+    return { installed: false, note: `This project sets core.hooksPath (${hooksPath}), so Crewroom's git hooks can't run here. Agents are still limited by the sandbox and command guard.` };
+  }
   const dir = path.resolve(repo, await git(repo, ['rev-parse', '--git-common-dir']), 'hooks');
   fs.mkdirSync(dir, { recursive: true });
   const skipped: string[] = [];
