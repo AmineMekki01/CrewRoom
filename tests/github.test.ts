@@ -55,3 +55,10 @@ test('numberFromUrl reads the last path segment', () => {
   expect(numberFromUrl('https://github.com/a/b/pull/14\n')).toBe(14);
   expect(() => numberFromUrl('nonsense')).toThrow(/Unexpected GitHub output/);
 });
+
+test('a hung command is killed after the time limit', async () => {
+  const { makeExec } = await import('../src/core/github');
+  const t0 = Date.now();
+  await expect(makeExec(300)('sleep', ['5'], '/tmp')).rejects.toThrow(/took too long/);
+  expect(Date.now() - t0).toBeLessThan(3000);
+});
