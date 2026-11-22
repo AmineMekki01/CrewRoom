@@ -1,4 +1,6 @@
-import { crew, fakeGitHub } from './harness';
+import fs from 'node:fs';
+import path from 'node:path';
+import { crew, fakeGitHub, git } from './harness';
 
 const ghCrew = () => crew({ github: fakeGitHub({ repo: 'me/notes' }) });
 
@@ -65,7 +67,7 @@ test('setDevCommand stores a trimmed command, empty clears it', async () => {
 test('projects set up before Stage 3 get their GitHub repo and app command at startup', async () => {
   const { team, store, projectId } = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
   store.updateProject(projectId, { githubRepo: null, devCommand: null }); // as left by Stage 2
-  require('node:fs').writeFileSync(require('node:path').join(store.getProject(projectId)!.path, 'package.json'), JSON.stringify({ dependencies: { expo: '51' } }));
+  fs.writeFileSync(path.join(store.getProject(projectId)!.path, 'package.json'), JSON.stringify({ dependencies: { expo: '51' } }));
   await team.refreshProjects();
   expect(store.getProject(projectId)).toMatchObject({ githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' });
 });
@@ -75,4 +77,24 @@ test('refreshing keeps a command the user set', async () => {
   team.setDevCommand(projectId, 'npm run web -- --port $PORT');
   await team.refreshProjects();
   expect(store.getProject(projectId)!.devCommand).toBe('npm run web -- --port $PORT');
+});
+
+test('a Stage 2 ticket waiting for a local merge goes through the PR flow once the project is on GitHub', async () => {
+  const { team, store, github, projectId, draft, opened } = await crew(); // starts local (no GitHub)
+  const [t] = team.proposePlan(projectId, 0, [draft('a')]);
+  await team.approvePlan(projectId);
+  await team.tick(projectId);
+  const wt = store.getTicket(t.id)!.worktree!;
+  fs.writeFileSync(path.join(wt, 'x.txt'), 'x');
+  git(wt, ['add', '-A']);
+  git(wt, ['commit', '-qm', 'x']);
+  await team.setTicketStatus(t.id, 'in_review', 'Done locally.', 'Amine');
+  store.updateTicket(t.id, { reviewer: null, qa: null }); // approved before reviewers existed
+  expect(store.getTicket(t.id)!.pr).toBeNull();
+  (github.gh as any).repoOf = async () => 'me/notes'; // the user logs in to gh / the remote is detected
+  store.updateProject(projectId, { githubRepo: null });
+  await team.refreshProjects();
+  const after = store.getTicket(t.id)!;
+  expect(after).toMatchObject({ status: 'in_review', pr: expect.any(Number), reviewer: 'Lea' });
+  expect(store.listSessions(projectId).some((s) => s.role === 'reviewer' && s.ticketId === t.id)).toBe(true);
 });

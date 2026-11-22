@@ -32,7 +32,7 @@ export class Pipeline {
   /** The dev is done: push the branch, open the PR (or reuse it), then start the review. */
   async devDone(ticketId: number, notes: string): Promise<Ticket> {
     const { team } = this;
-    let t = team.store.getTicket(ticketId)!;
+    let t = team.assignReviewers(team.store.getTicket(ticketId)!);
     const p = team.store.getProject(t.projectId)!;
     try {
       const pr = await team.lock(p.id).run(async () => {
