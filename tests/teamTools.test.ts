@@ -20,6 +20,7 @@ function setup(over: Partial<TeamPort> = {}) {
     sendMessage: () => ({}) as any,
     readMessages: () => [],
     askHuman: () => 1,
+    proposeFeatures: () => ({}) as any,
     ...over,
   };
   const ctx = (o: Partial<ToolCtx>): ToolCtx => ({ team, sessionId: 1, character: 'Amine', role: 'dev', projectId: p.id, ticketId: null, ...o });
@@ -68,7 +69,7 @@ test('crewServer exposes the crew tool names', () => {
   const { ctx } = setup();
   const s = crewServer(ctx({}));
   expect(s.name).toBe('crew');
-  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human']);
+  expect(TOOL_NAMES).toEqual(['create_tickets', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features']);
 });
 
 test('send_message uses the caller as sender and its ticket by default', async () => {
@@ -94,4 +95,13 @@ test('ask_human files a question and returns at once', async () => {
   expect(await handlers.ask_human(ctx({ sessionId: 3 }), { text: 'Which sort is default?', options: ['date', 'title'] }))
     .toBe('Asked. The answer will arrive as a message from you.');
   expect(asked[0]).toEqual([expect.any(Number), 3, 'Amine', 'Which sort is default?', ['date', 'title']]);
+});
+
+test('only the ideation lead can propose features', async () => {
+  const got: unknown[] = [];
+  const { ctx } = setup({ proposeFeatures: (...a: unknown[]) => { got.push(a); return { id: 1 } as any; } });
+  const features = [{ title: 'Search', problem: 'p', approach: 'a', effort: 'S', risks: 'r' }];
+  expect(await handlers.propose_features(ctx({ role: 'dev' }), { features })).toMatch(/^Error: only the lead of an ideation run/);
+  expect(await handlers.propose_features(ctx({ role: 'ideator', character: 'Lea', sessionId: 9 }), { features })).toMatch(/1 feature/);
+  expect(got[0]).toEqual([expect.any(Number), 9, features]);
 });

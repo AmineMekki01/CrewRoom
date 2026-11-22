@@ -49,6 +49,11 @@ const api: SwarmApi = {
   onInbox: on('inbox'),
   onMessage: on('message'),
   onOpen: on('open'),
+  startImprove: invoke('startImprove'),
+  listProposals: invoke('listProposals'),
+  acceptProposal: invoke('acceptProposal'),
+  dismissProposal: invoke('dismissProposal'),
+  onProposal: on('proposal'),
   pty: {
     spawn: invoke('ptySpawn'),
     write: invoke('ptyWrite'),

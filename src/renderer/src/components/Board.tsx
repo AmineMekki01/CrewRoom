@@ -1,4 +1,4 @@
-import type { Character, GitState, Project, Session, Ticket, TicketStatus } from '../../../shared/types';
+import type { Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
 import { Avatar } from './Avatar';
 
 const COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
@@ -24,6 +24,8 @@ export function Board(p: {
   onDiscard: () => void;
   onSelect: (id: number) => void;
   onSetMax: (n: number) => void;
+  proposals: Proposal[];
+  onOpenProposal: () => void;
 }) {
   const planned = p.tickets.filter((t) => t.status === 'planned');
   const ready = !!p.project.defaultBranch;
@@ -54,6 +56,16 @@ export function Board(p: {
           <button className="primary" onClick={p.onSetupGit}>Set up git</button>
         </div>
       )}
+
+      {p.proposals.map((x) => (
+        <div key={x.id} className="callout plan">
+          <div>
+            <b>{x.lead} proposed {x.features.length} feature{x.features.length === 1 ? '' : 's'}.</b> Pick the ones to build.
+            <div className="note">{x.question}</div>
+          </div>
+          <button className="primary" onClick={p.onOpenProposal}>Review proposal</button>
+        </div>
+      ))}
 
       {planned.length > 0 && (
         <div className="callout plan">
