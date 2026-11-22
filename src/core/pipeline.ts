@@ -105,7 +105,15 @@ export class Pipeline {
   }
 
   /** Checks GitHub for PRs merged or closed outside the app (also run once at startup). Network errors are ignored. */
-  async poll(projectId?: number): Promise<void> {
+  poll(projectId?: number): Promise<void> {
+    // One check at a time: an overlapping call (timer, "Check GitHub", startup) joins the one in flight.
+    this.polling ??= this.pollOnce(projectId).finally(() => { this.polling = null; });
+    return this.polling;
+  }
+
+  private polling: Promise<void> | null = null;
+
+  private async pollOnce(projectId?: number): Promise<void> {
     const { team } = this;
     const projects = team.store.listProjects().filter((p) => p.githubRepo && (projectId == null || p.id === projectId));
     for (const p of projects) {
@@ -113,7 +121,7 @@ export class Pipeline {
         // Every open ticket with a PR: the user may merge on GitHub even a blocked or retried one (spec §9.11).
         if (!t.pr || t.status === 'merged') continue;
         const state = await team.github.prState(p.path, t.pr).catch(() => null);
-        if (state?.state === 'MERGED') await this.closeOut(t.id);
+        if (state?.state === 'MERGED') await this.closeOut(t.id).catch((e) => console.error(`close-out of #${t.id} failed:`, e));
         else if (state?.state === 'CLOSED' && t.status !== 'blocked') team.blockTicket(t.id, `PR #${t.pr} was closed without merging.`);
       }
     }

@@ -20,15 +20,26 @@ export interface GitHub {
 }
 
 const run = promisify(execFile);
-const defaultExec: Exec = async (cmd, args, cwd) => {
-  try {
-    // CREWROOM_APP lets the app's own pushes through the guard hooks.
-    return (await run(cmd, args, { cwd, env: { ...process.env, CREWROOM_APP: '1', GH_PROMPT_DISABLED: '1' }, maxBuffer: 8 * 1024 * 1024 })).stdout;
-  } catch (e) {
-    const err = e as Error & { stderr?: string };
-    throw new Error((err.stderr || err.message).trim().split('\n').slice(-3).join(' '));
-  }
-};
+
+/**
+ * Runs gh/git for the app. A hung call (network drop, a credential prompt) is killed after `timeoutMs`, so it can't hold
+ * a project's git lock forever. CREWROOM_APP lets the app's own pushes through the guard hooks.
+ */
+export function makeExec(timeoutMs = 120_000): Exec {
+  return async (cmd, args, cwd) => {
+    try {
+      return (await run(cmd, args, {
+        cwd, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, CREWROOM_APP: '1', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' },
+      })).stdout;
+    } catch (e) {
+      const err = e as Error & { stderr?: string; killed?: boolean; signal?: string };
+      if (err.killed || err.signal === 'SIGKILL') throw new Error(`${cmd} ${args[0]} took too long and was stopped (over ${Math.round(timeoutMs / 1000)} s).`);
+      throw new Error((err.stderr || err.message).trim().split('\n').slice(-3).join(' '));
+    }
+  };
+}
+const defaultExec = makeExec();
 
 /** The number at the end of an issue or PR URL, as printed by `gh issue/pr create`. */
 export function numberFromUrl(url: string): number {

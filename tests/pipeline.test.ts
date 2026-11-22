@@ -355,3 +355,12 @@ test('a conflict fetches the latest main and has the dev rebase onto it, even wh
   const dev = c.opened.filter((o) => o.opts.cwd === t.worktree && o.opts.permissionMode === 'acceptEdits');
   expect(dev.flatMap((o) => o.send.mock.calls.flat()).join('\n')).toMatch(/git rebase origin\/main/);
 });
+
+test('overlapping GitHub checks share one run', async () => {
+  const c = await ghCrew();
+  const t = await readyTicket(c);
+  const before = c.github.called('prState').length;
+  await Promise.all([c.team.pipeline.poll(), c.team.pipeline.poll(), c.team.pipeline.poll(c.projectId)]);
+  expect(c.github.called('prState').length - before).toBe(1);
+  expect(c.store.getTicket(t.id)!.status).toBe('ready_to_merge');
+});
