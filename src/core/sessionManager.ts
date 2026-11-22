@@ -31,6 +31,7 @@ export class SessionManager extends EventEmitter {
   private live = new Map<number, Live>();
   private pending = new Map<string, Pending>();
   private stopping = new Set<number>(); // sessions whose current turn the user stopped
+  private takenOver = new Set<number>(); // sessions the user is running in a terminal: the agent stays paused
   private createSession: (o: ClaudeSessionOpts) => Live;
 
   constructor(private store: Store, private opts: SessionManagerOpts) {
@@ -48,6 +49,7 @@ export class SessionManager extends EventEmitter {
   }
 
   send(sessionId: number, text: string): void {
+    if (this.takenOver.has(sessionId)) throw new Error('You took over this session in the terminal. Hand back first.');
     this.stopping.delete(sessionId);
     this.record(sessionId, { kind: 'user_text', text });
     let live: Live;
@@ -69,6 +71,7 @@ export class SessionManager extends EventEmitter {
    */
   deliver(sessionId: number, from: string, text: string, opts: { wake: boolean }): void {
     this.record(sessionId, { kind: 'message_in', from, text });
+    if (this.takenOver.has(sessionId)) return; // kept in its history; the user sees it in the terminal session's log
     const live = this.live.get(sessionId);
     if (!live && !opts.wake) return;
     let target: Live;
@@ -102,12 +105,14 @@ export class SessionManager extends EventEmitter {
     for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
     this.live.get(sessionId)?.close();
     this.live.delete(sessionId);
+    this.takenOver.add(sessionId);
     this.record(sessionId, { kind: 'note', text: 'You took over in the terminal.' });
     this.setStatus(sessionId, 'stopped');
     return { cwd: s.cwd ?? this.store.getProject(s.projectId)!.path, nativeId: s.nativeId };
   }
 
   handBack(sessionId: number): void {
+    this.takenOver.delete(sessionId);
     this.record(sessionId, { kind: 'note', text: 'You handed back. The agent continues from where you left off.' });
     this.setStatus(sessionId, 'idle');
   }
