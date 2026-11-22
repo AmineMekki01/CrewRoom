@@ -10,6 +10,13 @@ const exec = promisify(execFile);
 /** A git failure with a message meant for the user. */
 export class CrewGitError extends Error {}
 
+/** The branch conflicts with the target branch; the merge was undone. */
+export class MergeConflictError extends CrewGitError {
+  constructor(public files: string[]) {
+    super(`Merge conflict in ${files.join(', ') || 'some files'}.`);
+  }
+}
+
 /** Every git call made by the app carries CREWROOM_APP=1, which the guard hooks let through. */
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await exec('git', args, { cwd, env: { ...process.env, CREWROOM_APP: '1' }, maxBuffer: 32 * 1024 * 1024 });
@@ -80,8 +87,10 @@ export async function mergeBranch(repo: string, branch: string, into: string): P
   try {
     await git(repo, ['merge', '--no-ff', '-q', '-m', `Merge ${branch}`, branch]);
   } catch (e) {
+    const files = await git(repo, ['diff', '--name-only', '--diff-filter=U']).catch(() => '');
     await git(repo, ['merge', '--abort']).catch(() => undefined);
-    throw new CrewGitError(`The merge of ${branch} hit a conflict and was undone. ${(e as Error).message.split('\n').slice(-3).join(' ')}`);
+    if (files) throw new MergeConflictError(files.split('\n'));
+    throw new CrewGitError(`The merge of ${branch} failed and was undone: ${(e as Error).message.split('\n').slice(-3).join(' ')}`);
   }
 }
 

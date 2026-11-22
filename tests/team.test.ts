@@ -205,3 +205,21 @@ test('a cleanup failure after a successful merge still marks the ticket merged',
   }
   expect(fs.existsSync(path.join(proj, 'a.txt'))).toBe(true);
 });
+
+test('a merge conflict sends the ticket back to its dev with the conflicting files', async () => {
+  const { team, store, opened, projectId } = await setup();
+  const [a, b] = team.proposePlan(projectId, 0, [d('a'), d('b', 'Nora')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  for (const t of [a, b]) {
+    const wt = store.getTicket(t.id)!.worktree!;
+    fs.writeFileSync(path.join(wt, 'App.js'), `changed by ${t.id}`);
+    git(wt, ['commit', '-qam', `edit ${t.id}`]);
+    await team.setTicketStatus(t.id, 'in_review', 'done', t.assignee);
+  }
+  await team.merge(a.id);
+  await expect(team.merge(b.id)).rejects.toThrow(/App\.js.*sent back to Nora/s);
+  expect(store.getTicket(b.id)).toMatchObject({ status: 'in_progress' });
+  const nora = opened.find((o) => o.opts.cwd === store.getTicket(b.id)!.worktree)!;
+  expect(nora.send).toHaveBeenLastCalledWith(expect.stringMatching(/App\.js.*git rebase main/s));
+});
