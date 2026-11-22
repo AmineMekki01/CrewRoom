@@ -70,6 +70,20 @@ A broken file shows its error in the sidebar instead of stopping the app.
    - **Without GitHub:** a finished ticket waits in **Waiting on you**, and **Merge** merges its branch into your
      project's branch on your Mac. If it conflicts, the ticket goes back to its dev to rebase.
 
+   **Proof and quality (GitHub projects):**
+   - A dev can't send work to review until it has run the app (`start_app`) in that round and taken at least one
+     screenshot of the feature working; for UI changes it also records a short video. The PR reads
+     *What changed / How I tested / Proof / Acceptance criteria*.
+   - The reviewer works in its own copy of the branch, runs the tests, build and lint, looks at the app for UI changes,
+     and posts a GitHub review with line comments: findings marked **Blocking**, **Should fix** or **Nit**. Only
+     blocking findings send work back.
+   - QA writes a test plan first, records the main flow, screenshots key passes and every failure, and posts
+     **Failed / Passed / Skipped** with the proof.
+   - Proof lives on a `crewroom-evidence` branch in your repo (images show on the PR) and in the ticket panel.
+   - If the repo has no browser tests, the lead's plan starts with a ticket that sets up Playwright tests; devs then
+     write tests for each ticket's acceptance criteria.
+   - Agents' apps run in a macOS sandbox that can only write their own copy, temp folders and tool caches.
+
    Worktrees get a fast copy of your project's installed `node_modules`. QA's browser is Google Chrome if installed,
    otherwise Playwright's own Chromium (`npx playwright install chromium`), headless and in a fresh profile each time.
 

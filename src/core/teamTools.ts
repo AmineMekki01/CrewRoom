@@ -2,14 +2,14 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
 import type { Character, Feature, Message, Proposal, Role, Ticket, TicketDraft } from '../shared/types';
-import type { VerdictInput } from './pipeline';
+import type { Finding, VerdictInput } from './pipeline';
 
 /** What the crew tools need from the team orchestrator (Team implements it; tests fake it). */
 export interface TeamPort {
   store: Store;
   characters(): Character[];
   proposePlan(projectId: number, leadSessionId: number, drafts: TicketDraft[]): Ticket[];
-  setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, by: string): Promise<Ticket>;
+  setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, by: string, done?: { what: string; howTested: string }): Promise<Ticket>;
   rosterText(projectId: number): string;
   sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message;
   readMessages(projectId: number, name: string): Message[];
@@ -38,7 +38,11 @@ const shapes = {
   create_tickets: { tickets: z.array(draftShape) },
   list_tickets: {},
   get_ticket: { id: z.number() },
-  update_ticket: { id: z.number(), status: z.enum(['in_review', 'blocked']), notes: z.string() },
+  update_ticket: {
+    id: z.number(), status: z.enum(['in_review', 'blocked']), notes: z.string().optional().describe('For blocked: what is missing'),
+    what: z.string().optional().describe('in_review: what changed, 1-3 short lines'),
+    how_tested: z.string().optional().describe('in_review: how you tested it, 1-3 short lines'),
+  },
   team_status: {},
   send_message: {
     to: z.string().describe('A teammate\'s name, "you" for the user, or "all" (avoid: it costs every agent tokens)'),
@@ -57,8 +61,20 @@ const shapes = {
     })).describe('Ranked, best first'),
   },
   submit_review: {
-    verdict: z.enum(['approved', 'changes_needed']),
-    notes: z.string().describe('What you checked and found; for changes, exactly what to fix (and steps to reproduce)'),
+    verdict: z.enum(['approved', 'changes_needed']).optional().describe('QA only; a review is changes_needed exactly when a finding is blocking'),
+    summary: z.string().optional().describe('Reviewer: one line of overall judgement'),
+    findings: z.array(z.object({
+      severity: z.enum(['blocking', 'should_fix', 'nit']),
+      file: z.string().optional(), line: z.number().optional().describe('A line in the new version of the file, inside the diff'),
+      text: z.string().describe('One line: what is wrong and what to do'),
+    })).optional().describe('Reviewer: only real findings'),
+    questions: z.array(z.string()).optional(),
+    notes: z.string().optional(),
+    scenarios: z.array(z.object({
+      name: z.string(), ok: z.boolean(),
+      steps: z.string().optional(), expected: z.string().optional(), actual: z.string().optional(),
+    })).optional().describe('QA: every scenario of your test plan and its result (steps/expected/actual for failures)'),
+    skipped: z.array(z.object({ name: z.string(), reason: z.string() })).optional().describe('QA: planned checks you did not run, and why'),
     scenarios_passed: z.number().optional().describe('QA: scenarios that passed'),
     scenarios_total: z.number().optional().describe('QA: scenarios you ran'),
   },
@@ -109,10 +125,10 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     const t = ctx.team.store.getTicket(id);
     return t && t.projectId === ctx.projectId ? ticketText(t) : `Error: no ticket #${id} in this project.`;
   },
-  async update_ticket(ctx, { id, status, notes }: { id: number; status: 'in_review' | 'blocked'; notes: string }) {
+  async update_ticket(ctx, { id, status, notes, what, how_tested }: { id: number; status: 'in_review' | 'blocked'; notes?: string; what?: string; how_tested?: string }) {
     if (ctx.ticketId !== id) return `Error: you can only update your own ticket${ctx.ticketId ? ` (#${ctx.ticketId})` : ''}.`;
     try {
-      const t = await ctx.team.setTicketStatus(id, status, notes, ctx.character);
+      const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested ? { what: what ?? '', howTested: how_tested ?? '' } : undefined);
       return `Ticket #${t.id} is now ${t.status}.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
@@ -142,18 +158,27 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     ctx.team.proposeFeatures(ctx.projectId, ctx.sessionId, features);
     return `Proposed ${features.length} feature${features.length === 1 ? '' : 's'}. The user will pick which ones to build.`;
   },
-  async submit_review(ctx, a: { verdict: 'approved' | 'changes_needed'; notes: string; scenarios_passed?: number; scenarios_total?: number }) {
+  async submit_review(ctx, a: {
+    verdict?: 'approved' | 'changes_needed'; notes?: string; scenarios_passed?: number; scenarios_total?: number;
+    summary?: string; findings?: Finding[]; questions?: string[];
+    scenarios?: { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }[]; skipped?: { name: string; reason: string }[];
+  }) {
     if (ctx.role !== 'reviewer' && ctx.role !== 'qa') return 'Error: only the reviewer or QA of a ticket can submit a review.';
     const scenarios = a.scenarios_total != null ? { passed: a.scenarios_passed ?? 0, total: a.scenarios_total } : undefined;
+    if (ctx.role === 'reviewer' && a.summary == null) return 'Error: give a one-line summary, and your findings (or an empty list).';
     try {
-      await ctx.team.submitVerdict(ctx, { ok: a.verdict === 'approved', notes: a.notes, ...(scenarios ? { scenarios } : {}) });
+      await ctx.team.submitVerdict(ctx, ctx.role === 'reviewer'
+        ? { summary: a.summary, findings: a.findings ?? [], questions: a.questions }
+        : a.scenarios
+          ? { ok: a.verdict !== 'changes_needed', summary: a.summary ?? a.notes ?? '', results: a.scenarios, skipped: a.skipped }
+          : { ok: a.verdict === 'approved', notes: a.notes ?? '', ...(scenarios ? { scenarios } : {}) });
       return 'Your verdict was posted on the PR. You are done with this ticket.';
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }
   },
   async start_app(ctx) {
-    if (ctx.role !== 'dev' && ctx.role !== 'qa') return 'Error: only devs and QA run the app.';
+    if (ctx.role !== 'dev' && ctx.role !== 'qa' && ctx.role !== 'reviewer') return 'Error: only devs, reviewers and QA run the app.';
     try {
       const url = await ctx.team.startApp(ctx);
       return `The app is running at ${url}. Open it with the browser tools. Call stop_app when you're done.`;

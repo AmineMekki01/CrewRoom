@@ -17,7 +17,14 @@ export type TicketStatus =
   | 'planned' | 'approved' | 'in_progress' | 'changes_needed' | 'in_review' | 'in_qa' | 'ready_to_merge' | 'merged' | 'blocked';
 
 /** A reviewer's or QA's verdict on a ticket's PR. */
-export interface Verdict { by: string; step: 'review' | 'qa'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number }
+export interface Finding { severity: 'blocking' | 'should_fix' | 'nit'; file?: string; line?: number; text: string }
+export interface ProofLink { name: string; kind: 'image' | 'video'; local: string; url: string | null }
+export interface ScenarioResult { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }
+export interface Verdict {
+  by: string; step: 'review' | 'qa'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
+  summary?: string; findings?: Finding[]; questions?: string[];
+  results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
+}
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
 export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa';
 
@@ -54,6 +61,10 @@ export interface Ticket {
   qa: string | null;
   failures: number;
   verdicts: Verdict[];
+  /** Goes up each time the dev's work goes to review. */
+  round: number;
+  /** The round in which the dev last started the app. */
+  appRound: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -160,6 +171,8 @@ export interface SwarmApi {
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */
   pollGitHub(projectId: number): Promise<void>;
+  /** Proof files of a ticket, per round and role folder (e.g. r1-dev). */
+  ticketProof(ticketId: number): Promise<{ folder: string; proofs: ProofLink[] }[]>;
   /** Try a blocked ticket again (wakes its dev with the note, or puts it back in the queue). */
   retryTicket(ticketId: number, note?: string): Promise<Ticket>;
   /** Asks to confirm, then removes the ticket's worktree, branch and session and frees its dependents. */

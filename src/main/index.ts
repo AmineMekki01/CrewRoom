@@ -1,4 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, shell } from 'electron';
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { openDb } from '../core/db';
@@ -11,6 +13,21 @@ import type { InboxItem } from '../shared/types';
 import { gitState, installHooks } from '../core/git';
 import { claudeAccount } from '../core/account';
 import { spawnPty, writePty, resizePty, killPty, killAllPty } from './pty';
+import { listProof } from '../core/evidence';
+
+// Proof screenshots and videos are served to the page from Crewroom's evidence folder only.
+protocol.registerSchemesAsPrivileged([{ scheme: 'crewroom-proof', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+function serveProof(): void {
+  const root = path.join(swarmHome(), 'evidence');
+  fs.mkdirSync(root, { recursive: true });
+  const realRoot = fs.realpathSync(root) + path.sep;
+  protocol.handle('crewroom-proof', (req) => {
+    const file = path.resolve(decodeURIComponent(new URL(req.url).pathname));
+    const real = fs.existsSync(file) ? fs.realpathSync(file) : '';
+    if (!real.startsWith(realRoot)) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(real).toString());
+  });
+}
 
 let win: BrowserWindow | null = null;
 
@@ -187,6 +204,13 @@ function setup(): SessionManager {
     setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
+    ticketProof: (ticketId: number) => {
+      const t = store.getTicket(ticketId);
+      if (!t) return [];
+      const dir = path.join(swarmHome(), 'evidence', String(t.projectId), String(t.id));
+      if (!fs.existsSync(dir)) return [];
+      return fs.readdirSync(dir).sort().map((d) => ({ folder: d, proofs: listProof(path.join(dir, d)) })).filter((x) => x.proofs.length);
+    },
     abandonTicket: async (id: number) => {
       const t = store.getTicket(id)!;
       if (!(await confirm(`Abandon "${t.title}"?`, `Its agent stops, and its worktree and branch ${t.branch ?? ''} are deleted with any work not merged. Tickets that depend on it no longer wait for it.`, 'Abandon'))) return false;
@@ -215,6 +239,7 @@ function setup(): SessionManager {
 }
 
 app.whenReady().then(() => {
+  serveProof();
   const mgr = setup();
   app.on('before-quit', () => {
     killAllPty();

@@ -62,3 +62,15 @@ test('a hung command is killed after the time limit', async () => {
   await expect(makeExec(300)('sleep', ['5'], '/tmp')).rejects.toThrow(/took too long/);
   expect(Date.now() - t0).toBeLessThan(3000);
 });
+
+test('gh review call: method, path and COMMENT event', async () => {
+  let sent: any = null;
+  const { gh, calls } = fake((cmd, args) => {
+    const i = args.indexOf('--input');
+    if (i >= 0) sent = JSON.parse(require('node:fs').readFileSync(args[i + 1], 'utf8'));
+    return '{}';
+  });
+  await gh.review('/p', 'me/notes', 14, { body: 'B', comments: [{ path: 'App.js', line: 3, body: 'c' }] });
+  expect(calls[0].args.slice(0, 4)).toEqual(['api', '--method', 'POST', 'repos/me/notes/pulls/14/reviews']);
+  expect(sent).toEqual({ body: 'B', event: 'COMMENT', comments: [{ path: 'App.js', line: 3, side: 'RIGHT', body: 'c' }] });
+});

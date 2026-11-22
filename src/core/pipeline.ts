@@ -1,14 +1,60 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
+import { evidenceDir, listProof, proofMarkdown, publishProof, sweepProof, type Proof } from './evidence';
 import type { Team } from './team';
-import type { Project, Ticket, Verdict } from '../shared/types';
+import type { Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
 
+/** What the dev reports when its work is ready for review. */
+export interface DevDone { what: string; howTested: string }
+
 export interface VerdictFrom { sessionId: number; character: string; role: 'reviewer' | 'qa' }
-export interface VerdictInput { ok: boolean; notes: string; scenarios?: { passed: number; total: number } }
+export interface Finding { severity: 'blocking' | 'should_fix' | 'nit'; file?: string; line?: number; text: string }
+
+/**
+ * A verdict. A reviewer gives summary + findings (+ questions): it's "changes needed" exactly when a finding is
+ * blocking. The older form (ok + notes) still works.
+ */
+export interface VerdictInput {
+  ok?: boolean; notes?: string; scenarios?: { passed: number; total: number };
+  summary?: string; findings?: Finding[]; questions?: string[];
+  /** QA: the test plan's scenarios and their results, and what was skipped. */
+  results?: ScenarioResult[]; skipped?: { name: string; reason: string }[];
+}
+
+/** Spec §21 QA: verdict + count, one line of summary, failures with steps, passes, skipped, proof. */
+export function qaBody(name: string, ok: boolean, summary: string, results: ScenarioResult[], skipped: { name: string; reason: string }[], proofs: Proof[]): string {
+  const failed = results.filter((r) => !r.ok);
+  const passed = results.filter((r) => r.ok);
+  const fail = (r: ScenarioResult) => `- ${r.name}${r.steps ? ` — ${r.steps}` : ''}${r.expected || r.actual ? ` → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}` : ''}`;
+  const section = (title: string, lines: string[]) => (lines.length ? ['', `**${title}**`, ...lines] : []);
+  return [
+    `🧪 QA by ${name}: ${ok ? '✅ approved' : '❌ changes needed'} (${passed.length}/${results.length} scenarios)`,
+    summary.trim(),
+    ...section('Failed', failed.map(fail)),
+    ...section('Passed', passed.map((r) => `- ${r.name}`)),
+    ...section('Skipped', skipped.map((s) => `- ${s.name} — ${s.reason}`)),
+    ...(proofs.length ? ['', '**Proof**', proofMarkdown(proofs)] : []),
+  ].join('\n');
+}
+
+const SEVERITY: Record<Finding['severity'], string> = { blocking: 'Blocking', should_fix: 'Should fix', nit: 'Nit' };
+const findingLine = (f: Finding) => `**${SEVERITY[f.severity]}**${f.file ? ` · ${f.file}${f.line ? `:${f.line}` : ''}` : ''} — ${f.text}`;
+
+/** Spec §21 review: a verdict line, one line of judgement, findings by severity, then questions. */
+export function reviewBody(name: string, ok: boolean, summary: string, findings: Finding[], questions: string[] = []): string {
+  const order: Finding['severity'][] = ['blocking', 'should_fix', 'nit'];
+  const sorted = [...findings].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));
+  return [
+    `🔍 Review by ${name}: ${ok ? '✅ approved' : '❌ changes needed'}`,
+    summary.trim(),
+    ...(sorted.length ? ['', ...sorted.map(findingLine)] : []),
+    ...(questions.length ? ['', '**Questions**', ...questions.map((q) => `- ${q}`)] : []),
+  ].join('\n');
+}
 
 const scenarioText = (s?: { passed: number; total: number }) => (s ? ` (${s.passed}/${s.total} scenarios)` : '');
 
@@ -16,10 +62,13 @@ const scenarioText = (s?: { passed: number; total: number }) => (s ? ` (${s.pass
 export function verdictComment(step: 'review' | 'qa', name: string, v: VerdictInput): string {
   const head = step === 'review' ? `🔍 Review by ${name}` : `🧪 QA by ${name}`;
   const result = v.ok ? `✅ approved${step === 'qa' ? scenarioText(v.scenarios) : ''}` : '❌ changes needed';
-  return `${head}: ${result}${v.notes.trim() ? `\n\n${v.notes.trim()}` : ''}`;
+  const notes = (v.notes ?? '').trim();
+  return `${head}: ${result}${notes ? `\n\n${notes}` : ''}`;
 }
 
 export const qaWorktree = (home: string, t: Ticket) => path.join(home, 'worktrees', String(t.projectId), `${t.id}-qa`);
+export const reviewWorktree = (home: string, t: Ticket) => path.join(home, 'worktrees', String(t.projectId), `${t.id}-review`);
+export const REVIEW_PORT_OFFSET = 7;
 export const scratchDir = (home: string, t: Ticket, suffix = '') => path.join(home, 'tmp', String(t.projectId), `${t.id}${suffix}`);
 
 /**
@@ -30,25 +79,29 @@ export class Pipeline {
   constructor(private team: Team, private o: { home: string }) {}
 
   /** The dev is done: push the branch, open the PR (or reuse it), then start the review. */
-  async devDone(ticketId: number, notes: string): Promise<Ticket> {
+  async devDone(ticketId: number, done: DevDone): Promise<Ticket> {
     const { team } = this;
     let t = team.assignReviewers(team.store.getTicket(ticketId)!);
     const p = team.store.getProject(t.projectId)!;
     try {
       const pr = await team.lock(p.id).run(async () => {
+        const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path, repo: p.githubRepo!, ticketId: t.id,
+          round: t.round, role: 'dev', proofs: listProof(evidenceDir(this.o.home, t, 'dev')) });
+        const body = prBody(t, done, proofs);
         await team.github.pushBranch(p.path, t.branch!);
-        // A PR closed on GitHub (and blocked, then retried) is replaced by a new one.
+        // A PR closed on GitHub (and blocked, then retried) is replaced by a new one; an open one gets the new body.
         const open = t.pr != null && (await team.github.prState(p.path, t.pr)).state === 'OPEN';
-        return open ? t.pr! : team.github.createPr(p.path, { head: t.branch!, base: p.defaultBranch!, title: t.title, body: prBody(t, notes) });
+        if (open) await team.github.editPr(p.path, t.pr!, body).catch((e) => console.error('PR body update failed:', e));
+        return open ? t.pr! : team.github.createPr(p.path, { head: t.branch!, base: p.defaultBranch!, title: t.title, body });
       });
-      t = team.store.updateTicket(t.id, { status: 'in_review', notes, pr });
+      t = team.store.updateTicket(t.id, { status: 'in_review', notes: done.what, pr });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't push or open the PR: ${(e as Error).message}`);
       return team.store.getTicket(t.id)!;
     }
     team.resolveTicketItems(t.id);
     team.emit('ticket', t);
-    this.startReview(t, p);
+    await this.startReview(t, p);
     return team.store.getTicket(t.id)!;
   }
 
@@ -60,13 +113,61 @@ export class Pipeline {
     const expected = step === 'review' ? 'in_review' : 'in_qa';
     if (t.status !== expected) throw new Error(`#${t.id} isn't waiting for ${step === 'review' ? 'a review' : 'QA'} right now.`);
     const p = team.store.getProject(t.projectId)!;
-    await team.github.comment(p.path, t.pr!, verdictComment(step, from.character, v)).catch((e) =>
-      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` }));
-    const record: Verdict = { by: from.character, step, ok: v.ok, notes: v.notes, scenarios: v.scenarios, at: Date.now() };
+    const workdir = step === 'qa' ? qaWorktree(this.o.home, t) : reviewWorktree(this.o.home, t);
+    if (fs.existsSync(workdir)) await sweepProof(workdir, evidenceDir(this.o.home, t, step));
+    const proofs = listProof(evidenceDir(this.o.home, t, step));
+    if (step === 'review' && p.devCommand && team.browser && !team.reviewerRan.has(`${t.id}:${t.round}`)) {
+      throw new Error('Run the app first (start_app) and look at the change, then review.');
+    }
+    if (step === 'qa' && p.devCommand && team.browser && !proofs.some((x) => x.kind === 'image')) {
+      throw new Error('Attach proof: screenshots of key passes and every failure, with browser_take_screenshot (no filename).');
+    }
+    const published = await team.lock(p.id).run(() => publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path,
+      repo: p.githubRepo!, ticketId: t.id, round: t.round, role: step, proofs }));
+    if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published);
+    const structured = step === 'review' && (v.summary != null || v.findings != null);
+    const findings = v.findings ?? [];
+    const ok = structured ? !findings.some((f) => f.severity === 'blocking') : v.ok ?? true;
+    const notes = structured ? v.summary ?? '' : v.notes ?? '';
+    const postFailed = (e: unknown) => team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` });
+    if (structured) {
+      const body = reviewBody(from.character, ok, notes, findings, v.questions) + (published.length ? `\n\n**Proof**\n${proofMarkdown(published)}` : '');
+      const comments = findings.filter((f) => f.file && f.line).map((f) => ({ path: f.file!, line: f.line!, body: `**${SEVERITY[f.severity]}**: ${f.text}` }));
+      // A line outside the diff makes GitHub reject the whole review (422): post the same text as a plain comment.
+      await team.github.review(p.path, p.githubRepo!, t.pr!, { body, comments })
+        .catch(() => team.github.comment(p.path, t.pr!, body)).catch(postFailed);
+    } else {
+      await team.github.comment(p.path, t.pr!, verdictComment(step, from.character, { ...v, ok, notes })).catch(postFailed);
+    }
+    const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published,
+      ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}) };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
-    if (!v.ok) return this.fail(updated, from.character, step, v.notes);
+    if (!ok) {
+      const forDev = structured ? findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n') || notes : notes;
+      return this.fail(updated, from.character, step, forDev);
+    }
     if (step === 'review') return this.startQa(updated, p);
+    return this.ready(updated, p);
+  }
+
+  private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[]): Promise<Ticket> {
+    const { team } = this;
+    const results = v.results ?? [];
+    const ok = v.ok !== false && results.every((r) => r.ok);
+    const summary = v.summary ?? v.notes ?? '';
+    const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs);
+    await team.github.comment(p.path, t.pr!, body).catch((e) =>
+      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` }));
+    const scenarios = { passed: results.filter((r) => r.ok).length, total: results.length };
+    const record: Verdict = { by: from.character, step: 'qa', ok, notes: summary, scenarios, at: Date.now(), summary, results, skipped: v.skipped ?? [], proof: proofs };
+    const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
+    team.mgr.close(from.sessionId);
+    team.apps.stop(`${t.id}-qa`);
+    if (!ok) {
+      const failed = results.filter((r) => !r.ok).map((r) => `${r.name}: ${r.steps ?? ''} → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}`);
+      return this.fail(updated, from.character, 'qa', failed.join('\n') || summary);
+    }
     return this.ready(updated, p);
   }
 
@@ -80,7 +181,7 @@ export class Pipeline {
     if (state.state === 'MERGED') return this.closeOut(t.id);
     if (state.state === 'CLOSED') throw new Error(`PR #${t.pr} is closed on GitHub. Reopen it there, or abandon the ticket.`);
     if (state.mergeable === 'CONFLICTING') {
-      const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `PR #${t.pr} conflicts with ${p.defaultBranch}.` });
+      const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `PR #${t.pr} conflicts with ${p.defaultBranch}.`, round: t.round + 1 });
       team.emit('ticket', updated);
       team.resolveTicketItems(t.id);
       // The dev can't reach GitHub from its sandbox: fetch what GitHub has, so origin/<base> is current whatever the
@@ -90,6 +191,7 @@ export class Pipeline {
         team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't fetch ${base} from GitHub for #${t.id}'s rebase: ${(e as Error).message}` }));
       const dev = team.store.sessionForTicket(t.id);
       if (dev) {
+        team.mgr.close(dev.id);
         team.mgr.deliver(dev.id, 'Crewroom', `${base} changed on GitHub and PR #${t.pr} now conflicts with it. ` +
           `Rebase your branch onto it (git rebase origin/${base}), resolve the conflicts keeping both changes working, ` +
           'run your checks again, commit, then call update_ticket with in_review.', { wake: true });
@@ -154,12 +256,12 @@ export class Pipeline {
       const s = team.store.sessionForTicket(t.id, role);
       if (s) team.mgr.close(s.id);
     }
-    team.apps.stop(`${t.id}-dev`);
-    team.apps.stop(`${t.id}-qa`);
+    for (const app of ['dev', 'qa', 'review']) team.apps.stop(`${t.id}-${app}`);
     await team.lock(p.id).run(async () => {
       try {
         if (t.worktree && t.branch) await removeWorktree(p.path, t.worktree, t.branch);
         await removeWorktree(p.path, qaWorktree(this.o.home, t), '');
+        await removeWorktree(p.path, reviewWorktree(this.o.home, t), '');
         for (const suffix of ['', '-qa', '-review']) fs.rmSync(scratchDir(this.o.home, t, suffix), { recursive: true, force: true, maxRetries: 3 });
         fs.rmSync(`/tmp/crewroom-pw-${t.id}`, { recursive: true, force: true });
       } catch (e) {
@@ -169,16 +271,26 @@ export class Pipeline {
     });
   }
 
-  private startReview(t: Ticket, p: Project): void {
+  /** The reviewer works in its own copy of the branch (spec §21), so it can run tests, builds and the app. */
+  private async startReview(t: Ticket, p: Project): Promise<void> {
     const { team } = this;
     if (!t.reviewer) {
       team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `No character has the reviewer role, so #${t.id} skipped review.` });
-      void this.startQa(t, p);
+      await this.startQa(t, p);
+      return;
+    }
+    const wt = reviewWorktree(this.o.home, t);
+    try {
+      await team.lock(p.id).run(() => createDetachedWorktree(p.path, wt, t.branch!));
+      await shareNodeModules(p.path, wt);
+      fs.mkdirSync(scratchDir(this.o.home, t, '-review'), { recursive: true });
+    } catch (e) {
+      team.blockTicket(t.id, `Couldn't prepare the reviewer's copy of the branch: ${(e as Error).message}`);
       return;
     }
     try {
       team.mgr.start({
-        projectId: p.id, character: t.reviewer, role: 'reviewer', ticketId: t.id, cwd: t.worktree!,
+        projectId: p.id, character: t.reviewer, role: 'reviewer', ticketId: t.id, cwd: wt,
         title: `Review #${t.id} ${t.title}`, prompt: `Review PR #${t.pr} for ticket #${t.id}: ${t.title}`,
       });
     } catch (e) {
@@ -238,10 +350,12 @@ export class Pipeline {
       team.blockTicket(t.id, `#${t.id} failed review or QA ${FAILURE_LIMIT} times. Last notes: ${notes}`);
       return team.store.getTicket(t.id)!;
     }
-    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `${step === 'review' ? 'Review' : 'QA'} by ${by}: ${notes}` });
+    // A new round: the dev runs the app and takes proof again.
+    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `${step === 'review' ? 'Review' : 'QA'} by ${by}: ${notes}`, round: t.round + 1 });
     team.emit('ticket', updated);
     const dev = team.store.sessionForTicket(t.id);
     if (dev) {
+      team.mgr.close(dev.id); // reopens for the new round, so its browser saves proof to the new round's folder
       team.mgr.deliver(dev.id, by, `${step === 'review' ? 'Review' : 'QA'} by ${by} asked for changes: ${notes}. ` +
         'Fix them, commit, then call update_ticket with in_review.', { wake: true });
     }
@@ -249,9 +363,12 @@ export class Pipeline {
   }
 }
 
-function prBody(t: Ticket, notes: string): string {
+/** Spec §21: What changed, How I tested, Proof, Acceptance criteria, Closes #issue. */
+function prBody(t: Ticket, done: DevDone, proofs: Proof[]): string {
   return [
-    notes.trim() || `Ticket #${t.id}.`,
+    `## What changed\n${done.what.trim()}`,
+    `## How I tested\n${done.howTested.trim() || '(not described)'}`,
+    ...(proofs.length ? [`## Proof\n${proofMarkdown(proofs)}`] : []),
     `## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}`,
     ...(t.issue ? [`Closes #${t.issue}`] : []),
   ].join('\n\n');

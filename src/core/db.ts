@@ -37,6 +37,8 @@ const migrations: string[] = [
    ALTER TABLE tickets ADD COLUMN verdicts TEXT NOT NULL DEFAULT '[]';
    ALTER TABLE projects ADD COLUMN github_repo TEXT;
    ALTER TABLE projects ADD COLUMN dev_command TEXT;`,
+  `ALTER TABLE tickets ADD COLUMN round INTEGER NOT NULL DEFAULT 1;
+   ALTER TABLE tickets ADD COLUMN app_round INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDb(file: string): Db {

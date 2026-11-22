@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { Character, Session, Ticket } from '../../../shared/types';
 import { swarm } from '../api';
+import { ProofStrip } from './Proof';
+import type { ProofLink, Verdict } from '../../../shared/types';
 import { Markdown } from './Markdown';
 
 type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee'>>;
@@ -25,6 +27,8 @@ export function TicketPanel(p: {
   useEffect(() => setDraft({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee }), [t]);
   const devs = p.characters.filter((c) => c.roles.includes('dev') && !c.unsupported);
   const [retryNote, setRetryNote] = useState('');
+  const [proof, setProof] = useState<{ folder: string; proofs: ProofLink[] }[]>([]);
+  useEffect(() => { swarm.ticketProof(t.id).then(setProof); }, [t.id, t.status, t.verdicts.length]);
   const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee;
 
   return (
@@ -74,11 +78,14 @@ export function TicketPanel(p: {
               {t.verdicts.map((v) => (
                 <div key={v.at} className={`verdict ${v.ok ? 'ok' : 'bad'}`}>
                   <div className="verdict-head">{v.step === 'review' ? '🔍 Review' : '🧪 QA'} by {v.by}: {v.ok ? '✅ approved' : '❌ changes needed'}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
-                  {v.notes && <Markdown text={v.notes} />}
+                  <VerdictDetail v={v} />
                 </div>
               ))}
             </div>
           )}
+          {proof.filter((x) => x.folder.endsWith('-dev')).map((x) => (
+            <div key={x.folder} className="proof-row"><span className="note">Dev proof, round {x.folder.replace(/^r(\d+)-dev$/, '$1')}</span><ProofStrip proofs={x.proofs} /></div>
+          ))}
           {t.notes && <div className={`callout small ${t.status === 'blocked' ? 'bad' : ''}`}><Markdown text={t.notes} /></div>}
           <Markdown text={t.spec} />
           <h3>Acceptance criteria</h3>
@@ -98,5 +105,32 @@ export function TicketPanel(p: {
         </div>
       )}
     </aside>
+  );
+}
+
+const SEVERITY = { blocking: 'Blocking', should_fix: 'Should fix', nit: 'Nit' } as const;
+
+/** A verdict as the PR shows it: summary, findings or QA results, questions, proof. */
+function VerdictDetail({ v }: { v: Verdict }) {
+  const failed = v.results?.filter((r) => !r.ok) ?? [];
+  const passed = v.results?.filter((r) => r.ok) ?? [];
+  return (
+    <div className="verdict-detail">
+      {(v.summary ?? v.notes) && <Markdown text={v.summary ?? v.notes} />}
+      {!!v.findings?.length && (
+        <ul className="findings">
+          {v.findings.map((f, i) => (
+            <li key={i}><span className={`sev ${f.severity}`}>{SEVERITY[f.severity]}</span>{f.file && <code>{f.file}{f.line ? `:${f.line}` : ''}</code>} {f.text}</li>
+          ))}
+        </ul>
+      )}
+      {!!failed.length && <ul className="findings">{failed.map((r) => (
+        <li key={r.name}><span className="sev blocking">Failed</span>{r.name}{r.steps ? `: ${r.steps}` : ''}{r.expected || r.actual ? ` → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}` : ''}</li>
+      ))}</ul>}
+      {!!passed.length && <div className="note">Passed: {passed.map((r) => r.name).join(' · ')}</div>}
+      {!!v.skipped?.length && <div className="note">Skipped: {v.skipped.map((s) => `${s.name} (${s.reason})`).join(' · ')}</div>}
+      {!!v.questions?.length && <ul className="questions">{v.questions.map((q) => <li key={q}>{q}</li>)}</ul>}
+      {!!v.proof?.length && <ProofStrip proofs={v.proof} />}
+    </div>
   );
 }
