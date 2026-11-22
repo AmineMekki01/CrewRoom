@@ -8,13 +8,17 @@ import { buildSystemPrompt } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Project, Session, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Message, Project, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
 const MAX_SLOTS = 50;
 const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 const ACTIVE: Ticket['status'][] = ['in_progress', 'in_review', 'blocked'];
+const LOOP_LIMIT = 6;
+const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
+const USER = 'you';
+const BROADCAST = 'all';
 
 const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '') || 'ticket';
 
@@ -22,14 +26,62 @@ type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'ass
 
 /**
  * The team orchestrator: plan runs, approval, the scheduler, worktrees and local merge.
- * Events: 'ticket' (Ticket), 'ticketDeleted' (id), 'project' (Project).
+ * Events: 'ticket' (Ticket), 'ticketDeleted' (id), 'project' (Project), 'message' (Message), 'alert' ({ projectId, text, sessionIds }).
  */
 export class Team extends EventEmitter implements TeamPort {
   private locks = new Map<number, GitLock>();
   private ticks = new Map<number, Promise<void>>();
+  /** Loop guard: messages per pair of agents (per ticket) since either did real work. */
+  private chatter = new Map<string, number>();
+  private paused = new Set<string>();
 
   constructor(public store: Store, private mgr: SessionManager, private o: { home: string; charactersDir: string }) {
     super();
+    mgr.on('event', (se: StoredEvent) => this.watch(se));
+  }
+
+  /**
+   * Sends a message from an agent (or the user, as 'you') to a character, 'all' or 'you'.
+   * Direct messages wake an idle recipient only when it has active work; 'all' reaches live sessions only.
+   */
+  sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message {
+    const names = this.characters().map((c) => c.name);
+    if (to !== USER && to !== BROADCAST && !names.includes(to)) throw new Error(`no character named ${to}. Team: ${names.join(', ')}.`);
+    const key = this.pairKey(from, to, ticketId);
+    if (key && this.paused.has(key)) {
+      throw new Error(`you and ${from === to ? from : [from, to].find((n) => n !== from)} are paused after ${LOOP_LIMIT} messages without progress. The user was alerted; wait for them.`);
+    }
+    const m = this.store.addMessage({ projectId, ticketId, from, to, text });
+    const delivered: number[] = [];
+    if (to === BROADCAST) {
+      for (const s of this.store.listSessions(projectId)) {
+        if (s.character !== from && this.mgr.isLive(s.id)) {
+          this.mgr.deliver(s.id, from, text, { wake: false });
+          delivered.push(s.id);
+        }
+      }
+    } else if (to !== USER) {
+      const s = this.sessionOf(projectId, to, ticketId);
+      if (s) {
+        const wake = this.hasActiveWork(s);
+        if (wake || this.mgr.isLive(s.id)) {
+          this.mgr.deliver(s.id, from, text, { wake });
+          delivered.push(s.id);
+        }
+      }
+    }
+    if (delivered.length && to !== BROADCAST) this.store.markRead([m.id]);
+    const stored = this.store.getMessage(m.id)!;
+    this.emit('message', stored);
+    if (key) this.countChatter(projectId, key, from, to);
+    return stored;
+  }
+
+  /** Unread direct messages for a character; reading marks them read. */
+  readMessages(projectId: number, name: string): Message[] {
+    const unread = this.store.unreadFor(projectId, name);
+    this.store.markRead(unread.map((m) => m.id));
+    return unread;
   }
 
   characters(): Character[] {
@@ -213,6 +265,49 @@ export class Team extends EventEmitter implements TeamPort {
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.
     return { cwd: s.cwd ?? p.path, systemPromptAppend: ch.personality };
+  }
+
+  /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
+  private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
+    const mine = this.store.listSessions(projectId).filter((s) => s.character === name);
+    return mine.find((s) => ticketId != null && s.ticketId === ticketId) ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
+  }
+
+  private hasActiveWork(s: Session): boolean {
+    return s.ticketId != null && this.store.getTicket(s.ticketId)?.status === 'in_progress';
+  }
+
+  private pairKey(from: string, to: string, ticketId?: number): string | null {
+    if ([from, to].some((n) => n === USER || n === BROADCAST)) return null;
+    return `${ticketId ?? 0}:${[from, to].sort().join('|')}`;
+  }
+
+  private countChatter(projectId: number, key: string, a: string, b: string): void {
+    const n = (this.chatter.get(key) ?? 0) + 1;
+    this.chatter.set(key, n);
+    if (n < LOOP_LIMIT) return;
+    this.chatter.delete(key);
+    this.paused.add(key);
+    const sessions = [a, b].map((name) => this.sessionOf(projectId, name, Number(key.split(':')[0]) || undefined)).filter((s): s is Session => !!s);
+    for (const s of sessions) void this.mgr.stop(s.id);
+    const [x, y] = [a, b].sort();
+    this.emit('alert', {
+      projectId,
+      text: `${x} and ${y} exchanged ${LOOP_LIMIT} messages without editing or running anything, so both are paused. Read the team chat, then message either of them to continue.`,
+      sessionIds: sessions.map((s) => s.id),
+    });
+  }
+
+  /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
+  private watch(se: StoredEvent): void {
+    const e = se.event;
+    const isWork = e.kind === 'tool_call' && WORK_TOOLS.has(e.name);
+    if (!isWork && e.kind !== 'user_text') return;
+    const name = this.store.getSession(se.sessionId)?.character;
+    if (!name) return;
+    const involves = (k: string) => k.split(':')[1].split('|').includes(name);
+    for (const k of [...this.chatter.keys()]) if (involves(k)) this.chatter.delete(k);
+    if (e.kind === 'user_text') for (const k of [...this.paused]) if (involves(k)) this.paused.delete(k);
   }
 
   private async dispatch(projectId: number): Promise<void> {

@@ -70,6 +70,9 @@ export interface Character {
 
 export interface CharacterError { file: string; message: string }
 
+/** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
+export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
+
 export interface GitState { repo: boolean; hasCommit: boolean; branch: string | null; dirty: boolean; fileCount: number }
 
 export interface PermissionRequest { requestId: string; sessionId: number; toolName: string; input: unknown }

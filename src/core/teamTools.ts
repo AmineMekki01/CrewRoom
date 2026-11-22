@@ -1,7 +1,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
-import type { Character, Role, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Message, Role, Ticket, TicketDraft } from '../shared/types';
 
 /** What the crew tools need from the team orchestrator (Team implements it; tests fake it). */
 export interface TeamPort {
@@ -10,6 +10,8 @@ export interface TeamPort {
   proposePlan(projectId: number, leadSessionId: number, drafts: TicketDraft[]): Ticket[];
   setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, by: string): Promise<Ticket>;
   rosterText(projectId: number): string;
+  sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message;
+  readMessages(projectId: number, name: string): Message[];
 }
 
 /** Who is calling: fixed per session, so an agent can't act as someone else. */
@@ -30,6 +32,12 @@ const shapes = {
   get_ticket: { id: z.number() },
   update_ticket: { id: z.number(), status: z.enum(['in_review', 'blocked']), notes: z.string() },
   team_status: {},
+  send_message: {
+    to: z.string().describe('A teammate\'s name, "you" for the user, or "all" (avoid: it costs every agent tokens)'),
+    text: z.string(),
+    ticket: z.number().optional().describe('The ticket this is about; defaults to yours'),
+  },
+  read_messages: {},
 };
 
 const describe: Record<keyof typeof shapes, string> = {
@@ -38,6 +46,8 @@ const describe: Record<keyof typeof shapes, string> = {
   get_ticket: 'Read one ticket in full.',
   update_ticket: 'Set your own ticket to in_review (work committed and tested) or blocked (say why in notes).',
   team_status: 'Who is working on what right now.',
+  send_message: 'Message a teammate directly. Use it when your work touches theirs. Keep it short; do work between messages.',
+  read_messages: 'Read your unread messages (messages that arrive while you work are also shown to you directly).',
 };
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
@@ -77,6 +87,18 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
   },
   async team_status(ctx) {
     return ctx.team.rosterText(ctx.projectId) || 'Nobody is working right now.';
+  },
+  async send_message(ctx, { to, text, ticket }: { to: string; text: string; ticket?: number }) {
+    try {
+      ctx.team.sendMessage(ctx.projectId, ctx.character, to, text, ticket ?? ctx.ticketId ?? undefined);
+      return to === 'you' ? 'Sent to the user (shown in the team chat).' : `Sent to ${to}.`;
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async read_messages(ctx) {
+    const unread = ctx.team.readMessages(ctx.projectId, ctx.character);
+    return unread.length ? unread.map((m) => `${m.from}${m.ticketId ? ` (#${m.ticketId})` : ''}: ${m.text}`).join('\n') : 'No new messages.';
   },
 };
 

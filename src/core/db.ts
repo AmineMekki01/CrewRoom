@@ -20,6 +20,9 @@ const migrations: string[] = [
      assignee TEXT NOT NULL, status TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', branch TEXT, worktree TEXT,
      port INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
    CREATE INDEX tickets_by_project ON tickets(project_id, id);`,
+  `CREATE TABLE messages (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), ticket_id INTEGER,
+     from_name TEXT NOT NULL, to_name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER);
+   CREATE INDEX messages_by_project ON messages(project_id, id);`,
 ];
 
 export function openDb(file: string): Db {
