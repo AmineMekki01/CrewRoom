@@ -1,3 +1,4 @@
+import { Markdown } from './Markdown';
 import { useState } from 'react';
 import type { StoredEvent, SwarmEvent } from '../../../shared/types';
 import { preview } from '../../../shared/preview';
@@ -26,8 +27,9 @@ function LongText({ text }: { text: string }) {
   );
 }
 
-function Tool({ e, result }: { e: Extract<SwarmEvent, { kind: 'tool_call' }>; result?: ToolResult }) {
-  const state = !result ? 'running…' : result.isError ? 'failed' : 'done';
+function Tool({ e, result, active }: { e: Extract<SwarmEvent, { kind: 'tool_call' }>; result?: ToolResult; active: boolean }) {
+  // No result and the session isn't working anymore: it was cut off by a stop or an app restart.
+  const state = result ? (result.isError ? 'failed' : 'done') : active ? 'running…' : 'interrupted';
   return (
     <details className="tool">
       <summary>
@@ -41,7 +43,7 @@ function Tool({ e, result }: { e: Extract<SwarmEvent, { kind: 'tool_call' }>; re
   );
 }
 
-export function EventItem({ se, character, results }: { se: StoredEvent; character: string; results: Map<string, ToolResult> }) {
+export function EventItem({ se, character, results, active }: { se: StoredEvent; character: string; results: Map<string, ToolResult>; active: boolean }) {
   const e = se.event;
   switch (e.kind) {
     case 'user_text':
@@ -50,11 +52,13 @@ export function EventItem({ se, character, results }: { se: StoredEvent; charact
       return (
         <div className="msg agent">
           <div className="who">{character}</div>
-          {e.text}
+          <Markdown text={e.text} />
         </div>
       );
+    case 'message_in':
+      return <div className="msg message-in"><div className="who">From {e.from}</div><Markdown text={e.text} /></div>;
     case 'tool_call':
-      return <Tool e={e} result={results.get(e.toolUseId)} />;
+      return <Tool e={e} result={results.get(e.toolUseId)} active={active} />;
     case 'turn_done':
       return e.isError
         ? <div className="note err">Turn failed: {e.errorText}</div>

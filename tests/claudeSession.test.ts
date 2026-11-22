@@ -33,7 +33,7 @@ function make(over: Partial<ClaudeSessionOpts> = {}, script: Script = echo) {
   const s = new ClaudeSession({
     cwd: '/proj',
     model: 'sonnet',
-    personality: 'Be Amine.',
+    systemPromptAppend: 'Be Amine.',
     onEvent: (e) => events.push(e),
     onPermission: async () => 'allow',
     onEnd: (e) => endResolve(e),
@@ -109,4 +109,36 @@ test('close() aborts without recording an error', async () => {
   expect(await ended).toBeUndefined();
   expect(events).toEqual([]);
   expect(q.calls[0].options.abortController.signal.aborted).toBe(true);
+});
+
+test('options carry role setup', () => {
+  const crew = { type: 'sdk', name: 'crew', instance: {} } as any;
+  const { q } = make({
+    cwd: '/w/1', env: { PORT: '4100' }, mcpServers: { crew }, sandbox: { enabled: true },
+    disallowedTools: ['Write'], permissionMode: 'default', additionalDirectories: ['/h/tmp/1/1'],
+  });
+  expect(q.calls[0].options.additionalDirectories).toEqual(['/h/tmp/1/1']);
+  const o = q.calls[0].options;
+  expect(o.cwd).toBe('/w/1');
+  expect(o.sandbox.enabled).toBe(true);
+  expect(o.mcpServers.crew).toBe(crew);
+  expect(o.env.PORT).toBe('4100');
+  expect(o.env.PATH).toBe(process.env.PATH);
+  expect(o.allowedTools).toContain('mcp__crew');
+  expect(o.disallowedTools).toEqual(['Write']);
+  expect(o.permissionMode).toBe('default');
+});
+
+test('preCheck denies without asking', async () => {
+  const onPermission = vi.fn(async () => 'allow' as const);
+  const { q } = make({ onPermission, preCheck: (t, i) => (t === 'Bash' && String(i.command).includes('push') ? 'no pushing' : null) });
+  const can = q.calls[0].options.canUseTool;
+  const signal = new AbortController().signal;
+  expect(await can('Bash', { command: 'git push' }, { signal })).toEqual({ behavior: 'deny', message: 'no pushing' });
+  expect(onPermission).not.toHaveBeenCalled();
+  expect(await can('Bash', { command: 'ls' }, { signal })).toMatchObject({ behavior: 'allow' });
+});
+
+test('agent commits and PRs carry no tool attribution', () => {
+  expect(make().q.calls[0].options.settings).toEqual({ attribution: { commit: '', pr: '' } });
 });

@@ -1,10 +1,23 @@
 import path from 'node:path';
 import type { Db } from './db';
-import type { Project, Session, StoredEvent, SwarmEvent } from '../shared/types';
+import type { Project, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
 
 type Row = Record<string, any>;
 
-const toProject = (r: Row): Project => ({ id: r.id, path: r.path, name: r.name, createdAt: r.created_at });
+const toProject = (r: Row): Project => ({
+  id: r.id, path: r.path, name: r.name, createdAt: r.created_at, defaultBranch: r.default_branch, maxConcurrent: r.max_concurrent,
+});
+const toTicket = (r: Row): Ticket => ({
+  id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
+  dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
+  worktree: r.worktree, port: r.port, createdAt: r.created_at, updatedAt: r.updated_at,
+});
+const ticketColumns = {
+  title: 'title', spec: 'spec', acceptance: 'acceptance', assignee: 'assignee', status: 'status', notes: 'notes',
+  branch: 'branch', worktree: 'worktree', port: 'port', dependsOn: 'depends_on',
+} as const;
+type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
+const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent' } as const;
 const toSession = (r: Row): Session => ({
   id: r.id,
   projectId: r.project_id,
@@ -14,6 +27,9 @@ const toSession = (r: Row): Session => ({
   model: r.model,
   status: r.status,
   title: r.title,
+  role: r.role,
+  ticketId: r.ticket_id,
+  cwd: r.cwd,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -40,6 +56,7 @@ export class Store {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     })();
   }
@@ -48,14 +65,76 @@ export class Store {
     return (this.db.prepare('SELECT * FROM projects ORDER BY name').all() as Row[]).map(toProject);
   }
 
-  createSession(i: { projectId: number; character: string; title: string }): Session {
+  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent'>>): Project {
+    for (const [k, v] of Object.entries(patch)) {
+      this.db.prepare(`UPDATE projects SET ${projectColumns[k as keyof typeof projectColumns]} = ? WHERE id = ?`).run(v, id);
+    }
+    return this.getProject(id)!;
+  }
+
+  /** Adds a lead's ticket plan in one transaction, resolving dependency keys to ticket ids. */
+  createTickets(projectId: number, drafts: TicketDraft[]): Ticket[] {
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const ids = new Map<string, number>();
+      for (const d of drafts) {
+        const { lastInsertRowid } = this.db
+          .prepare(
+            `INSERT INTO tickets (project_id, title, spec, acceptance, depends_on, assignee, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, '[]', ?, 'planned', ?, ?)`,
+          )
+          .run(projectId, d.title, d.spec, JSON.stringify(d.acceptance), d.assignee, now, now);
+        ids.set(d.key, Number(lastInsertRowid));
+      }
+      for (const d of drafts) {
+        const deps = d.dependsOn.map((k) => {
+          const id = ids.get(k);
+          if (id === undefined) throw new Error(`unknown dependency "${k}" in ticket "${d.key}"`);
+          return id;
+        });
+        this.db.prepare('UPDATE tickets SET depends_on = ? WHERE id = ?').run(JSON.stringify(deps), ids.get(d.key));
+      }
+      return [...ids.values()].map((id) => this.getTicket(id)!);
+    })();
+  }
+
+  getTicket(id: number): Ticket | undefined {
+    const r = this.db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as Row | undefined;
+    return r && toTicket(r);
+  }
+
+  listTickets(projectId: number): Ticket[] {
+    return (this.db.prepare('SELECT * FROM tickets WHERE project_id = ? ORDER BY id').all(projectId) as Row[]).map(toTicket);
+  }
+
+  updateTicket(id: number, patch: TicketPatch): Ticket {
+    for (const [k, v] of Object.entries(patch)) {
+      const col = ticketColumns[k as keyof typeof ticketColumns];
+      this.db.prepare(`UPDATE tickets SET ${col} = ?, updated_at = ? WHERE id = ?`).run(Array.isArray(v) ? JSON.stringify(v) : v, Date.now(), id);
+    }
+    return this.getTicket(id)!;
+  }
+
+  /** Deletes a ticket and drops it from the dependencies of the project's other tickets. */
+  deleteTicket(id: number): void {
+    const t = this.getTicket(id);
+    if (!t) return;
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM tickets WHERE id = ?').run(id);
+      for (const o of this.listTickets(t.projectId)) {
+        if (o.dependsOn.includes(id)) this.updateTicket(o.id, { dependsOn: o.dependsOn.filter((d) => d !== id) });
+      }
+    })();
+  }
+
+  createSession(i: { projectId: number; character: string; title: string; role?: Role; ticketId?: number; cwd?: string }): Session {
     const now = Date.now();
     const { lastInsertRowid } = this.db
       .prepare(
-        `INSERT INTO sessions (project_id, character, provider, status, title, created_at, updated_at)
-         VALUES (?, ?, 'claude-code', 'idle', ?, ?, ?)`,
+        `INSERT INTO sessions (project_id, character, provider, status, title, role, ticket_id, cwd, created_at, updated_at)
+         VALUES (?, ?, 'claude-code', 'idle', ?, ?, ?, ?, ?, ?)`,
       )
-      .run(i.projectId, i.character, i.title, now, now);
+      .run(i.projectId, i.character, i.title, i.role ?? 'dev', i.ticketId ?? null, i.cwd ?? null, now, now);
     return this.getSession(Number(lastInsertRowid))!;
   }
 
@@ -72,6 +151,11 @@ export class Store {
       this.touch(id);
     }
     return this.getSession(id)!;
+  }
+
+  sessionForTicket(ticketId: number): Session | undefined {
+    const r = this.db.prepare('SELECT * FROM sessions WHERE ticket_id = ? ORDER BY id DESC LIMIT 1').get(ticketId) as Row | undefined;
+    return r && toSession(r);
   }
 
   listSessions(projectId: number): Session[] {
@@ -99,7 +183,7 @@ export class Store {
   }
 
   markRunningAsIdle(): number {
-    return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status = 'running'").run().changes;
+    return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'waiting')").run().changes;
   }
 
   // Strictly increasing per session, so ordering is stable even within one millisecond.

@@ -7,11 +7,35 @@ export type SwarmEvent =
   | { kind: 'turn_done'; isError: boolean; costUsd: number; inputTokens: number; outputTokens: number; errorText?: string; stopped?: boolean }
   | { kind: 'rate_limit'; status: 'allowed' | 'allowed_warning' | 'rejected'; limitType?: string; utilization?: number; resetsAt?: number }
   | { kind: 'permission'; requestId: string; toolName: string; input: unknown; decision?: 'allow' | 'deny' }
+  | { kind: 'message_in'; from: string; text: string }
   | { kind: 'error'; text: string };
 
-export interface Project { id: number; path: string; name: string; createdAt: number }
+export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number }
 
-export type SessionStatus = 'running' | 'idle' | 'error' | 'stopped';
+export type TicketStatus = 'planned' | 'approved' | 'in_progress' | 'in_review' | 'merged' | 'blocked';
+export type Role = 'lead' | 'dev' | 'helper';
+
+export interface Ticket {
+  id: number;
+  projectId: number;
+  title: string;
+  spec: string;
+  acceptance: string[];
+  dependsOn: number[];
+  assignee: string;
+  status: TicketStatus;
+  notes: string;
+  branch: string | null;
+  worktree: string | null;
+  port: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
+export interface TicketDraft { key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string }
+
+export type SessionStatus = 'running' | 'waiting' | 'idle' | 'error' | 'stopped';
 
 export interface Session {
   id: number;
@@ -22,6 +46,9 @@ export interface Session {
   model: string | null;
   status: SessionStatus;
   title: string;
+  role: Role;
+  ticketId: number | null;
+  cwd: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -42,6 +69,8 @@ export interface Character {
 }
 
 export interface CharacterError { file: string; message: string }
+
+export interface GitState { repo: boolean; hasCommit: boolean; branch: string | null; dirty: boolean; fileCount: number }
 
 export interface PermissionRequest { requestId: string; sessionId: number; toolName: string; input: unknown }
 
@@ -67,6 +96,22 @@ export interface SwarmApi {
   onSession(cb: (s: Session) => void): Unsubscribe;
   onPermission(cb: (r: PermissionRequest) => void): Unsubscribe;
   onPermissionResolved(cb: (requestId: string) => void): Unsubscribe;
+  // Team (Stage 2)
+  projectGit(projectId: number): Promise<GitState>;
+  /** Asks to confirm, then makes the first commit and installs the guard hooks. Null if cancelled. */
+  setupProject(projectId: number): Promise<{ project: Project; hookNote?: string } | null>;
+  startPlan(i: { projectId: number; lead: string; spec: string }): Promise<Session>;
+  listTickets(projectId: number): Promise<Ticket[]>;
+  approvePlan(projectId: number): Promise<Ticket[]>;
+  discardPlan(projectId: number): Promise<void>;
+  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee'>>): Promise<Ticket>;
+  deleteTicket(id: number): Promise<void>;
+  setMaxConcurrent(projectId: number, n: number): Promise<Project>;
+  /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
+  merge(ticketId: number): Promise<boolean>;
+  onTicket(cb: (t: Ticket) => void): Unsubscribe;
+  onTicketDeleted(cb: (id: number) => void): Unsubscribe;
+  onProject(cb: (p: Project) => void): Unsubscribe;
   pty: {
     spawn(cwd: string): Promise<string>;
     write(id: string, data: string): Promise<void>;

@@ -1,0 +1,226 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { vi } from 'vitest';
+import { openDb } from '../src/core/db';
+import { Store } from '../src/core/store';
+import { SessionManager } from '../src/core/sessionManager';
+import { Team } from '../src/core/team';
+import type { ClaudeSessionOpts } from '../src/core/claudeSession';
+import type { TicketDraft } from '../src/shared/types';
+
+const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+const git = (cwd: string, args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+
+function charsDir() {
+  const d = tmp('chars-');
+  fs.writeFileSync(path.join(d, 'Lea.md'), '---\nname: Lea\nroles: [lead]\n---\nLea plans.');
+  fs.writeFileSync(path.join(d, 'Amine.md'), '---\nname: Amine\nroles: [dev]\n---\nAmine builds.');
+  fs.writeFileSync(path.join(d, 'Nora.md'), '---\nname: Nora\nroles: [dev]\n---\nNora builds.');
+  return d;
+}
+
+function build(dbFile: string, home: string, chars: string) {
+  const store = new Store(openDb(dbFile));
+  const opened: { opts: ClaudeSessionOpts; send: any; close: any }[] = [];
+  let team!: Team;
+  const mgr = new SessionManager(store, {
+    charactersDir: chars,
+    createSession: (opts) => {
+      const f = { opts, send: vi.fn(), interrupt: vi.fn(async () => {}), close: vi.fn() };
+      opened.push(f);
+      return f as any;
+    },
+    sessionSetup: (s) => team.sessionSetup(s),
+  });
+  team = new Team(store, mgr, { home, charactersDir: chars });
+  return { store, mgr, team, opened };
+}
+
+async function setup() {
+  const proj = tmp('proj-');
+  fs.writeFileSync(path.join(proj, 'App.js'), 'app');
+  git(proj, ['init', '-q', '-b', 'main']);
+  const home = tmp('home-');
+  const chars = charsDir();
+  const dbFile = path.join(home, 'swarm.db');
+  const t = build(dbFile, home, chars);
+  git(proj, ['config', 'user.email', 't@t']);
+  git(proj, ['config', 'user.name', 't']);
+  const project = t.store.addProject(proj);
+  await t.team.setupProject(project.id);
+  return { ...t, proj, home, chars, dbFile, projectId: project.id };
+}
+
+const d = (key: string, assignee = 'Amine', dependsOn: string[] = []): TicketDraft => ({
+  key, title: `Ticket ${key}`, spec: 'spec', acceptance: ['works'], dependsOn, assignee,
+});
+
+function devSessions(opened: { opts: ClaudeSessionOpts }[]) {
+  return opened.filter((o) => o.opts.sandbox);
+}
+
+function commitIn(wt: string, file: string) {
+  fs.writeFileSync(path.join(wt, file), file);
+  git(wt, ['add', file]);
+  git(wt, ['commit', '-q', '-m', file]);
+}
+
+test('setupProject makes the first commit and records the default branch', async () => {
+  const { store, projectId } = await setup();
+  expect(store.getProject(projectId)!.defaultBranch).toBe('main');
+});
+
+test('nothing runs before approval', async () => {
+  const { team, opened, store, projectId } = await setup();
+  const lead = team.startPlan(projectId, 'Lea', 'Add search and word count');
+  expect(lead.role).toBe('lead');
+  expect(opened[0].opts).toMatchObject({ permissionMode: 'default', disallowedTools: ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'] });
+  expect(opened[0].opts.systemPromptAppend).toContain('Amine, Nora');
+  team.proposePlan(projectId, lead.id, [d('a'), d('b'), d('c')]);
+  await team.tick(projectId);
+  expect(store.listTickets(projectId).map((t) => t.status)).toEqual(['planned', 'planned', 'planned']);
+  expect(opened).toHaveLength(1);
+});
+
+test('approve dispatches up to the limit', async () => {
+  const { team, opened, store, home, projectId } = await setup();
+  team.setMaxConcurrent(projectId, 2);
+  team.proposePlan(projectId, 0, [d('a'), d('b', 'Nora'), d('c')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  const devs = devSessions(opened);
+  expect(devs).toHaveLength(2);
+  expect(devs.every((o) => o.opts.cwd.startsWith(path.join(home, 'worktrees')))).toBe(true);
+  expect(devs.map((o) => o.opts.env!.PORT)).toEqual(['4100', '4110']);
+  expect(devs[0].opts.env!.CREWROOM_AGENT_BRANCH).toMatch(/^swarm\/\d+-ticket-a$/);
+  expect(devs[0].opts.env!.TMPDIR).toBe(path.join(home, 'tmp', String(projectId), devs[0].opts.cwd.split('/').at(-1)!));
+  expect(fs.existsSync(devs[0].opts.env!.TMPDIR)).toBe(true);
+  expect(devs[0].opts.additionalDirectories).toEqual([devs[0].opts.env!.TMPDIR]);
+  expect(store.listTickets(projectId).map((t) => t.status)).toEqual(['in_progress', 'in_progress', 'approved']);
+});
+
+test('dependencies wait for merge', async () => {
+  const { team, opened, store, projectId } = await setup();
+  const [a, b] = team.proposePlan(projectId, 0, [d('a'), d('b', 'Nora', ['a'])]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  expect(devSessions(opened)).toHaveLength(1);
+  const wtA = store.getTicket(a.id)!.worktree!;
+  commitIn(wtA, 'feature-a.txt');
+  await team.setTicketStatus(a.id, 'in_review', 'done', 'Amine');
+  await team.tick(projectId);
+  expect(devSessions(opened)).toHaveLength(1);
+  await team.merge(a.id);
+  await team.tick(projectId);
+  expect(devSessions(opened)).toHaveLength(2);
+  expect(fs.existsSync(path.join(store.getTicket(b.id)!.worktree!, 'feature-a.txt'))).toBe(true);
+});
+
+test('in_review frees the slot so the next ticket starts', async () => {
+  const { team, opened, store, projectId } = await setup();
+  team.setMaxConcurrent(projectId, 1);
+  const [a] = team.proposePlan(projectId, 0, [d('a'), d('b')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  commitIn(store.getTicket(a.id)!.worktree!, 'x.txt');
+  await team.setTicketStatus(a.id, 'in_review', 'done', 'Amine');
+  await team.tick(projectId);
+  expect(devSessions(opened)).toHaveLength(2);
+});
+
+test('in_review checks the worktree', async () => {
+  const { team, store, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  await expect(team.setTicketStatus(a.id, 'in_review', '', 'Amine')).rejects.toThrow(/no commits/);
+  const wt = store.getTicket(a.id)!.worktree!;
+  fs.writeFileSync(path.join(wt, 'dirty.txt'), 'x');
+  await expect(team.setTicketStatus(a.id, 'in_review', '', 'Amine')).rejects.toThrow(/uncommitted changes/);
+  expect(store.getTicket(a.id)!.status).toBe('in_progress');
+});
+
+test('merge removes the worktree and branch, and marks the ticket merged', async () => {
+  const { team, store, proj, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  const { worktree, branch } = store.getTicket(a.id)!;
+  commitIn(worktree!, 'a.txt');
+  await team.setTicketStatus(a.id, 'in_review', 'done', 'Amine');
+  const merged = await team.merge(a.id);
+  expect(merged).toMatchObject({ status: 'merged', worktree: null, port: null });
+  expect(fs.existsSync(worktree!)).toBe(false);
+  expect(git(proj, ['branch', '--list', branch!])).toBe('');
+  expect(fs.existsSync(path.join(proj, 'a.txt'))).toBe(true);
+});
+
+test('editTicket refuses after approval', async () => {
+  const { team, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  expect(team.editTicket(a.id, { title: 'Better' }).title).toBe('Better');
+  team.approvePlan(projectId);
+  expect(() => team.editTicket(a.id, { title: 'x' })).toThrow(/only planned tickets/);
+  expect(() => team.deleteTicket(a.id)).toThrow(/only planned tickets/);
+});
+
+test('restart keeps in-progress tickets and does not re-dispatch', async () => {
+  const { team, store, home, chars, dbFile, projectId } = await setup();
+  team.proposePlan(projectId, 0, [d('a'), d('b')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  const before = store.listTickets(projectId).map((t) => t.status);
+  const again = build(dbFile, home, chars);
+  again.mgr.recoverOnStartup();
+  again.team.recover();
+  await again.team.tick(projectId);
+  expect(devSessions(again.opened)).toHaveLength(0);
+  expect(again.store.listTickets(projectId).map((t) => t.status)).toEqual(before);
+});
+
+test('a missing worktree after restart blocks the ticket', async () => {
+  const { team, store, home, chars, dbFile, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  fs.rmSync(store.getTicket(a.id)!.worktree!, { recursive: true });
+  const again = build(dbFile, home, chars);
+  again.team.recover();
+  expect(again.store.getTicket(a.id)).toMatchObject({ status: 'blocked', notes: expect.stringMatching(/worktree missing/) });
+});
+
+test('a cleanup failure after a successful merge still marks the ticket merged', async () => {
+  const { team, store, proj, projectId } = await setup();
+  const [a] = team.proposePlan(projectId, 0, [d('a')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  commitIn(store.getTicket(a.id)!.worktree!, 'a.txt');
+  await team.setTicketStatus(a.id, 'in_review', 'done', 'Amine');
+  const spy = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw Object.assign(new Error('ENOTEMPTY: directory not empty'), { code: 'ENOTEMPTY' }); });
+  try {
+    expect(await team.merge(a.id)).toMatchObject({ status: 'merged', worktree: null, port: null });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(fs.existsSync(path.join(proj, 'a.txt'))).toBe(true);
+});
+
+test('a merge conflict sends the ticket back to its dev with the conflicting files', async () => {
+  const { team, store, opened, projectId } = await setup();
+  const [a, b] = team.proposePlan(projectId, 0, [d('a'), d('b', 'Nora')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  for (const t of [a, b]) {
+    const wt = store.getTicket(t.id)!.worktree!;
+    fs.writeFileSync(path.join(wt, 'App.js'), `changed by ${t.id}`);
+    git(wt, ['commit', '-qam', `edit ${t.id}`]);
+    await team.setTicketStatus(t.id, 'in_review', 'done', t.assignee);
+  }
+  await team.merge(a.id);
+  await expect(team.merge(b.id)).rejects.toThrow(/App\.js.*sent back to Nora/s);
+  expect(store.getTicket(b.id)).toMatchObject({ status: 'in_progress' });
+  const nora = opened.find((o) => o.opts.cwd === store.getTicket(b.id)!.worktree)!;
+  expect(nora.send).toHaveBeenLastCalledWith(expect.stringMatching(/App\.js.*git rebase main/s));
+});
