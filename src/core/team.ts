@@ -125,6 +125,22 @@ export class Team extends EventEmitter implements TeamPort {
     return stored;
   }
 
+  /**
+   * The user writing to an agent from the team chat. Nudge: delivered at its next step (waking it if idle).
+   * Redirect: interrupt now, then send.
+   */
+  async userMessage(projectId: number, to: string, text: string, mode: 'nudge' | 'redirect'): Promise<Message> {
+    const s = this.sessionOf(projectId, to);
+    if (!s) throw new Error(`${to} has no session in this project yet.`);
+    const m = this.store.addMessage({ projectId, ticketId: s.ticketId, from: USER, to, text });
+    this.store.markRead([m.id]);
+    const stored = this.store.getMessage(m.id)!;
+    this.emit('message', stored);
+    if (mode === 'redirect') await this.mgr.stop(s.id);
+    this.mgr.send(s.id, text);
+    return stored;
+  }
+
   /** Unread direct messages for a character; reading marks them read. */
   readMessages(projectId: number, name: string): Message[] {
     const unread = this.store.unreadFor(projectId, name);

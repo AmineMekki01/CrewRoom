@@ -80,3 +80,27 @@ test('the user writing to a paused agent resumes the pair', async () => {
   mgr.send(store.sessionForTicket(a.id)!.id, 'Continue, decide the shape yourself.');
   expect(() => team.sendMessage(projectId, 'Amine', 'Nora', 'ok', a.id)).not.toThrow();
 });
+
+test('the user can nudge any agent from the team chat, even an idle one', async () => {
+  const { team, store, opened, projectId, twoDevs } = await crew();
+  const { amine } = await twoDevs();
+  amine.opts.onEnd();
+  const before = opened.length;
+  await team.userMessage(projectId, 'Amine', 'Use FlatList, not map.', 'nudge');
+  expect(opened.length).toBe(before + 1);
+  expect(opened.at(-1)!.send).toHaveBeenCalledWith('Use FlatList, not map.');
+  expect(store.listMessages(projectId).at(-1)).toMatchObject({ from: 'you', to: 'Amine', text: 'Use FlatList, not map.' });
+});
+
+test('stop & send interrupts first, then sends', async () => {
+  const { team, projectId, twoDevs } = await crew();
+  const { nora } = await twoDevs();
+  await team.userMessage(projectId, 'Nora', 'Stop, keep the old sort.', 'redirect');
+  expect(nora.interrupt).toHaveBeenCalled();
+  expect(nora.send).toHaveBeenLastCalledWith('Stop, keep the old sort.');
+});
+
+test('messaging a character with no session here is an error', async () => {
+  const { team, projectId } = await crew();
+  await expect(team.userMessage(projectId, 'Lea', 'hi', 'nudge')).rejects.toThrow(/Lea has no session in this project/);
+});
