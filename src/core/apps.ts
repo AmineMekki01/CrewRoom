@@ -7,13 +7,19 @@ const KEEP_LINES = 300;
 
 interface App { proc: ChildProcess; lines: string[]; exited: boolean }
 
-/** Runs each worktree's app (dev server) on its own port and keeps its recent output. */
+/**
+ * Runs each worktree's app (dev server) on its own port and keeps its recent output.
+ * ponytail: the app runs as the user, outside the agents' sandbox, and an agent can edit what it runs (package.json
+ * scripts, app code). Same trust as running a teammate's branch locally. Upgrade path: run it under sandbox-exec with
+ * the session's write rules (worktree, scratch, caches) once Expo/Metro is verified to work that way.
+ */
 export class AppRunner {
   private apps = new Map<string, App>();
   private lastLogs = new Map<string, string[]>();
 
   async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number }): Promise<{ url: string }> {
-    this.stop(key);
+    await this.stopAndWait(key, o.port);
+    if (await portOpen(o.port)) throw new Error(`The app didn't start: port ${o.port} is already in use by another program.`);
     const command = o.command.replaceAll('$PORT', String(o.port));
     // Own process group, so stopping it also stops npx/expo children.
     const proc = spawn('/bin/sh', ['-c', command], {
@@ -47,8 +53,19 @@ export class AppRunner {
     const app = this.apps.get(key);
     if (!app) return;
     this.apps.delete(key);
-    if (!app.exited) {
-      try { process.kill(-app.proc.pid!, 'SIGTERM'); } catch { /* already gone */ }
+    killGroup(app.proc.pid!, 'SIGTERM'); // the whole group, even if sh already exited and left children
+  }
+
+  /** Stops the app at `key` and waits until it has exited and its port is free (SIGKILL after 5 s). */
+  private async stopAndWait(key: string, port: number): Promise<void> {
+    const app = this.apps.get(key);
+    if (!app) return;
+    this.stop(key);
+    const deadline = Date.now() + 5000;
+    while ((!app.exited || (await portOpen(port))) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    if (!app.exited || (await portOpen(port))) {
+      killGroup(app.proc.pid!, 'SIGKILL');
+      await new Promise((r) => setTimeout(r, 300));
     }
   }
 
@@ -66,12 +83,18 @@ export class AppRunner {
   }
 }
 
-function portOpen(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = net.connect({ port, host: '127.0.0.1' });
+function killGroup(pid: number, signal: NodeJS.Signals): void {
+  try { process.kill(-pid, signal); } catch { /* already gone */ }
+}
+
+/** True when something accepts connections on the port, over IPv4 or IPv6 (Vite binds only ::1 on macOS). */
+async function portOpen(port: number): Promise<boolean> {
+  const probe = (host: string) => new Promise<boolean>((resolve) => {
+    const s = net.connect({ port, host });
     s.once('connect', () => { s.destroy(); resolve(true); });
     s.once('error', () => resolve(false));
   });
+  return (await Promise.all([probe('127.0.0.1'), probe('::1')])).some(Boolean);
 }
 
 /** The command that starts this project's app on $PORT, read from package.json (no tokens spent guessing). */

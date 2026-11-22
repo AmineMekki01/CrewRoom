@@ -55,3 +55,32 @@ test('detectDevCommand: expo, dev script, nothing', () => {
   expect(detectDevCommand(write({}))).toBeNull();
   expect(detectDevCommand(tmp())).toBeNull();
 });
+
+test('a server listening only on IPv6 (::1) counts as started', async () => {
+  const apps = new AppRunner();
+  const p = port();
+  const { url } = await apps.start('v6', { cwd: tmp(), port: p, timeoutMs: 15000,
+    command: `node -e "require('http').createServer((q,s)=>s.end('v6')).listen(process.env.PORT, '::1')"` });
+  expect(url).toBe(`http://localhost:${p}`);
+  apps.stopAll();
+});
+
+test('a port another program already uses is refused, not reported as started', async () => {
+  const net = await import('node:net');
+  const p = port();
+  const other = net.createServer().listen(p, '127.0.0.1');
+  await new Promise((r) => other.once('listening', r));
+  const apps = new AppRunner();
+  await expect(apps.start('busy', { cwd: tmp(), port: p, timeoutMs: 5000, command: 'sleep 30' })).rejects.toThrow(/port \d+ is already in use/);
+  other.close();
+});
+
+test('restarting waits for the old app to stop before reporting the new one', async () => {
+  const apps = new AppRunner();
+  const p = port();
+  const cmd = (tag: string) => `node -e "process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),800));require('http').createServer((q,s)=>s.end('${tag}')).listen(process.env.PORT)"`;
+  await apps.start('r', { cwd: tmp(), port: p, timeoutMs: 15000, command: cmd('one') });
+  const { url } = await apps.start('r', { cwd: tmp(), port: p, timeoutMs: 15000, command: cmd('two') });
+  expect(await (await fetch(url)).text()).toBe('two');
+  apps.stopAll();
+});
