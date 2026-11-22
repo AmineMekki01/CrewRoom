@@ -165,3 +165,62 @@ test('dev and QA run the real app on their own ports from their own folders', as
     c.apps.stopAll();
   }
 });
+
+async function readyTicket(c: Awaited<ReturnType<typeof ghCrew>>) {
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  return c.team.pipeline.verdict(t.id, qa(c, t), { ok: true, notes: 'ok', scenarios: { passed: 2, total: 2 } });
+}
+
+test('merge merges the PR and closes out the ticket', async () => {
+  const c = await ghCrew();
+  const t = await readyTicket(c);
+  const qaDir = c.sessionOf(t.id, 'qa')!.cwd!;
+  const merged = await c.team.merge(t.id);
+  expect(c.github.called('mergePr')).toEqual([{ method: 'mergePr', args: [c.proj, t.pr] }]);
+  expect(merged).toMatchObject({ status: 'merged', worktree: null, port: null });
+  expect(fs.existsSync(t.worktree!)).toBe(false);
+  expect(fs.existsSync(qaDir)).toBe(false);
+  expect(git(c.proj, ['branch', '--list', t.branch!])).toBe('');
+  expect(c.team.inbox(c.projectId).filter((i) => i.kind === 'review')).toEqual([]);
+});
+
+test('startup poll closes out a PR merged while the app was closed', async () => {
+  const c = await ghCrew();
+  const t = await readyTicket(c);
+  c.github.setPr(t.pr!, { state: 'MERGED', mergeable: 'UNKNOWN' });
+  await c.team.pipeline.poll();
+  expect(c.store.getTicket(t.id)!.status).toBe('merged');
+});
+
+test('merge of a conflicting PR sends the ticket back', async () => {
+  const c = await ghCrew();
+  const t = await readyTicket(c);
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'CONFLICTING' });
+  await expect(c.team.merge(t.id)).rejects.toThrow(/conflicts with main.*went back to Amine/s);
+  expect(c.store.getTicket(t.id)!.status).toBe('changes_needed');
+  expect(c.github.called('mergePr')).toEqual([]);
+  const dev = c.opened.filter((o) => o.opts.cwd === t.worktree && o.opts.permissionMode === 'acceptEdits');
+  expect(dev.flatMap((o) => o.send.mock.calls.flat()).join('\n')).toMatch(/git rebase main/);
+});
+
+test('a PR closed without merging blocks the ticket', async () => {
+  const c = await ghCrew();
+  const t = await readyTicket(c);
+  c.github.setPr(t.pr!, { state: 'CLOSED', mergeable: 'UNKNOWN' });
+  await c.team.pipeline.poll(c.projectId);
+  expect(c.store.getTicket(t.id)).toMatchObject({ status: 'blocked', notes: expect.stringMatching(/PR #\d+ was closed without merging/) });
+});
+
+test('close-out updates the local default branch', async () => {
+  const c = await ghCrew();
+  const origin = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'origin-'));
+  git(origin, ['init', '-q', '--bare', '-b', 'main']);
+  git(c.proj, ['remote', 'add', 'origin', origin]);
+  git(c.proj, ['push', '-q', 'origin', 'main']);
+  const t = await readyTicket(c);
+  git(c.proj, ['push', '-q', 'origin', `${t.branch}:main`]); // GitHub merged the PR into main
+  c.github.setPr(t.pr!, { state: 'MERGED', mergeable: 'UNKNOWN' });
+  await c.team.pipeline.poll(c.projectId);
+  expect(fs.existsSync(path.join(c.proj, 'a.txt'))).toBe(true);
+});

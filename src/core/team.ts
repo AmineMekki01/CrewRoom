@@ -390,6 +390,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** Stage 2 local merge (no PRs yet): merge the branch in the project folder, then clean up and unblock. */
   async merge(ticketId: number): Promise<Ticket> {
     const t = this.ticket(ticketId);
+    if (this.project(t.projectId).githubRepo) return this.pipeline.merge(ticketId);
     if (t.status !== 'in_review') throw new Error('Only tickets waiting for review can be merged.');
     const p = this.project(t.projectId);
     const merged = await this.lock(p.id).run(async () => {

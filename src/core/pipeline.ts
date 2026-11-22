@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createDetachedWorktree, linkNodeModules } from './git';
+import { createDetachedWorktree, linkNodeModules, pullFastForward, removeWorktree } from './git';
 import type { Team } from './team';
 import type { Project, Ticket, Verdict } from '../shared/types';
 
@@ -66,6 +66,80 @@ export class Pipeline {
     if (!v.ok) return this.fail(updated, from.character, step, v.notes);
     if (step === 'review') return this.startQa(updated, p);
     return this.ready(updated, p);
+  }
+
+  /** The user's Merge: merge the PR on GitHub, then close out. A conflict sends the ticket back to its dev. */
+  async merge(ticketId: number): Promise<Ticket> {
+    const { team } = this;
+    const t = team.store.getTicket(ticketId)!;
+    if (t.status !== 'ready_to_merge' || !t.pr) throw new Error('Only tickets that passed review and QA can be merged here.');
+    const p = team.store.getProject(t.projectId)!;
+    const state = await team.github.prState(p.path, t.pr);
+    if (state.state === 'MERGED') return this.closeOut(t.id);
+    if (state.state === 'CLOSED') throw new Error(`PR #${t.pr} is closed on GitHub. Reopen it there, or abandon the ticket.`);
+    if (state.mergeable === 'CONFLICTING') {
+      const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `PR #${t.pr} conflicts with ${p.defaultBranch}.` });
+      team.emit('ticket', updated);
+      team.resolveTicketItems(t.id);
+      await pullFastForward(p.path, p.defaultBranch!); // so the dev rebases onto what GitHub has
+      const dev = team.store.sessionForTicket(t.id);
+      if (dev) {
+        team.mgr.deliver(dev.id, 'Crewroom', `${p.defaultBranch} changed and PR #${t.pr} now conflicts with it. ` +
+          `Rebase your branch on ${p.defaultBranch} (git rebase ${p.defaultBranch}), resolve the conflicts keeping both changes working, ` +
+          'run your checks again, commit, then call update_ticket with in_review.', { wake: true });
+      }
+      throw new Error(`PR #${t.pr} conflicts with ${p.defaultBranch}, so it went back to ${t.assignee} to rebase. It comes back through review and QA.`);
+    }
+    try {
+      await team.github.mergePr(p.path, t.pr);
+    } catch (e) {
+      throw new Error(`GitHub couldn't merge PR #${t.pr}: ${(e as Error).message}`);
+    }
+    return this.closeOut(t.id);
+  }
+
+  /** Checks GitHub for PRs merged or closed outside the app (also run once at startup). Network errors are ignored. */
+  async poll(projectId?: number): Promise<void> {
+    const { team } = this;
+    const projects = team.store.listProjects().filter((p) => p.githubRepo && (projectId == null || p.id === projectId));
+    for (const p of projects) {
+      for (const t of team.store.listTickets(p.id)) {
+        if (!t.pr || !['in_review', 'in_qa', 'ready_to_merge', 'changes_needed'].includes(t.status)) continue;
+        const state = await team.github.prState(p.path, t.pr).catch(() => null);
+        if (state?.state === 'MERGED') await this.closeOut(t.id);
+        else if (state?.state === 'CLOSED') team.blockTicket(t.id, `PR #${t.pr} was closed without merging.`);
+      }
+    }
+  }
+
+  /** The PR merged: record it first, then clean up (best effort), update the local branch and start what waited. */
+  async closeOut(ticketId: number): Promise<Ticket> {
+    const { team } = this;
+    const t = team.store.getTicket(ticketId)!;
+    if (t.status === 'merged') return t;
+    const p = team.store.getProject(t.projectId)!;
+    const done = team.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
+    team.emit('ticket', done);
+    team.resolveTicketItems(t.id);
+    for (const role of ['dev', 'reviewer', 'qa'] as const) {
+      const s = team.store.sessionForTicket(t.id, role);
+      if (s) team.mgr.close(s.id);
+    }
+    team.apps.stop(`${t.id}-dev`);
+    team.apps.stop(`${t.id}-qa`);
+    await team.lock(p.id).run(async () => {
+      try {
+        if (t.worktree && t.branch) await removeWorktree(p.path, t.worktree, t.branch);
+        await removeWorktree(p.path, qaWorktree(this.o.home, t), '');
+        for (const suffix of ['', '-qa', '-review']) fs.rmSync(scratchDir(this.o.home, t, suffix), { recursive: true, force: true, maxRetries: 3 });
+      } catch (e) {
+        console.error(`cleanup after merging #${t.id} failed:`, (e as Error).message);
+      }
+      const pulled = await pullFastForward(p.path, p.defaultBranch!);
+      if (pulled.note) team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `#${t.id} merged. ${pulled.note}` });
+    });
+    void team.tick(p.id);
+    return done;
   }
 
   private startReview(t: Ticket, p: Project): void {
