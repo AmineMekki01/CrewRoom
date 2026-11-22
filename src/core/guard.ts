@@ -63,7 +63,7 @@ export function deniedGitCommand(command: string): string | null {
  * shared .git a commit or rebase on its own branch needs. The user's branches (every local branch outside swarm/),
  * the main checkout's HEAD and index, tags, packed refs, config and hooks are denied.
  */
-export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir: string; tmpDir: string; userBranches: string[]; noRefs?: boolean }): SandboxSettings {
+export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir: string; tmpDir: string; userBranches: string[]; noRefs?: boolean; agentCache?: string }): SandboxSettings {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
@@ -75,7 +75,8 @@ export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir
     },
     filesystem: {
       allowWrite: [
-        o.worktree, o.tmpDir, '~/.npm', '~/.cache',
+        // Agents get their own npm/Playwright cache: ~/.npm holds code Crewroom itself runs (npx), so it stays read-only.
+        o.worktree, o.tmpDir, '~/.cache', ...(o.agentCache ? [o.agentCache] : []),
         `${o.gitDir}/objects`, `${o.gitDir}/logs`, o.worktreeGitDir, ...(o.noRefs ? [] : [`${o.gitDir}/refs/heads/swarm`]),
       ],
       // Claude Code makes a worktree's main .git writable on its own (git needs it), so allow-lists can't protect
@@ -93,7 +94,7 @@ export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir
  * Sandbox for a reviewer: it works in its own copy of the branch (so it can run tests and builds), but never writes the
  * dev's worktree or the shared git data (refs, hooks, config), which the app later uses outside any sandbox.
  */
-export function reviewSandbox(o: { worktree: string; ownCopy: string; ownGitDir: string; tmpDir: string; gitDir: string }): SandboxSettings {
+export function reviewSandbox(o: { worktree: string; ownCopy: string; ownGitDir: string; tmpDir: string; gitDir: string; devGitDir: string; agentCache?: string }): SandboxSettings {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
@@ -101,11 +102,11 @@ export function reviewSandbox(o: { worktree: string; ownCopy: string; ownGitDir:
     network: { allowedDomains: [] },
     filesystem: {
       // Its own copy (tests, builds) and scratch folder; never the dev's worktree.
-      allowWrite: [o.tmpDir, o.ownCopy, o.ownGitDir, '~/.npm', '~/.cache'],
+      allowWrite: [o.tmpDir, o.ownCopy, o.ownGitDir, ...(o.agentCache ? [o.agentCache] : [])],
       // Claude Code makes the cwd and its repo's .git writable on its own: deny the whole shared git data explicitly,
       // since the app later runs .git/hooks and .git/config outside any sandbox.
       denyWrite: [
-        o.worktree, `${o.gitDir}/hooks`, `${o.gitDir}/config`, `${o.gitDir}/HEAD`, `${o.gitDir}/index`,
+        o.worktree, o.devGitDir, `${o.gitDir}/objects`, `${o.gitDir}/hooks`, `${o.gitDir}/config`, `${o.gitDir}/HEAD`, `${o.gitDir}/index`,
         `${o.gitDir}/packed-refs`, `${o.gitDir}/refs`, `${o.gitDir}/info`,
       ],
     },

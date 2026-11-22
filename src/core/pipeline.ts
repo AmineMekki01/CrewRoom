@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
-import { evidenceDir, listProof, proofMarkdown, publishProof, type Proof } from './evidence';
+import { evidenceDir, listProof, proofMarkdown, publishProof, sweepProof, type Proof } from './evidence';
 import type { Team } from './team';
 import type { Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
@@ -113,12 +113,14 @@ export class Pipeline {
     const expected = step === 'review' ? 'in_review' : 'in_qa';
     if (t.status !== expected) throw new Error(`#${t.id} isn't waiting for ${step === 'review' ? 'a review' : 'QA'} right now.`);
     const p = team.store.getProject(t.projectId)!;
+    const workdir = step === 'qa' ? qaWorktree(this.o.home, t) : reviewWorktree(this.o.home, t);
+    if (fs.existsSync(workdir)) await sweepProof(workdir, evidenceDir(this.o.home, t, step));
     const proofs = listProof(evidenceDir(this.o.home, t, step));
     if (step === 'review' && p.devCommand && team.browser && !team.reviewerRan.has(`${t.id}:${t.round}`)) {
       throw new Error('Run the app first (start_app) and look at the change, then review.');
     }
-    if (step === 'qa' && team.browser && !proofs.some((x) => x.kind === 'image')) {
-      throw new Error('Attach proof: screenshots of key passes and every failure.');
+    if (step === 'qa' && p.devCommand && team.browser && !proofs.some((x) => x.kind === 'image')) {
+      throw new Error('Attach proof: screenshots of key passes and every failure, with browser_take_screenshot (no filename).');
     }
     const published = await team.lock(p.id).run(() => publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path,
       repo: p.githubRepo!, ticketId: t.id, round: t.round, role: step, proofs }));

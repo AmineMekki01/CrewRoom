@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { crew, fakeGitHub, git } from './harness';
@@ -552,9 +553,10 @@ describe('QA reports', () => {
 
   test('QA without a screenshot is refused', async () => {
     const { c, t } = await inQa();
+    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
     const s = c.sessionOf(t.id, 'qa')!;
     await expect(c.team.pipeline.verdict(t.id, { sessionId: s.id, character: s.character, role: 'qa' }, { summary: 'x', results: [] }))
-      .rejects.toThrow('Attach proof: screenshots of key passes and every failure.');
+      .rejects.toThrow('Attach proof: screenshots of key passes and every failure, with browser_take_screenshot (no filename).');
   });
 
   test('QA comment lists failures with steps, passes in one line each, skipped with reasons, and proof', async () => {
@@ -601,4 +603,69 @@ test('a reviewer must run the app before reviewing, when the project can run it'
   c.apps.stopAll();
   t = await c.team.pipeline.verdict(t.id, r, { summary: 'Fine.', findings: [] });
   expect(t.status).toBe('in_qa');
+});
+
+describe('review fixes', () => {
+  test('a screenshot saved with a file name in the worktree still counts as proof, and leaves the worktree clean', async () => {
+    const c = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
+    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
+    const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    const wt = c.store.getTicket(t.id)!.worktree!;
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'a');
+    git(wt, ['add', '-A']);
+    git(wt, ['commit', '-qm', 'a']);
+    fs.writeFileSync(path.join(wt, 'home.png'), 'png'); // browser_take_screenshot({ filename: 'home.png' })
+    c.store.updateTicket(t.id, { appRound: 1 });
+    const after = await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'x', howTested: 'y' });
+    expect(after.status).toBe('in_review');
+    expect(fs.existsSync(path.join(wt, 'home.png'))).toBe(false);
+    expect(fs.existsSync(path.join(c.home, 'evidence', String(c.projectId), String(t.id), 'r1-dev', 'home.png'))).toBe(true);
+  });
+
+  test('QA is not asked for proof when the project has no app command', async () => {
+    const c = await ghCrew(); // no app command, browser present
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'ok', findings: [] });
+    const s = c.sessionOf(t.id, 'qa')!;
+    const after = await c.team.pipeline.verdict(t.id, { sessionId: s.id, character: s.character, role: 'qa' }, { summary: 'Code checks only.', results: [{ name: 'reads fine', ok: true }] });
+    expect(after.status).toBe('ready_to_merge');
+  });
+
+  test('a reviewer session from before Stage 3.5 resumes read-only, never with the dev\'s setup', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    const old = c.mgr.start({ projectId: c.projectId, character: 'Lea', role: 'reviewer', ticketId: t.id, cwd: t.worktree!, prompt: 'old review', title: 'old' });
+    const o = c.opened.at(-1)!.opts;
+    expect(o.sandbox!.filesystem!.denyWrite).toContain(t.worktree);
+    expect(o.sandbox!.filesystem!.allowWrite).not.toContain(t.worktree);
+    expect(o.env!.CREWROOM_AGENT_BRANCH).toMatch(/^swarm\/none-/);
+    expect(o.permissionMode).toBe('default');
+    expect(old.role).toBe('reviewer');
+  });
+
+  test('the reviewer sandbox also denies the dev\'s worktree admin folder and git objects', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    const ro = c.opened.at(-1)!.opts;
+    const common = fs.realpathSync(path.join(c.proj, '.git'));
+    const devAdmin = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-dir'], { cwd: t.worktree! }).toString().trim();
+    expect(ro.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([devAdmin, `${common}/objects`]));
+  });
+
+  test('crew agents cannot run arbitrary code through the browser, and use their own npm cache and browser folder', async () => {
+    const c = await ghCrew();
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'ok', findings: [] });
+    const dev = c.opened.find((o) => o.opts.cwd === t.worktree && o.opts.permissionMode === 'acceptEdits')!.opts;
+    const qaO = c.opened.at(-1)!.opts;
+    for (const o of [dev, qaO]) {
+      expect(o.disallowedTools).toContain('mcp__playwright__browser_run_code_unsafe');
+      expect(o.env!.npm_config_cache).toBe(path.join(c.home, 'agent-cache', 'npm'));
+      expect(o.env!.PLAYWRIGHT_BROWSERS_PATH).toBe(path.join(c.home, 'agent-cache', 'ms-playwright'));
+      expect(o.sandbox!.filesystem!.allowWrite).not.toContain('~/.npm');
+      expect(o.sandbox!.filesystem!.allowWrite).toContain(path.join(c.home, 'agent-cache'));
+    }
+  });
 });

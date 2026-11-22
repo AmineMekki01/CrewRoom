@@ -119,3 +119,8 @@ describe('apps run in a sandbox', () => {
     expect(prof).toContain(`(subpath "${path.join(os.homedir(), '.expo')}")`);
   });
 });
+
+test('the app sandbox keeps the shared npm cache read-only', async () => {
+  const { appSandboxProfile } = await import('../src/core/apps');
+  expect(appSandboxProfile(['/w/1'])).not.toContain(path.join(os.homedir(), '.npm'));
+});

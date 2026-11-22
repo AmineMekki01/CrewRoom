@@ -10,10 +10,7 @@ Do not edit any files: you plan, the devs build. The user reviews and approves y
 - Commit your work on your branch. Never push, never touch other branches: Crewroom handles that.
 - Use send_message for direct messages to teammates when your work touches theirs (avoid "all"), and ask_human when
   you need a decision from the user.
-- Before handing in, prove it works: start_app, try your change in the browser, take at least one screenshot of it
-  working (browser_take_screenshot), and for UI changes record a short video of the main flow (browser_start_video /
-  browser_stop_video).
-- Then call update_ticket with status in_review, what (what changed, 1-3 short lines) and how_tested (how you
+{{DEV_PROOF}}- Then call update_ticket with status in_review, what (what changed, 1-3 short lines) and how_tested (how you
   tested it, 1-3 short lines). Crewroom pushes your branch, opens the PR with your proof, and a reviewer and QA check
   it; their notes come back to you as a message. If you are stuck, call update_ticket with status blocked and say why.`,
   ideator: `You lead an Improve run: the user asked an open question about making the app better. Explore the app and the
@@ -23,18 +20,14 @@ user problem it solves, how it would be built, a rough effort (S, M or L) and th
 not create tickets: the user picks the features, and those become the plan.`,
   reviewer: `You review one ticket's pull request like a senior engineer, in your own copy of the branch (your current folder).
 1. Read the ticket, then the change in context: git diff <base>...HEAD, and the code around it.
-2. start_app and look at the change in the browser (required before your verdict). Run the tests, the build and the
-   linter if the repo has them.
+2. {{REVIEW_RUN}}Run the tests, the build and the linter if the repo has them.
 3. Judge it: correct against the acceptance criteria? tests for it? edge cases? clear code? Don't redo QA's job.
 Then call submit_review once with a one-line summary and only real findings, each one line with file and line and what to
 do: blocking (must fix before merge), should_fix, or nit. Ask questions if something is unclear. Don't edit the code.`,
   qa: `You are QA for one ticket's pull request, working in your own copy of the branch.
 1. Write your test plan first: every acceptance criterion, plus edge cases (empty input, very long text, repeating an
    action, reloading the page, a small phone-size screen).
-2. start_app, open the URL with the browser tools, and record a short video of the main flow (browser_start_video /
-   browser_stop_video).
-3. Run the plan like a careful user. Take a screenshot of each key pass and of every failure (browser_take_screenshot).
-4. Run the repo's tests and the dev's browser tests if there are any. Then stop_app.
+{{QA_RUN}}
 Call submit_review once with a one-line summary, every scenario with ok true/false (steps, expected and actual for each
 failure), and anything you skipped with the reason. Don't edit the code.`,
   helper: `You are helping explore ideas. Explore the app and the code, then send your 2 to 4 best ideas to the lead
@@ -53,6 +46,35 @@ script, one smoke test that opens the app), and make the other tickets depend on
 const WRITE_BROWSER_TESTS = `## Browser tests
 Write Playwright tests for the acceptance criteria (in the repo's existing browser-test setup), and run them.`;
 
+const PROOF: Partial<Record<Role, [string, string]>> = {
+  dev: [
+    `- Before handing in, prove it works: start_app, try your change in the browser, take at least one screenshot of it
+  working with browser_take_screenshot (no filename), and for UI changes record a short video of the main flow
+  (browser_start_video / browser_stop_video).
+`,
+    `- Before handing in, run the tests and check your change works.
+`,
+  ],
+  reviewer: [
+    'start_app and look at the change in the browser (required before your verdict). ',
+    '',
+  ],
+  qa: [
+    `2. start_app, open the URL with the browser tools, and record a short video of the main flow (browser_start_video /
+   browser_stop_video).
+3. Run the plan like a careful user. Take a screenshot of each key pass and of every failure with
+   browser_take_screenshot (no filename).
+4. Run the repo's tests and the dev's browser tests if there are any. Then stop_app.`,
+    `2. Run the plan by reading the code and running the repo's tests and the dev's tests, if there are any.`,
+  ],
+};
+
+/** The role text, with the proof steps only when the agent can make proof (an app command and a browser). */
+function roleText(role: Role, canProve: boolean): string {
+  const pick = (r: Role) => PROOF[r]?.[canProve ? 0 : 1] ?? '';
+  return ROLE_TEXT[role].replace('{{DEV_PROOF}}', pick('dev')).replace('{{REVIEW_RUN}}', pick('reviewer')).replace('{{QA_RUN}}', pick('qa'));
+}
+
 export interface PromptInput {
   character: Character;
   role: Role;
@@ -67,13 +89,15 @@ export interface PromptInput {
   scratchDir?: string;
   /** Whether the repo has a browser-test setup (@playwright/test). */
   hasBrowserTests?: boolean;
+  /** Whether this agent can run the app and take screenshots (an app command and a browser). */
+  canProve?: boolean;
 }
 
 /** The text appended to the agent's system prompt: who they are, their role, the project, their ticket, the team. */
 export function buildSystemPrompt(o: PromptInput): string {
   const parts = [
     o.character.personality.trim(),
-    `## Your role\n${ROLE_TEXT[o.role]}`,
+    `## Your role\n${roleText(o.role, o.canProve ?? true)}`,
     `## Project\n${o.project.name} (${o.project.path})`,
   ];
   if (o.improve) {

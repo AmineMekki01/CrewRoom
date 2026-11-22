@@ -50,3 +50,13 @@ test('the dev is told to write browser tests when the repo has them, and to prov
   expect(p).toContain('Write Playwright tests for the acceptance criteria');
   expect(p).toMatch(/what.*how_tested/s);
 });
+
+test('agents are only asked for proof when they can make it, and told to screenshot without a file name', () => {
+  const can = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], hasBrowserTests: true, canProve: true });
+  expect(can).toContain('browser_take_screenshot (no filename)');
+  for (const role of ['dev', 'reviewer', 'qa'] as const) {
+    const cant = buildSystemPrompt({ character: ch('Amine'), role, project, ticket, devs: [], roster: [], hasBrowserTests: true, canProve: false });
+    expect(cant).not.toContain('browser_take_screenshot');
+    expect(cant).not.toContain('start_app');
+  }
+});
