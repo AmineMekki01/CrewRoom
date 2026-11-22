@@ -55,6 +55,8 @@ export function EventItem({ se, character, results, active }: { se: StoredEvent;
           <Markdown text={e.text} />
         </div>
       );
+    case 'note':
+      return <div className="note event-note">{e.text}</div>;
     case 'message_in':
       return <div className="msg message-in"><div className="who">From {e.from}</div><Markdown text={e.text} /></div>;
     case 'tool_call':

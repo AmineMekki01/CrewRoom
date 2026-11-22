@@ -193,6 +193,17 @@ function setup(): SessionManager {
       await team.abandonTicket(id);
       return true;
     },
+    takeOver: (sessionId: number) => {
+      const s = store.getSession(sessionId)!;
+      const { cwd, nativeId } = mgr.takeOver(sessionId);
+      const ptyId = spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
+        `claude --resume '${nativeId.replace(/[^\w-]/g, '')}'`);
+      return { ptyId, title: `${s.character} · ${s.title}` };
+    },
+    handBack: (sessionId: number, ptyId: string) => {
+      killPty(ptyId);
+      mgr.handBack(sessionId);
+    },
     ptySpawn: (cwd: string) =>
       spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code })),
     ptyWrite: writePty,
