@@ -8,7 +8,7 @@ import { Icon } from './Icon';
 export type Place = 'board' | 'crew' | 'meetings' | 'memory' | 'activity';
 
 /** Which place in the nav a view belongs to. */
-export const placeOf = (v: View): Place | null =>
+const placeOf = (v: View): Place | null =>
   v === 'board' || v === 'plan' || v === 'proposal' ? 'board'
     : v === 'crew' || v === 'character' ? 'crew'
       : v === 'meetings' || v === 'meeting' || v === 'new-meeting' ? 'meetings'
@@ -25,7 +25,7 @@ export function Sidebar(p: {
   openTickets: number; running: number;
   characters: Character[]; characterErrors: CharacterError[]; status: Record<string, CrewStatus>; characterName: string | null; onCharacter: (name: string) => void;
   accounts: AccountRow[]; onAccounts: () => void;
-  terminalOpen: boolean; onTerminal: () => void;
+  terminalOpen: boolean; terminalLocked: boolean; onTerminal: () => void;
 }) {
   const here = placeOf(p.view);
   return (
@@ -42,7 +42,7 @@ export function Sidebar(p: {
       {p.characters.map((c) => {
         const st = p.status[c.name];
         return (
-          <button key={c.name} className={`crew-link ${p.view === 'character' && p.characterName === c.name ? 'on' : ''}`} disabled={!p.hasProject || c.unsupported}
+          <button key={c.name} className={`crew-link ${p.view === 'character' && p.characterName === c.name ? 'on' : ''}`} disabled={!p.hasProject}
             title={c.unsupported ? `${c.tool} isn't available yet` : undefined} onClick={() => p.onCharacter(c.name)}>
             <Avatar name={c.name} />
             <span className="crew-link-text"><span>{c.name}</span><span className="note">{c.unsupported ? c.tool : st?.doing ?? c.roles.join(', ')}</span></span>
@@ -65,7 +65,8 @@ export function Sidebar(p: {
         );
       })}
       {p.hasProject && (
-        <button className={`nav-item ${p.terminalOpen ? 'on' : ''}`} aria-pressed={p.terminalOpen} onClick={p.onTerminal}><Icon name="terminal" />Terminal</button>
+        <button className={`nav-item ${p.terminalOpen ? 'on' : ''}`} aria-pressed={p.terminalOpen} onClick={p.onTerminal} disabled={p.terminalLocked}
+          title={p.terminalLocked ? 'Open while a session you took over or a sign-in is in it' : undefined}><Icon name="terminal" />Terminal</button>
       )}
     </nav>
   );

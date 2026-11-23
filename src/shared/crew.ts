@@ -4,10 +4,16 @@ export type CrewState = 'working' | 'waiting' | 'idle';
 export interface CrewStatus { state: CrewState; doing: string; sessionId: number | null }
 
 const VERB: Partial<Record<Role, string>> = { dev: 'Building', reviewer: 'Reviewing', qa: 'Testing', designer: 'Designing', helper: 'Helping on', lead: 'Planning', ideator: 'Thinking about' };
+/** The verb alone, when there's no ticket to name. */
+const ALONE: Partial<Record<Role, string>> = { helper: 'Helping', ideator: 'Thinking' };
 const LIVE: Role[] = ['dev', 'reviewer', 'qa', 'designer', 'helper', 'lead', 'ideator'];
 
-/** What each character is doing now, from their sessions: working, waiting for the user, or free. Chats and meetings don't count. */
-export function crewStatus(names: string[], sessions: Session[]): Record<string, CrewStatus> {
+/**
+ * What each character is doing now, from their sessions: working, waiting, or free. Chats and meetings don't count.
+ * `asking`: sessions with a question or permission open for the user; only those are "waiting for you" (a session also
+ * waits when every account is full).
+ */
+export function crewStatus(names: string[], sessions: Session[], asking: Set<number> = new Set()): Record<string, CrewStatus> {
   const out: Record<string, CrewStatus> = {};
   for (const name of names) {
     const mine = sessions.filter((s) => s.character === name && LIVE.includes(s.role));
@@ -17,8 +23,8 @@ export function crewStatus(names: string[], sessions: Session[]): Record<string,
     const on = (s: Session) => (s.ticketId != null ? ` #${s.ticketId}` : '');
     const waiting = pick('waiting');
     const running = pick('running');
-    out[name] = running ? { state: 'working', doing: `${VERB[running.role] ?? 'Working'}${on(running)}`.replace(/ on$/, ''), sessionId: running.id }
-      : waiting ? { state: 'waiting', doing: `Waiting for you${waiting.ticketId != null ? ` on #${waiting.ticketId}` : ''}`, sessionId: waiting.id }
+    out[name] = running ? { state: 'working', doing: running.ticketId != null ? `${VERB[running.role] ?? 'Working'}${on(running)}` : ALONE[running.role] ?? VERB[running.role] ?? 'Working', sessionId: running.id }
+      : waiting ? { state: 'waiting', doing: `${asking.has(waiting.id) ? 'Waiting for you' : 'Waiting'}${waiting.ticketId != null ? ` on #${waiting.ticketId}` : ''}`, sessionId: waiting.id }
         : { state: 'idle', doing: 'Free', sessionId: null };
   }
   return out;

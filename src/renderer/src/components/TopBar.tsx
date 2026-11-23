@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 /** The bar across the top: the project you work in, and the things that come to you (team chat, inbox), and settings. */
 export function TopBar(p: {
   projects: Project[]; projectId: number | null; onProject: (id: number) => void; onAddProject: () => void; onProjectSettings: () => void;
-  inboxCount: number; panel: 'inbox' | 'chat' | null; onPanel: (p: 'inbox' | 'chat') => void; onSettings: () => void; settingsOn: boolean;
+  inboxCount: number; hasProject: boolean; panel: 'inbox' | 'chat' | null; onPanel: (p: 'inbox' | 'chat') => void; onSettings: () => void; settingsOn: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -23,27 +23,27 @@ export function TopBar(p: {
     <header className="topbar">
       <div className="brand"><Icon name="crew" size={20} /> Crewroom</div>
       <div className="project-menu" ref={box}>
-        <button className="project-button" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
+        <button className="project-button" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
           <span>{current?.name ?? 'No project'}</span><Icon name="chevron" size={14} />
         </button>
         {open && (
-          <div className="menu" role="menu">
+          <div className="menu">
             {p.projects.map((x) => (
-              <button key={x.id} role="menuitem" className={`menu-item ${x.id === p.projectId ? 'on' : ''}`} onClick={pick(() => p.onProject(x.id))}>
+              <button key={x.id} className={`menu-item ${x.id === p.projectId ? 'on' : ''}`} onClick={pick(() => p.onProject(x.id))}>
                 <span>{x.name}</span><span className="note">{x.path.replace(/^\/Users\/[^/]+/, '~')}</span>
               </button>
             ))}
             <div className="menu-sep" />
-            <button role="menuitem" className="menu-item" onClick={pick(p.onAddProject)}>Add a project…</button>
-            <button role="menuitem" className="menu-item" onClick={pick(p.onProjectSettings)}>Project settings</button>
+            <button className="menu-item" onClick={pick(p.onAddProject)}>Add a project…</button>
+            <button className="menu-item" onClick={pick(p.onProjectSettings)}>Project settings</button>
           </div>
         )}
       </div>
       <div className="topbar-actions">
-        <button className={`icon-button ${p.panel === 'chat' ? 'on' : ''}`} onClick={() => p.onPanel('chat')} aria-label="Team chat" title="Team chat"><Icon name="chat" size={20} /></button>
-        <button className={`icon-button ${p.panel === 'inbox' ? 'on' : ''}`} onClick={() => p.onPanel('inbox')} aria-label={`Inbox, ${p.inboxCount} waiting`} title="Inbox">
+        {p.hasProject && <button className={`icon-button ${p.panel === 'chat' ? 'on' : ''}`} onClick={() => p.onPanel('chat')} aria-label="Team chat" title="Team chat"><Icon name="chat" size={20} /></button>}
+        {p.hasProject && <button className={`icon-button ${p.panel === 'inbox' ? 'on' : ''}`} onClick={() => p.onPanel('inbox')} aria-label={`Inbox, ${p.inboxCount} waiting`} title="Inbox">
           <Icon name="bell" size={20} />{p.inboxCount > 0 && <span className="icon-badge">{p.inboxCount}</span>}
-        </button>
+        </button>}
         <button className={`icon-button ${p.settingsOn ? 'on' : ''}`} onClick={p.onSettings} aria-label="Settings" title="Settings"><Icon name="settings" size={20} /></button>
       </div>
     </header>

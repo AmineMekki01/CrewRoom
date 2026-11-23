@@ -15,7 +15,7 @@ test('crew status: working on a ticket, waiting for you, or free; chats and meet
     s({ id: 5, character: 'Kai', role: 'qa', status: 'running', ticketId: 15 }),
     s({ id: 6, character: 'Lea', role: 'lead', status: 'running', ticketId: null, updatedAt: 1 }),
   ];
-  const st = crewStatus(['Nora', 'Lea', 'Maya', 'Amine', 'Kai', 'Sam'], sessions);
+  const st = crewStatus(['Nora', 'Lea', 'Maya', 'Amine', 'Kai', 'Sam'], sessions, new Set([3]));
   expect(st.Nora).toEqual({ state: 'working', doing: 'Building #11', sessionId: 1 });
   expect(st.Lea.state).toBe('working');
   expect(st.Lea.doing).toBe('Reviewing #14'); // ticket work over a plan
@@ -48,4 +48,13 @@ test('a template fills everything but the name; its personality speaks of that n
   expect(c.personality.startsWith('Sara ')).toBe(true);
   expect(c.personality).not.toContain('{name}');
   expect(fromTemplate('blank', 'Sara')).toMatchObject({ roles: ['dev'], personality: '' });
+});
+
+test("waiting without a question for the user (all accounts full) isn't waiting for you; a lone idea session reads whole", () => {
+  const st = crewStatus(['Nora', 'Iva'], [
+    s({ id: 1, character: 'Nora', role: 'dev', status: 'waiting', ticketId: 11 }),
+    s({ id: 2, character: 'Iva', role: 'ideator', status: 'running', ticketId: null }),
+  ], new Set());
+  expect(st.Nora).toEqual({ state: 'waiting', doing: 'Waiting on #11', sessionId: 1 });
+  expect(st.Iva.doing).toBe('Thinking');
 });
