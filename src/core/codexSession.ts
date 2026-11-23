@@ -10,7 +10,11 @@ interface CodexThread {
   runStreamed(input: string, t?: { signal?: AbortSignal }): Promise<{ events: AsyncGenerator<ThreadEvent> }>;
 }
 
-export interface McpServerConfig { url?: string; command?: string; args?: string[]; env?: Record<string, string> }
+export interface McpServerConfig {
+  url?: string; command?: string; args?: string[]; env?: Record<string, string>;
+  /** "approve": Codex runs this server's tools without asking (it can't ask: approval policy is never). */
+  default_tools_approval_mode?: 'approve';
+}
 
 export interface CodexSessionOpts {
   cwd: string;
