@@ -67,6 +67,8 @@ export interface Ticket {
   appRound: number;
   createdAt: number;
   updatedAt: number;
+  /** Where a planned ticket came from: the lead's plan, or a chat (spec §25). */
+  origin: 'plan' | 'chat';
 }
 
 /** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
@@ -91,6 +93,8 @@ export interface Session {
   cwd: string | null;
   /** The Claude account it runs on (spec §23); null until it first starts. */
   accountId: number | null;
+  /** Chats (spec §25): the last event already read for memory notes. */
+  learnedEvent: number;
   createdAt: number;
   updatedAt: number;
 }

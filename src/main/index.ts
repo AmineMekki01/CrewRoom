@@ -99,7 +99,16 @@ function setup(): SessionManager {
   const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
   void team.refreshProjects().catch((e) => console.error('project check failed:', e)).then(pollGitHub);
   setInterval(pollGitHub, 60_000);
-  app.on('before-quit', () => { team.apps.stopAll(); crewMcp.stop(); void team.learnFromChats(); });
+  // On quit, finish learning from chats that went quiet (at most 8 s), then quit for real.
+  let quitting = false;
+  app.on('before-quit', (e) => {
+    if (quitting) return;
+    quitting = true;
+    e.preventDefault();
+    team.apps.stopAll();
+    crewMcp.stop();
+    void Promise.race([team.learnFromChats(), new Promise((r) => setTimeout(r, 8000))]).finally(() => app.quit());
+  });
   for (const p of store.listProjects()) {
     if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
     void crewReady.then(() => team.tick(p.id));

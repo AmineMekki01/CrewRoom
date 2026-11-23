@@ -191,7 +191,7 @@ export class Team extends EventEmitter implements TeamPort {
     const delivered: number[] = [];
     if (to === BROADCAST) {
       for (const s of this.store.listSessions(projectId)) {
-        if (s.character !== from && this.mgr.isLive(s.id)) {
+        if (s.character !== from && s.role !== 'chat' && this.mgr.isLive(s.id)) {
           this.mgr.deliver(s.id, from, text, { wake: false });
           delivered.push(s.id);
         }
@@ -223,7 +223,7 @@ export class Team extends EventEmitter implements TeamPort {
   async userMessage(projectId: number, to: string, text: string, mode: 'nudge' | 'redirect', target?: { sessionId: number }): Promise<Message> {
     const s = target ? this.store.getSession(target.sessionId) : this.chatFor(projectId, to);
     if (!s || s.projectId !== projectId || s.character !== to) throw new Error(`${to} has no such session in this project.`);
-    this.awaitingReply.add(s.id);
+    this.awaitingReply.set(s.id, { skip: s.status === 'running' ? 1 : 0, at: Date.now() });
     const m = this.store.addMessage({ projectId, ticketId: s.ticketId, from: USER, to, text });
     this.store.markRead([m.id]);
     const stored = this.store.getMessage(m.id)!;
@@ -337,7 +337,8 @@ export class Team extends EventEmitter implements TeamPort {
   /** The lead's plan. It replaces any earlier plan the user hasn't approved yet. */
   proposePlan(projectId: number, leadSessionId: number, drafts: TicketDraft[]): Ticket[] {
     for (const t of this.store.listTickets(projectId)) {
-      if (t.status === 'planned') {
+      // A new plan replaces the lead's previous one, never tickets proposed in a chat (spec §25).
+      if (t.status === 'planned' && t.origin === 'plan') {
         this.store.deleteTicket(t.id);
         this.emit('ticketDeleted', t.id);
       }
@@ -438,7 +439,7 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   discardPlan(projectId: number): void {
-    for (const t of this.store.listTickets(projectId)) if (t.status === 'planned') this.deleteTicket(t.id);
+    for (const t of this.store.listTickets(projectId)) if (t.status === 'planned' && t.origin === 'plan') this.deleteTicket(t.id);
     this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
   }
 
@@ -538,7 +539,6 @@ export class Team extends EventEmitter implements TeamPort {
   /** Quiet time after which a chat is read for memory notes (spec §25). */
   chatQuietMs = 10 * 60_000;
   private chatTimers = new Map<number, ReturnType<typeof setTimeout>>();
-  private chatLearned = new Map<number, number>();
 
   /**
    * Spec §25: the new part of a chat (after what was already learned) becomes memory notes. The user's chat
@@ -547,11 +547,11 @@ export class Team extends EventEmitter implements TeamPort {
   async learnFromChat(sessionId: number): Promise<MemoryNote[]> {
     const s = this.store.getSession(sessionId);
     if (!s || s.role !== 'chat' || !this.o.complete) return [];
-    const after = this.chatLearned.get(sessionId) ?? 0;
+    const after = s.learnedEvent; // kept in the database: a restart doesn't learn the same part twice
     const events = this.store.listEvents(sessionId).filter((e) => e.id > after);
     const userWords = events.flatMap(({ event: e }) => (e.kind === 'user_text' ? [e.text] : []));
     if (!events.length || !userWords.length) return [];
-    this.chatLearned.set(sessionId, events[events.length - 1].id);
+    this.store.updateSession(sessionId, { learnedEvent: events[events.length - 1].id });
     try {
       const existing = [...this.memory.keywordNotes(userWords.join(' '), s.projectId, undefined, 20),
         ...this.memory.listNotes({ scope: 'character', character: s.character }).slice(0, 5)];
@@ -577,8 +577,11 @@ export class Team extends EventEmitter implements TeamPort {
     await Promise.all(ids.map((id) => this.learnFromChat(id)));
   }
 
-  /** Sessions the user just wrote to: their next answer goes to Team chat too. */
-  private awaitingReply = new Set<number>();
+  /**
+   * Sessions the user just wrote to: the answer goes to Team chat too. `skip` = turns to let pass first (the session
+   * was mid-turn: that turn ends before it reads the message). Dropped on an error or after 30 minutes.
+   */
+  private awaitingReply = new Map<number, { skip: number; at: number }>();
   private replyText = new Map<number, string>();
 
   private overlapCache = new Map<number, { at: number; value: { ticketId: number; with: number; files: string[] }[] }>();
@@ -600,7 +603,7 @@ export class Team extends EventEmitter implements TeamPort {
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     if (!devs.length) throw new Error('there is no dev to build it. Ask the user to add a character with the dev role.');
     const assignee = d.assignee && devs.includes(d.assignee) ? d.assignee : devs.includes(from) ? from : devs[0];
-    const [t] = this.store.createTickets(projectId, [{ key: 'chat', title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }]);
+    const [t] = this.store.createTickets(projectId, [{ key: 'chat', title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }], 'chat');
     this.emit('ticket', t);
     this.addItem({ projectId, kind: 'plan', text: `${from} proposed a ticket: ${t.title}` });
     return t;
@@ -612,9 +615,14 @@ export class Team extends EventEmitter implements TeamPort {
     if (!t || t.projectId !== ctx.projectId) throw new Error(`no ticket #${ticketId} in this project.`);
     if (t.status === 'merged') throw new Error(`#${ticketId} is merged; talk about it here instead.`);
     if (t.status === 'planned') throw new Error(`#${ticketId} isn't approved yet; nothing is working on it.`);
+    const stage = { in_review: 'in review', in_qa: 'in QA', ready_to_merge: 'ready to merge' }[t.status as string];
+    if (stage) throw new Error(`#${ticketId} is ${stage}; changes now would skip the review. Suggest the user sends it after the verdict, or a new ticket.`);
+    // Only the user's own request: the chat also reads files and histories that could try to steer it.
+    const lastIn = [...this.store.listEvents(ctx.sessionId)].reverse().find((e) => e.event.kind === 'user_text' || e.event.kind === 'message_in');
+    if (lastIn?.event.kind !== 'user_text') throw new Error("only the user's own request can be passed to your work; the last message here isn't from them.");
     const s = this.store.listSessions(ctx.projectId).find((x) => x.ticketId === ticketId && x.character === ctx.character && x.role !== 'chat');
     if (!s) throw new Error(`you have no session on #${ticketId}.`);
-    this.mgr.deliver(s.id, 'you (via chat)', text, { wake: true });
+    this.mgr.deliver(s.id, `${ctx.character}'s chat, passing on what the user said`, text, { wake: true });
   }
 
   /** Spec §25: today's chat with a character in this project (created when missing; one per day). */
@@ -964,7 +972,8 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
   private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
-    const mine = this.store.listSessions(projectId).filter((s) => s.character === name);
+    // Never a chat: only the user talks there (spec §25), so teammates and the loop guard reach work sessions.
+    const mine = this.store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat');
     return mine.find((s) => ticketId != null && s.ticketId === ticketId) ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
   }
 
@@ -1017,13 +1026,22 @@ export class Team extends EventEmitter implements TeamPort {
   private watch(se: StoredEvent): void {
     const e = se.event;
     if (e.kind === 'assistant_text') this.lastSaid.set(se.sessionId, e.text);
-    if (e.kind === 'assistant_text' && this.awaitingReply.has(se.sessionId)) this.replyText.set(se.sessionId, e.text);
-    if (e.kind === 'turn_done' && this.awaitingReply.delete(se.sessionId)) {
-      // The answer to the user's message: its last words of the turn, in Team chat too (spec §25).
-      const s = this.store.getSession(se.sessionId);
+    const waiting = this.awaitingReply.get(se.sessionId);
+    if (waiting && (e.kind === 'error' || (e.kind === 'turn_done' && e.isError) || Date.now() - waiting.at > 30 * 60_000)) {
+      this.awaitingReply.delete(se.sessionId); // no answer is coming: never post a later, unrelated turn
+      this.replyText.delete(se.sessionId);
+    } else if (waiting && e.kind === 'assistant_text') {
+      this.replyText.set(se.sessionId, e.text);
+    } else if (waiting && e.kind === 'turn_done') {
       const text = this.replyText.get(se.sessionId);
       this.replyText.delete(se.sessionId);
-      if (s && text) this.emit('message', this.store.addMessage({ projectId: s.projectId, ticketId: s.ticketId, from: s.character, to: USER, text }));
+      if (waiting.skip > 0) waiting.skip--;
+      else {
+        // The answer to the user's message: its last words of that turn, in Team chat too (spec §25).
+        this.awaitingReply.delete(se.sessionId);
+        const s = this.store.getSession(se.sessionId);
+        if (s && text) this.emit('message', this.store.addMessage({ projectId: s.projectId, ticketId: s.ticketId, from: s.character, to: USER, text }));
+      }
     }
     if (e.kind === 'turn_done') {
       const s = this.store.getSession(se.sessionId);
