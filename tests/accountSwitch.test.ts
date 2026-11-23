@@ -67,7 +67,7 @@ test('with every account full nothing starts, and it starts when one has room ag
   const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
   expect(opened).toHaveLength(0);
   expect(store.getSession(s.id)!.status).toBe('waiting');
-  expect(full).toEqual([{ sessionId: s.id, projectId: project.id, resetsAt: resets }]);
+  expect(full).toEqual([{ sessionId: s.id, projectId: project.id, resetsAt: resets, tool: 'claude-code' }]);
   await setUsage(a1.id, u(5, 10));
   expect(opened).toHaveLength(1);
   expect(opened[0].send).toHaveBeenCalledWith('hi');
@@ -136,7 +136,7 @@ test('a missing transcript starts fresh on the new account with a handoff', asyn
   const g = c.opened[1];
   expect(g.opts.resumeId).toBeUndefined();
   const sent = g.send.mock.calls[0][0] as string;
-  expect(sent).toMatch(/^You are continuing work another session started/);
+  expect(sent).toMatch(/^You are continuing this work on a different tool|^You are continuing this work/);
   expect(sent).toContain('The secret word is pelican.');
   expect(sent.endsWith('next')).toBe(true);
 });

@@ -113,3 +113,71 @@ test('I7: a new account shares the terminal login\'s Claude settings', () => {
   expect(fs.readFileSync(path.join(b.configDir!, 'CLAUDE.md'), 'utf8')).toBe('Be brief.');
   expect(fs.existsSync(path.join(b.configDir!, 'agents'))).toBe(false);
 });
+
+test('Codex accounts are separate from Claude accounts', () => {
+  const { accounts } = accountsSetup();
+  const c1 = accounts.ensureDefault();
+  const x1 = accounts.ensureDefault('codex');
+  accounts.ensureDefault('codex');
+  expect(c1.provider).toBe('claude-code');
+  expect(x1).toMatchObject({ provider: 'codex', configDir: null, label: 'Codex 1' });
+  expect(accounts.list('codex').map((a) => a.id)).toEqual([x1.id]);
+  expect(accounts.list('claude-code').map((a) => a.id)).toEqual([c1.id]);
+  expect(accounts.pick('codex')!.id).toBe(x1.id);
+  expect(accounts.pick('claude-code')!.id).toBe(c1.id);
+  const x2 = accounts.add('codex');
+  expect(x2.label).toBe('Codex 2');
+});
+
+test('an added Codex account is usable once it has a login', () => {
+  const codexHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cx-'));
+  const { accounts } = accountsSetup({ codexHomeDir });
+  accounts.ensureDefault('codex');
+  const x2 = accounts.add('codex');
+  expect(accounts.usable(x2.id)).toBe(false);
+  fs.writeFileSync(path.join(x2.configDir!, 'auth.json'), '{}');
+  expect(accounts.usable(x2.id)).toBe(true);
+  expect(accounts.dirOf(accounts.list('codex')[0])).toBe(codexHomeDir);
+});
+
+test('Codex usage comes from its latest session log', async () => {
+  const { codexUsage } = await import('../src/core/accounts');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cxu-'));
+  const day = path.join(home, 'sessions', '2026', '11', '23');
+  fs.mkdirSync(day, { recursive: true });
+  const line = (primary: object, secondary: object | null) => JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary, secondary } } });
+  fs.writeFileSync(path.join(day, 'rollout-old.jsonl'), line({ used_percent: 5, window_minutes: 300, resets_at: 1 }, null) + '\n');
+  fs.utimesSync(path.join(day, 'rollout-old.jsonl'), new Date(2000, 1, 1), new Date(2000, 1, 1));
+  fs.writeFileSync(path.join(day, 'rollout-new.jsonl'), '{"type":"session_meta"}\n'
+    + line({ used_percent: 12.5, window_minutes: 300, resets_at: 1797000000 }, { used_percent: 40, window_minutes: 10080, resets_at: 1797500000 }) + '\n');
+  expect(codexUsage(home)).toMatchObject({ fiveHour: 13, weekly: 40, resetsAt: 1797000000 * 1000 });
+  fs.writeFileSync(path.join(day, 'rollout-free.jsonl'), line({ used_percent: 0, window_minutes: 43200, resets_at: 1797982193 }, null) + '\n');
+  expect(codexUsage(home)).toMatchObject({ fiveHour: null, weekly: 0, resetsAt: 1797982193 * 1000 });
+});
+
+test('no Codex logs means unknown usage', async () => {
+  const { codexUsage } = await import('../src/core/accounts');
+  expect(codexUsage(fs.mkdtempSync(path.join(os.tmpdir(), 'cxu-')))).toMatchObject({ fiveHour: null, weekly: null, resetsAt: null });
+});
+
+test('refreshing a Codex account reads its logs', async () => {
+  const codexHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxr-'));
+  const day = path.join(codexHomeDir, 'sessions', '2026', '11', '23');
+  fs.mkdirSync(day, { recursive: true });
+  fs.writeFileSync(path.join(day, 'rollout-a.jsonl'), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 93, window_minutes: 300, resets_at: 1797000000 } } } }) + '\n');
+  const { accounts } = accountsSetup({ codexHomeDir, usageOf: async () => { throw new Error('the Claude usage call must not run for Codex'); } });
+  const x = accounts.ensureDefault('codex');
+  await accounts.refresh(x.id);
+  expect(accounts.usage(x.id)!.fiveHour).toBe(93);
+  expect(accounts.overCap(x.id)).toBe(true);
+});
+
+test("a Codex account's email and plan come from its login file", async () => {
+  const { codexInfo } = await import('../src/core/accounts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxi-'));
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const idToken = `${b64({ alg: 'none' })}.${b64({ email: 'me@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } })}.sig`;
+  fs.writeFileSync(path.join(dir, 'auth.json'), JSON.stringify({ tokens: { id_token: idToken } }));
+  expect(codexInfo(dir)).toEqual({ email: 'me@example.com', plan: 'plus' });
+  expect(() => codexInfo(fs.mkdtempSync(path.join(os.tmpdir(), 'cxi-')))).toThrow('Not logged in to Codex yet.');
+});
