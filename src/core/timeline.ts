@@ -1,11 +1,8 @@
 import type { Store } from './store';
-import type { Ticket } from '../shared/types';
+import type { Ticket, TimelineItem } from '../shared/types';
 
-/** One ticket in a character's work, as the character page and their chat show it (spec §25). */
-export interface TimelineItem {
-  ticketId: number; title: string; role: 'dev' | 'reviewer' | 'qa'; status: Ticket['status'];
-  pr: number | null; result: string | null; updatedAt: number;
-}
+export type { TimelineItem };
+
 
 const ROLE_PHRASE: Record<TimelineItem['role'], string> = { dev: 'you built it', reviewer: 'you reviewed it', qa: 'you tested it' };
 const STATUS: Partial<Record<Ticket['status'], string>> = {
