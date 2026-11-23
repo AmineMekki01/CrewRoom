@@ -484,3 +484,5 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 }
 .content > .empty { flex: 0 1 auto; }
 .dot.stopped { background: color-mix(in srgb, var(--muted) 55%, transparent); }
+/* Items on a scrolling page keep their own height: the page scrolls, the cards never shrink to fit the window. */
+.page > *, .page-narrow > *, .settings-body > *, .board > * { flex-shrink: 0; }
