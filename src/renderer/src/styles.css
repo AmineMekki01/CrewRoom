@@ -385,3 +385,14 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 .overlap { color: var(--warn); font-size: 12px; }
 @media (max-width: 760px) { .character { grid-template-columns: 1fr; } .character-work { border-right: none; border-bottom: 1px solid var(--line); } }
 .chat-start { padding: 12px 22px 18px; }
+
+/* Meetings */
+.meeting { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.meeting-people { display: flex; gap: 4px; }
+.meeting-msg .who { display: flex; align-items: center; gap: 6px; }
+.meeting-outcome { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.meeting-outcome h3 { font-size: 13px; margin: 6px 0 0; }
+.meeting-outcome ul { margin: 0; padding-left: 20px; }
+.meeting-outcome .check { display: flex; gap: 8px; align-items: flex-start; }
+.meeting-outcome .check .note { display: block; }
+.meeting-dialog { max-width: 720px; }

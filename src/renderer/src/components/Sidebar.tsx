@@ -1,4 +1,4 @@
-import type { Character, CharacterError, Project, Session } from '../../../shared/types';
+import type { Character, CharacterError, Meeting, Project, Session } from '../../../shared/types';
 import type { AccountRow } from './SettingsView';
 import type { ThemeChoice } from '../theme';
 import type { View } from '../App';
@@ -24,6 +24,10 @@ interface Props {
   view: View;
   onBoard: () => void;
   onCharacter: (name: string) => void;
+  meetings: Meeting[];
+  meetingId: number | null;
+  onMeeting: (id: number) => void;
+  onNewMeeting: () => void;
   characterName: string | null;
   onMemory: () => void;
   openTickets: number;
@@ -89,8 +93,20 @@ export function Sidebar(p: Props) {
       </section>
 
       <section>
+        <h2>Meetings <button onClick={p.onNewMeeting} disabled={p.projectId == null}>New</button></h2>
+        {p.meetings.slice(0, 8).map((m) => (
+          <div key={m.id} className={`item ${m.id === p.meetingId ? 'selected' : ''}`} onClick={() => p.onMeeting(m.id)}
+            role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onMeeting(m.id)}>
+            <span className={`dot ${m.status === 'ended' ? 'idle' : 'running'}`} title={m.status} />
+            <span className="title">{m.title}</span>
+            <span className="note">{m.participants.length} people</span>
+          </div>
+        ))}
+      </section>
+
+      <section>
         <h2>Sessions <button onClick={p.onNewSession} disabled={p.projectId == null}>New</button></h2>
-        {p.sessions.filter((s) => s.role !== 'chat').map((s) => ( /* chats live on the character page */
+        {p.sessions.filter((s) => s.role !== 'chat' && s.role !== 'meeting').map((s) => ( /* chats live on the character page */
           <div key={s.id} className={`item ${s.id === p.sessionId ? 'selected' : ''}`} onClick={() => p.onSession(s.id)}
             role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onSession(s.id)}>
             <span className={`dot ${s.status}`} title={s.status} />

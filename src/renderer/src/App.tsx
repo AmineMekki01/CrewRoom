@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Character, CharacterError, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket } from '../../shared/types';
+import type { Character, CharacterError, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, Meeting } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar } from './components/Sidebar';
 import { SettingsView, type AccountRow, type SettingsTab } from './components/SettingsView';
 import { CharacterView } from './components/CharacterView';
+import { MeetingDialog, MeetingView } from './components/MeetingView';
 import { MemoryView } from './components/MemoryView';
 import { SessionView } from './components/SessionView';
 import { NewSessionDialog } from './components/NewSessionDialog';
@@ -17,7 +18,7 @@ import { ProposalView } from './components/ProposalView';
 import { useTheme } from './theme';
 import './styles.css';
 
-export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings' | 'character';
+export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings' | 'character' | 'meeting' | 'new-meeting';
 
 /** IPC errors arrive as "Error invoking remote method 'swarm:x': Error: <message>"; keep the message. */
 const message = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
@@ -38,6 +39,13 @@ export function App() {
   const [focusEventId, setFocusEventId] = useState<number | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('characters');
   const [characterName, setCharacterName] = useState<string | null>(null);
+  const [meetingId, setMeetingId] = useState<number | null>(null);
+  const [meetings, setMeetings] = useState<Meeting[]>([]);
+  useEffect(() => {
+    if (!projectId) { setMeetings([]); return; }
+    swarm.listMeetings(projectId).then(setMeetings);
+    return swarm.onMeeting((m) => { if (m.projectId === projectId) setMeetings((l) => [m, ...l.filter((x) => x.id !== m.id)].sort((a, b) => b.id - a.id)); });
+  }, [projectId]);
   const [overlaps, setOverlaps] = useState<{ ticketId: number; with: number; files: string[] }[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -243,6 +251,13 @@ export function App() {
         <button className="primary" onClick={addProject}>Add project</button>
       </div>
     );
+  } else if (view === 'new-meeting') {
+    body = <MeetingDialog characters={characters} onCancel={openBoard} onStart={async (o) => {
+      const m = await attempt(() => swarm.startMeeting(project.id, o));
+      if (m) { setMeetingId(m.id); setView('meeting'); }
+    }} />;
+  } else if (view === 'meeting' && meetingId != null) {
+    body = <MeetingView key={meetingId} meetingId={meetingId} characters={characters} />;
   } else if (view === 'new-session') {
     body = <NewSessionDialog characters={characters} onStart={startSession} onCancel={openBoard} />;
   } else if (view === 'plan') {
@@ -312,7 +327,9 @@ export function App() {
           characters={characters} characterErrors={characterErrors} accounts={accounts}
           onOpenCharacters={() => { setSettingsTab('characters'); setView('settings'); }}
           onOpenAccounts={() => { setSettingsTab('accounts'); setView('settings'); }}
-          view={view} onBoard={openBoard} onCharacter={openCharacter} characterName={view === 'character' ? characterName : null} onMemory={() => setView('memory')}
+          view={view} onBoard={openBoard} onCharacter={openCharacter}
+          meetings={meetings} meetingId={view === 'meeting' ? meetingId : null}
+          onMeeting={(id) => { setMeetingId(id); setView('meeting'); }} onNewMeeting={() => setView('new-meeting')} characterName={view === 'character' ? characterName : null} onMemory={() => setView('memory')}
           openTickets={tickets.filter((t) => t.status !== 'merged').length}
           sessions={sessions} sessionId={view === 'session' ? sessionId : null} onSession={openSession} onNewSession={() => setView('new-session')}
         />

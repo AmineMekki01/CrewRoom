@@ -14,7 +14,7 @@ import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { codexBinary } from '../core/codexSession';
 import { timeline } from '../core/timeline';
 import { claudeModels, codexModels } from '../core/models';
-import type { ModelChoice } from '../shared/types';
+import type { MeetingKind, ModelChoice } from '../shared/types';
 
 let claudeList: Promise<ModelChoice[]> | null = null;
 /** If Claude Code can't be asked (not logged in), the aliases it always accepts. */
@@ -138,6 +138,9 @@ function setup(): SessionManager {
   team.on('ticketDeleted', send('swarm:ticketDeleted'));
   team.on('project', send('swarm:project'));
   team.on('message', send('swarm:message'));
+  team.meetings.on('meeting', send('swarm:meeting'));
+  team.meetings.on('meetingMessage', send('swarm:meetingMessage'));
+  team.meetings.on('meetingTyping', send('swarm:meetingTyping'));
   team.on('proposal', send('swarm:proposal'));
   team.on('inbox', (item: InboxItem) => {
     toWindow('swarm:inbox', item);
@@ -252,6 +255,12 @@ function setup(): SessionManager {
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     overlaps: (projectId: number) => team.overlaps(projectId),
+    listMeetings: (projectId: number) => store.listMeetings(projectId),
+    getMeeting: (id: number) => ({ meeting: store.getMeeting(id), messages: store.listMeetingMessages(id), busy: team.meetings.busy(id) }),
+    startMeeting: (projectId: number, o: { title: string; kind: MeetingKind; participants: string[]; host?: string; maxReplies?: number }) => team.meetings.start(projectId, o),
+    meetingSay: (id: number, text: string) => team.meetings.say(id, text),
+    meetingWrapUp: (id: number) => team.meetings.wrapUp(id),
+    meetingApply: (id: number, choice: { tickets: number[]; plan: boolean; decisions: boolean; help: number[] }) => team.applyMeeting(id, choice),
     characterTimeline: (projectId: number, name: string) => ({
       items: timeline(store, projectId, name),
       running: store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.status === 'running')
