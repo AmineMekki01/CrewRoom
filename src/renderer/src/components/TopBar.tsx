@@ -6,6 +6,7 @@ import { Logo } from './Logo';
 /** The bar across the top: the project you work in, and the things that come to you (team chat, inbox), and settings. */
 export function TopBar(p: {
   projects: Project[]; projectId: number | null; onProject: (id: number) => void; onAddProject: () => void; onProjectSettings: () => void;
+  onMenu: () => void; menuOpen: boolean; /** Opening the project menu closes the slide-over nav. */ onProjectMenu: () => void;
   inboxCount: number; hasProject: boolean; panel: 'inbox' | 'chat' | null; onPanel: (p: 'inbox' | 'chat') => void; onSettings: () => void; settingsOn: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -22,9 +23,10 @@ export function TopBar(p: {
   const pick = (fn: () => void) => () => { setOpen(false); fn(); };
   return (
     <header className="topbar">
-      <div className="brand"><Logo size={22} /> Crewroom</div>
+      <button className="icon-button menu-button" onClick={p.onMenu} aria-label="Menu" aria-expanded={p.menuOpen} aria-controls="main-nav"><Icon name="menu" size={20} /></button>
+      <div className="brand"><Logo size={22} /><span className="brand-name">Crewroom</span></div>
       <div className="project-menu" ref={box}>
-        <button className="project-button" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <button className="project-button" onClick={() => { setOpen((o) => !o); p.onProjectMenu(); }} aria-expanded={open}>
           <span>{current?.name ?? 'No project'}</span><Icon name="chevron" size={14} />
         </button>
         {open && (

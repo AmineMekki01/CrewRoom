@@ -46,6 +46,7 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
   const [characterTab, setCharacterTab] = useState<CharacterTab>('work');
   const [panel, setPanel] = useState<'inbox' | 'chat' | null>(null);
+  const [navOpen, setNavOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(() => localStorage.getItem('crewroom.terminalOpen') === '1');
   // Escape closes the Inbox / Team chat panel wherever focus is; focus goes back to where it was.
   useEffect(() => {
@@ -55,6 +56,18 @@ export function App() {
     window.addEventListener('keydown', esc);
     return () => { window.removeEventListener('keydown', esc); back?.focus?.(); };
   }, [panel != null]);
+  // The slide-over nav (narrow windows): Escape closes it, focus moves into it and back; widening the window closes it.
+  useEffect(() => {
+    if (!navOpen) return;
+    const back = document.activeElement as HTMLElement | null;
+    (document.querySelector('#main-nav button:not(:disabled)') as HTMLElement | null)?.focus();
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setNavOpen(false); };
+    const wide = window.matchMedia('(min-width: 641px)');
+    const onWide = () => { if (wide.matches) setNavOpen(false); };
+    window.addEventListener('keydown', esc);
+    wide.addEventListener('change', onWide);
+    return () => { window.removeEventListener('keydown', esc); wide.removeEventListener('change', onWide); back?.focus?.(); };
+  }, [navOpen]);
   const toggleTerminal = () => setTerminalOpen((o) => { localStorage.setItem('crewroom.terminalOpen', o ? '0' : '1'); return !o; });
   const [characterName, setCharacterName] = useState<string | null>(null);
   const [meetingId, setMeetingId] = useState<number | null>(null);
@@ -382,14 +395,17 @@ export function App() {
   return (
     <div className="app">
       <TopBar projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject} onProjectSettings={() => openSettings('projects')}
-        inboxCount={inbox.length} panel={panel} hasProject={!!project} onPanel={(x) => setPanel((cur) => (cur === x ? null : x))}
+        onMenu={() => { setPanel(null); setNavOpen((o) => !o); }} menuOpen={navOpen} onProjectMenu={() => setNavOpen(false)}
+        inboxCount={inbox.length} panel={panel} hasProject={!!project} onPanel={(x) => { setNavOpen(false); setPanel((cur) => (cur === x ? null : x)); }}
         onSettings={() => (view === 'settings' ? openBoard() : openSettings('general'))} settingsOn={view === 'settings'} />
       <div className="main">
         <Sidebar view={view} onPlace={openPlace} hasProject={!!project}
           openTickets={tickets.filter((t) => t.status !== 'merged').length} running={sessions.filter((s) => s.status === 'running' && s.role !== 'chat' && s.role !== 'meeting').length}
           characters={characters} characterErrors={characterErrors} status={status} characterName={characterName} onCharacter={(n) => openCharacter(n)}
           accounts={accounts} onAccounts={() => openSettings('accounts')}
-          terminalOpen={terminalOpen || takeOvers.length > 0} terminalLocked={takeOvers.length > 0} onTerminal={toggleTerminal} />
+          terminalOpen={terminalOpen || takeOvers.length > 0} terminalLocked={takeOvers.length > 0} onTerminal={toggleTerminal}
+          open={navOpen} onNavigate={() => setNavOpen(false)} />
+        {navOpen && <div className="nav-backdrop" onMouseDown={() => setNavOpen(false)} />}
         <main className="content">
           {error && <div className="error-row" style={{ margin: 12 }} role="alert">{error} <button className="linkish" onClick={() => setError(null)}>Dismiss</button></div>}
           {body}
