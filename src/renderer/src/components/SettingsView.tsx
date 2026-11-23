@@ -20,12 +20,12 @@ const toolName = (p: Provider) => TOOLS.find((t) => t.v === p)!.label;
 const message = (e: unknown) => String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 interface Draft {
-  name: string; tool: Provider; model: string; roles: string[]; personality: string; account: number | null;
+  name: string; tool: Provider; model: string; chatModel: string; roles: string[]; personality: string; account: number | null;
   backup: Provider | null; returnToMain: 'ticket-end' | 'asap';
 }
-const EMPTY: Draft = { name: '', tool: 'claude-code', model: '', roles: ['dev'], personality: '', account: null, backup: null, returnToMain: 'ticket-end' };
+const EMPTY: Draft = { name: '', tool: 'claude-code', model: '', chatModel: '', roles: ['dev'], personality: '', account: null, backup: null, returnToMain: 'ticket-end' };
 const draftOf = (c: Character, accounts: AccountRow[]): Draft => ({
-  name: c.name, tool: c.tool === 'codex' ? 'codex' : 'claude-code', model: c.model ?? '', roles: c.roles, personality: c.personality,
+  name: c.name, tool: c.tool === 'codex' ? 'codex' : 'claude-code', model: c.model ?? '', chatModel: c.chatModel ?? '', roles: c.roles, personality: c.personality,
   backup: c.backup ?? null, returnToMain: c.returnToMain ?? 'ticket-end',
   account: accounts.find((a) => String(a.id) === c.account || a.label === c.account)?.id ?? null,
 });
@@ -40,7 +40,7 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
   const set = (patch: Partial<Draft> | ((d: Draft) => Partial<Draft>)) => { setD((prev) => ({ ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) })); setSaved(false); };
   const save = async () => {
     try {
-      await swarm.saveCharacter({ name: d.name, tool: d.tool, model: d.model || undefined, roles: d.roles, personality: d.personality,
+      await swarm.saveCharacter({ name: d.name, tool: d.tool, model: d.model || undefined, chatModel: d.chatModel || undefined, roles: d.roles, personality: d.personality,
         account: d.account, backup: d.backup, returnToMain: d.returnToMain }, original?.name);
       setError(null);
       setSaved(true);
@@ -67,7 +67,7 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
       </fieldset>
       <div className="settings-row">
         <label>Main tool
-          <select value={d.tool} onChange={(e) => { const tool = e.target.value as Provider; set((prev) => ({ tool, model: '', account: null, backup: prev.backup === tool ? null : prev.backup })); }}>
+          <select value={d.tool} onChange={(e) => { const tool = e.target.value as Provider; set((prev) => ({ tool, model: '', chatModel: '', account: null, backup: prev.backup === tool ? null : prev.backup })); }}>
             {TOOLS.map((t) => <option key={t.v} value={t.v}>{t.label}</option>)}
           </select>
         </label>
@@ -75,6 +75,14 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
           <select value={d.model} onChange={(e) => set({ model: e.target.value })}>
             {MODELS[d.tool].map((m) => <option key={m.v} value={m.v}>{m.label}</option>)}
           </select>
+        </label>
+      </div>
+      <div className="settings-row">
+        <label>Chat model
+          <select value={d.chatModel} onChange={(e) => set({ chatModel: e.target.value })}>
+            {MODELS[d.tool].map((m) => <option key={m.v} value={m.v}>{m.v === '' && d.tool === 'claude-code' ? 'Default (Haiku, cheaper)' : m.label}</option>)}
+          </select>
+          <span className="note">For talking with them on their page; their work uses the model above.</span>
         </label>
       </div>
       <div className="settings-row">

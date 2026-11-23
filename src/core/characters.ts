@@ -34,6 +34,7 @@ function parseFile(file: string): Character {
     unsupported: tool === 'opencode',
     backup: meta.backup === 'codex' || meta.backup === 'claude-code' ? meta.backup : undefined,
     returnToMain: meta.return_to_main === 'asap' ? 'asap' : 'ticket-end',
+    chatModel: meta.chat_model == null ? undefined : String(meta.chat_model),
   };
 }
 
@@ -63,7 +64,7 @@ const ROLES = ['lead', 'dev', 'reviewer', 'qa'];
 
 /** A character as edited in Settings (spec §23). */
 export interface CharacterInput {
-  name: string; tool?: 'claude-code' | 'codex'; model?: string; roles: string[]; personality: string; account?: number | null;
+  name: string; tool?: 'claude-code' | 'codex'; model?: string; chatModel?: string; roles: string[]; personality: string; account?: number | null;
   backup?: 'claude-code' | 'codex' | null; returnToMain?: 'ticket-end' | 'asap';
 }
 
@@ -88,7 +89,7 @@ export function saveCharacter(dir: string, c: CharacterInput, originalName?: str
   const tool = c.tool === 'codex' ? 'codex' : 'claude-code';
   const backup = c.backup && c.backup !== tool ? c.backup : null;
   const header = [`name: ${JSON.stringify(name)}`, `tool: ${tool}`, ...(c.model ? [`model: ${JSON.stringify(c.model)}`] : []),
-    `roles: [${c.roles.join(', ')}]`, ...(c.account != null ? [`account: "${c.account}"`] : []),
+    ...(c.chatModel ? [`chat_model: ${JSON.stringify(c.chatModel)}`] : []), `roles: [${c.roles.join(', ')}]`, ...(c.account != null ? [`account: "${c.account}"`] : []),
     ...(backup ? [`backup: ${backup}`] : []), ...(backup && c.returnToMain === 'asap' ? ['return_to_main: asap'] : [])];
   fs.writeFileSync(file, `---\n${header.join('\n')}\n---\n${c.personality.trim()}\n`);
   return parseFile(file);

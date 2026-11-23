@@ -6,16 +6,23 @@ import { Composer } from './Composer';
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 /** Every message in the project, agent to agent and with you. You can message any agent from here. */
-export function TeamChat({ messages, characters, onSend }: {
+export function TeamChat({ messages, characters, work, onSend }: {
   messages: Message[];
   characters: Character[];
-  onSend: (to: string, text: string, mode: 'nudge' | 'redirect') => void;
+  /** Open work sessions the user can write to on purpose (spec §25). */
+  work: { sessionId: number; character: string; ticketId: number }[];
+  onSend: (to: string, text: string, mode: 'nudge' | 'redirect', target?: { sessionId: number }) => void;
 }) {
   const names = characters.filter((c) => !c.unsupported).map((c) => c.name);
-  const [to, setTo] = useState(names[0] ?? '');
+  // A character's name = their chat; "Name · #7 work" = their live work on that ticket.
+  const options = names.flatMap((n) => [{ key: n, label: n, to: n, sessionId: undefined as number | undefined },
+    ...work.filter((w) => w.character === n).map((w) => ({ key: `${n}:${w.sessionId}`, label: `${n} · #${w.ticketId} work`, to: n, sessionId: w.sessionId }))]);
+  const [key, setKey] = useState(names[0] ?? '');
+  const choice = options.find((o) => o.key === key) ?? options[0];
+  const to = choice?.to ?? '';
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [messages.length]);
-  useEffect(() => { if (!names.includes(to) && names[0]) setTo(names[0]); }, [names.join(), to]);
+  useEffect(() => { if (!options.some((o) => o.key === key) && options[0]) setKey(options[0].key); }, [options.map((o) => o.key).join(), key]);
 
   return (
     <div className="team-chat">
@@ -33,9 +40,10 @@ export function TeamChat({ messages, characters, onSend }: {
         ))}
       </div>
       <div className="chat-to">
-        To <select value={to} onChange={(e) => setTo(e.target.value)} aria-label="Recipient">{names.map((n) => <option key={n}>{n}</option>)}</select>
+        To <select value={choice?.key ?? ''} onChange={(e) => setKey(e.target.value)} aria-label="Recipient">{options.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}</select>
       </div>
-      <Composer running={false} placeholder={`Message ${to} (Enter to send)`} onSend={(t) => onSend(to, t, 'nudge')} />
+      <Composer running={false} placeholder={choice?.sessionId ? `Message ${to}'s work (Enter to send)` : `Message ${to} (Enter to send)`}
+        onSend={(t) => onSend(to, t, 'nudge', choice?.sessionId ? { sessionId: choice.sessionId } : undefined)} />
     </div>
   );
 }

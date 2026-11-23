@@ -12,7 +12,7 @@ const toTicket = (r: Row): Ticket => ({
   id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
   worktree: r.worktree, port: r.port, issue: r.issue, pr: r.pr, reviewer: r.reviewer, qa: r.qa, failures: r.failures,
-  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, createdAt: r.created_at, updatedAt: r.updated_at,
+  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', createdAt: r.created_at, updatedAt: r.updated_at,
 });
 const ticketColumns = {
   title: 'title', spec: 'spec', acceptance: 'acceptance', assignee: 'assignee', status: 'status', notes: 'notes',
@@ -47,11 +47,12 @@ const toSession = (r: Row): Session => ({
   ticketId: r.ticket_id,
   cwd: r.cwd,
   accountId: r.account_id ?? null,
+  learnedEvent: r.learned_event ?? 0,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
 
-const sessionColumns = { nativeId: 'native_id', model: 'model', status: 'status', title: 'title', accountId: 'account_id', provider: 'provider' } as const;
+const sessionColumns = { nativeId: 'native_id', model: 'model', status: 'status', title: 'title', accountId: 'account_id', provider: 'provider', learnedEvent: 'learned_event' } as const;
 
 export class Store {
   constructor(readonly db: Db) {}
@@ -95,17 +96,17 @@ export class Store {
   }
 
   /** Adds a lead's ticket plan in one transaction, resolving dependency keys to ticket ids. */
-  createTickets(projectId: number, drafts: TicketDraft[]): Ticket[] {
+  createTickets(projectId: number, drafts: TicketDraft[], origin: 'plan' | 'chat' = 'plan'): Ticket[] {
     return this.db.transaction(() => {
       const now = Date.now();
       const ids = new Map<string, number>();
       for (const d of drafts) {
         const { lastInsertRowid } = this.db
           .prepare(
-            `INSERT INTO tickets (project_id, title, spec, acceptance, depends_on, assignee, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, '[]', ?, 'planned', ?, ?)`,
+            `INSERT INTO tickets (project_id, title, spec, acceptance, depends_on, assignee, status, origin, created_at, updated_at)
+             VALUES (?, ?, ?, ?, '[]', ?, 'planned', ?, ?, ?)`,
           )
-          .run(projectId, d.title, d.spec, JSON.stringify(d.acceptance), d.assignee, now, now);
+          .run(projectId, d.title, d.spec, JSON.stringify(d.acceptance), d.assignee, origin, now, now);
         ids.set(d.key, Number(lastInsertRowid));
       }
       for (const d of drafts) {
@@ -165,7 +166,7 @@ export class Store {
     return r && toSession(r);
   }
 
-  updateSession(id: number, patch: Partial<Pick<Session, 'nativeId' | 'model' | 'status' | 'title' | 'accountId' | 'provider'>>): Session {
+  updateSession(id: number, patch: Partial<Pick<Session, 'nativeId' | 'model' | 'status' | 'title' | 'accountId' | 'provider' | 'learnedEvent'>>): Session {
     const keys = Object.keys(patch) as (keyof typeof sessionColumns)[];
     if (keys.length) {
       const sets = keys.map((k) => `${sessionColumns[k]} = @${k}`).join(', ');

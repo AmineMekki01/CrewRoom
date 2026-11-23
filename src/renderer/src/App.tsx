@@ -3,6 +3,7 @@ import type { Character, CharacterError, GitState, InboxItem, Message, Permissio
 import { swarm } from './api';
 import { Sidebar } from './components/Sidebar';
 import { SettingsView, type AccountRow, type SettingsTab } from './components/SettingsView';
+import { CharacterView } from './components/CharacterView';
 import { MemoryView } from './components/MemoryView';
 import { SessionView } from './components/SessionView';
 import { NewSessionDialog } from './components/NewSessionDialog';
@@ -16,7 +17,7 @@ import { ProposalView } from './components/ProposalView';
 import { useTheme } from './theme';
 import './styles.css';
 
-export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings';
+export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings' | 'character';
 
 /** IPC errors arrive as "Error invoking remote method 'swarm:x': Error: <message>"; keep the message. */
 const message = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
@@ -36,6 +37,8 @@ export function App() {
   const [view, setView] = useState<View>('board');
   const [focusEventId, setFocusEventId] = useState<number | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('characters');
+  const [characterName, setCharacterName] = useState<string | null>(null);
+  const [overlaps, setOverlaps] = useState<{ ticketId: number; with: number; files: string[] }[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -151,6 +154,29 @@ export function App() {
   const session = sessions.find((s) => s.id === sessionId);
   const ticket = tickets.find((t) => t.id === ticketId);
 
+  /** A character's page (spec §25): their work and today's chat with them. */
+  const openCharacter = async (name: string) => {
+    if (!project) return;
+    setCharacterName(name);
+    setView('character');
+    setSessionId(null);
+    // Today's chat if there is one; viewing the page alone doesn't start one (spec §25).
+    const chat = await attempt(() => swarm.characterChat(project.id, name, false));
+    if (chat) { setSessions((list) => (list.some((s) => s.id === chat.id) ? list : [chat, ...list])); setSessionId(chat.id); }
+  };
+  /** The first message on a character's page starts today's chat. */
+  const startChat = async (name: string, text: string) => {
+    if (!project) return;
+    await attempt(() => swarm.userMessage({ projectId: project.id, to: name, text, mode: 'nudge' }));
+    const chat = await attempt(() => swarm.characterChat(project.id, name, false));
+    if (chat) { setSessions((list) => (list.some((s) => s.id === chat.id) ? list : [chat, ...list])); setSessionId(chat.id); }
+  };
+  useEffect(() => {
+    if (!projectId) return;
+    const t = setTimeout(() => swarm.overlaps(projectId).then(setOverlaps).catch(() => setOverlaps([])), 500);
+    return () => clearTimeout(t);
+  }, [projectId, tickets]);
+
   const openSession = (id: number) => { setSessionId(id); setFocusEventId(null); setView('session'); };
   /** Opens the session an event belongs to, scrolled to that event (a memory note's source). */
   const openEvent = async (eventId: number) => {
@@ -225,6 +251,11 @@ export function App() {
     const p = proposals[0];
     body = <ProposalView key={p.id} proposal={p} onAccept={(picked, note) => acceptProposal(p, picked, note)}
       onDismiss={() => { attempt(() => swarm.dismissProposal(p.id)); openBoard(); }} onClose={openBoard} />;
+  } else if (view === 'character' && characterName && characters.some((c) => c.name === characterName)) {
+    const chat = sessions.find((s) => s.id === sessionId && s.role === 'chat');
+    body = <CharacterView project={project} character={characters.find((c) => c.name === characterName)!} chat={chat}
+      events={chat ? events : []} permissions={permissions.filter((p) => p.sessionId === chat?.id)}
+      onOpenSession={openSession} onOpenTicket={(id) => { setTicketId(id); setView('board'); }} onStartChat={(t) => startChat(characterName, t)} />;
   } else if (view === 'settings') {
     body = <SettingsView tab={settingsTab} onTab={setSettingsTab} characters={characters} characterErrors={characterErrors}
       onCharactersChanged={reloadCharacters} onLogin={(t) => setTakeOvers((list) => [...list, t])} />;
@@ -241,7 +272,7 @@ export function App() {
     body = (
       <div className="board-wrap">
         <Board
-          project={project} git={git} tickets={tickets} sessions={sessions} characters={characters} selected={ticketId}
+          project={project} git={git} tickets={tickets} sessions={sessions} characters={characters} selected={ticketId} overlaps={overlaps}
           proposals={proposals} onOpenProposal={() => setView('proposal')}
           onSetupGit={setupGit}
           onNewPlan={() => setView('plan')}
@@ -281,7 +312,7 @@ export function App() {
           characters={characters} characterErrors={characterErrors} accounts={accounts}
           onOpenCharacters={() => { setSettingsTab('characters'); setView('settings'); }}
           onOpenAccounts={() => { setSettingsTab('accounts'); setView('settings'); }}
-          view={view} onBoard={openBoard} onMemory={() => setView('memory')}
+          view={view} onBoard={openBoard} onCharacter={openCharacter} characterName={view === 'character' ? characterName : null} onMemory={() => setView('memory')}
           openTickets={tickets.filter((t) => t.status !== 'merged').length}
           sessions={sessions} sessionId={view === 'session' ? sessionId : null} onSession={openSession} onNewSession={() => setView('new-session')}
         />
@@ -311,7 +342,10 @@ export function App() {
                 }}
               />
             ) : (
-              <TeamChat messages={messages} characters={characters} onSend={(to, text, mode) => attempt(() => swarm.userMessage({ projectId: project.id, to, text, mode }))} />
+              <TeamChat messages={messages} characters={characters}
+                work={sessions.filter((s) => s.ticketId != null && s.role !== 'chat' && ['approved', 'in_progress', 'changes_needed', 'blocked', 'in_review', 'in_qa', 'ready_to_merge']
+                  .includes(tickets.find((t) => t.id === s.ticketId)?.status ?? '')).map((s) => ({ sessionId: s.id, character: s.character, ticketId: s.ticketId! }))}
+                onSend={(to, text, mode, target) => attempt(() => swarm.userMessage({ projectId: project.id, to, text, mode, target }))} />
             )}
           </aside>
         )}

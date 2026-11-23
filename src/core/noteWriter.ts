@@ -22,7 +22,8 @@ export type NoteOp = z.infer<typeof opSchema>;
 /** What the writer learns from: one merged ticket. */
 export interface LearnInput {
   projectId: number;
-  ticket: Ticket;
+  /** The merged ticket; none for a chat (spec §25). */
+  ticket?: Ticket;
   /** The user's own messages about this ticket: the only source of preferences. */
   userWords: string[];
   participants: string[];
@@ -50,22 +51,15 @@ function lines(t: LearnInput['transcript'][number]): string {
 /** The note writer's prompt (spec §22): add / update / replace / skip, as JSON. */
 export function notePrompt(i: LearnInput): string {
   const t = i.ticket;
-  const verdicts = t.verdicts.map((v) => [
+  const verdicts = (t?.verdicts ?? []).map((v) => [
     `- ${v.step} by ${v.by}: ${v.ok ? 'approved' : 'changes needed'}${v.summary ? `: ${v.summary}` : ''}`,
     ...(v.findings ?? []).filter((f) => f.severity === 'blocking').map((f) => `  blocking${f.file ? ` ${f.file}${f.line ? `:${f.line}` : ''}` : ''}: ${f.text}`),
     ...(v.results ?? []).filter((r) => !r.ok).map((r) => `  failed: ${r.name}${r.actual ? `: got ${r.actual}` : ''}`),
   ].join('\n')).join('\n');
-  return `You keep the long-term memory of a software team. Ticket #${t.id} was just merged. Write down what is worth
-remembering for future tickets, and keep the existing notes correct.
-
-## The ticket
-${t.title}
-${t.spec}
-Acceptance criteria:
-${t.acceptance.map((a) => `- ${a}`).join('\n')}
-
-## Reviews and QA
-${verdicts || '(none)'}
+  const about = t
+    ? `Ticket #${t.id} was just merged. Write down what is worth\nremembering for future tickets, and keep the existing notes correct.\n\n## The ticket\n${t.title}\n${t.spec}\nAcceptance criteria:\n${t.acceptance.map((a) => `- ${a}`).join('\n')}\n\n## Reviews and QA\n${verdicts || '(none)'}`
+    : 'A conversation with the user just went quiet. Write down what is worth remembering\nfor future work, and keep the existing notes correct.';
+  return `You keep the long-term memory of a software team. ${about}
 
 ## The user's own words
 ${i.userWords.map((w) => `- ${w}`).join('\n') || '(none)'}
@@ -131,7 +125,7 @@ export function applyOps(memory: Memory, ops: NoteOp[], i: LearnInput): MemoryNo
     if (scope === 'character' && !(o.character && i.participants.includes(o.character))) return null;
     // A preference is the user's own words, verbatim: never text the model wrote around a quote.
     return { scope, kind: user ? 'preference' : o.kind, text: user ? o.quote!.replace(/\s+/g, ' ').trim() : text, projectId: i.projectId, character: o.character,
-      sources: (o.sources ?? []).filter((s) => known.has(s)), ticketId: i.ticket.id };
+      sources: (o.sources ?? []).filter((s) => known.has(s)), ticketId: i.ticket?.id ?? null };
   };
   const mayChange = (id?: number, quote?: string): boolean => {
     const n = id != null ? memory.getNote(id) : undefined;
