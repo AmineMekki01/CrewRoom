@@ -13,6 +13,7 @@ const PATHS: Record<string, string> = {
   chevron: 'm6 9 6 6 6-6',
   back: 'm15 6-6 6 6 6',
   close: 'M6 6l12 12M18 6 6 18',
+  menu: 'M4 7h16M4 12h16M4 17h16',
 };
 
 export function Icon({ name, size = 18 }: { name: keyof typeof PATHS | string; size?: number }) {
