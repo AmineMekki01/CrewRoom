@@ -184,14 +184,16 @@ function Bar({ label, pct, cap }: { label: string; pct: number | null; cap: numb
   );
 }
 
-function AccountRowView({ a, onError }: { a: AccountRow; onError: (m: string) => void }) {
+function AccountRowView({ a, onError, onLogin }: { a: AccountRow; onError: (m: string) => void; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void }) {
   const resets = a.usage?.resetsAt ? `resets ${new Date(a.usage.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
-  const who = [a.configDir == null ? 'Terminal login (follows whatever your terminal is signed in to)' : '', a.email ?? (a.configDir != null ? 'Not logged in yet' : ''), a.plan ?? ''].filter(Boolean).join(' · ');
+  const who = [a.configDir == null ? 'Terminal login (follows whatever your terminal is signed in to)' : '', a.email ?? (a.configDir != null ? 'Not signed in yet' : ''), a.plan ?? ''].filter(Boolean).join(' · ');
+  const signIn = async () => { try { const r = await swarm.signIn(a.id); onLogin({ accountId: r.account.id, ptyId: r.ptyId, title: r.title }); } catch (e) { onError(message(e)); } };
   return (
     <div className={`account-row ${a.enabled ? '' : 'off'}`}>
       <div className="account-head">
         <span className="title">{a.label}</span>
         <span className="note">{who}</span>
+        {a.provider !== 'opencode' && a.configDir != null && !a.email && <button className="primary" onClick={signIn}>Sign in</button>}
         <label className="check toggle"><input type="checkbox" checked={a.enabled} onChange={(e) => swarm.updateAccount(a.id, { enabled: e.target.checked })} /> On</label>
       </div>
       {a.notice && <div className="callout small bad" role="alert">{a.notice}</div>}
@@ -216,11 +218,11 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
   const add = async (p: Provider) => { const r = await swarm.addAccount(p); onLogin({ accountId: r.account.id, ptyId: r.ptyId, title: r.title }); };
   return (
     <div className="accounts">
-      <p className="note">Agents start on the account with the most room. At an account's cap they move to another account of the same tool and keep their conversation; a character with a backup tool continues there when every account of its main tool is full.</p>
+      <p className="note">Each account has its own login inside Crewroom: signing in or out in your terminal never changes what agents use. Agents start on the account with the most room. At an account's cap they move to another account of the same tool and keep their conversation; a character with a backup tool continues there when every account of its main tool is full.</p>
       {TOOLS.map((t) => (
         <section key={t.v} className="accounts-tool">
           <h2 className="memory-h2">{t.label}</h2>
-          {accounts.filter((a) => a.provider === t.v).map((a) => <AccountRowView key={a.id} a={a} onError={setError} />)}
+          {accounts.filter((a) => a.provider === t.v).map((a) => <AccountRowView key={a.id} a={a} onError={setError} onLogin={onLogin} />)}
           {!accounts.some((a) => a.provider === t.v) && <p className="note">No {t.label} account yet.</p>}
           {t.v === 'opencode' ? (
             <div className="settings-actions">

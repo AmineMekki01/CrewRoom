@@ -16,7 +16,7 @@ import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { codexBinary } from '../core/codexSession';
 import { timeline } from '../core/timeline';
 import { agentOpencodeModels, claudeModels, codexModels } from '../core/models';
-import type { MeetingKind, ModelChoice, Provider } from '../shared/types';
+import type { Account, MeetingKind, ModelChoice, Provider } from '../shared/types';
 
 let claudeList: Promise<ModelChoice[]> | null = null;
 let opencodeList: Promise<ModelChoice[]> | null = null;
@@ -88,11 +88,13 @@ function setup(): SessionManager {
   const dir = charactersDir();
   ensureDefaultCharacter(dir);
   let team!: Team;
-  // Spec §23: the terminal login is account 1; usage is read every 2 minutes with no tokens.
+  // Spec §23: every account has its own login in Crewroom's folder, never the terminal's: signing in or out in a
+  // terminal must not move agents. Terminal logins from earlier versions are replaced (signed in once) and retired.
   const accounts = new Accounts(store.db, { home: swarmHome(), usageOf: sdkUsage, infoOf: sdkInfo });
-  accounts.ensureDefault();
-  // Codex (spec §24): the terminal's ~/.codex login is Codex account 1 when Codex is set up on this Mac.
-  if (fs.existsSync(path.join(os.homedir(), '.codex', 'auth.json'))) accounts.ensureDefault('codex');
+  accounts.ownLogins('claude-code');
+  accounts.ensureOwn('claude-code');
+  accounts.ownLogins('codex');
+  if (fs.existsSync(path.join(os.homedir(), '.codex', 'auth.json'))) accounts.ensureOwn('codex');
   accounts.startPolling();
   const crewMcp = new CrewMcpHttp();
   // Ticket work starts once the crew tools for Codex are listening (their address holds the port).
@@ -110,7 +112,11 @@ function setup(): SessionManager {
   // Notes are written by the cheapest model, from a scratch folder outside every project.
   const notesDir = path.join(swarmHome(), 'tmp');
   fs.mkdirSync(notesDir, { recursive: true });
-  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, crewMcp, complete: (prompt) => haikuComplete(notesDir, 'haiku', accounts.pick()?.configDir ?? null)(prompt) });
+  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, crewMcp, complete: (prompt) => {
+    // Memory notes run on one of Crewroom's own accounts, never the terminal login.
+    const a = accounts.pick();
+    return a?.configDir ? haikuComplete(notesDir, 'haiku', a.configDir)(prompt) : Promise.reject(new Error('no Claude account signed in for memory notes'));
+  } });
   void memory.indexAll().catch((e) => console.error('memory backfill failed:', e));
   mgr.recoverOnStartup();
   team.recover();
@@ -180,6 +186,13 @@ function setup(): SessionManager {
     n.show();
   }
 
+  /** A login tab for one of Crewroom's own accounts, in its own folder (never the terminal's login). */
+  const signIn = (account: Account) => {
+    const codex = account.provider === 'codex';
+    const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
+      codex ? `'${codexBinary()}' login` : 'claude', codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! });
+    return { account, ptyId, title: codex ? `${account.label}: sign in in the browser` : `${account.label}: type /login` };
+  };
   const handlers: Record<string, (...a: any[]) => unknown> = {
     listProjects: () => store.listProjects(),
     pickAndAddProject: async () => {
@@ -280,7 +293,8 @@ function setup(): SessionManager {
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id), notice: accounts.notice(a.id) })),
     listModels: async () => {
       // Each tool's own list, read once per run: Claude Code's picker (no tokens) and Codex's model cache.
-      claudeList ??= claudeModels().catch((e) => { claudeList = null; console.error('model list unavailable:', e); return FALLBACK_CLAUDE; });
+      const own = accounts.list('claude-code').find((a) => a.configDir && a.email);
+      claudeList ??= claudeModels(undefined, own?.configDir ?? undefined).catch((e) => { claudeList = null; console.error('model list unavailable:', e); return FALLBACK_CLAUDE; });
       const codexHome = accounts.list('codex')[0] ? accounts.dirOf(accounts.list('codex')[0]) : path.join(os.homedir(), '.codex');
       opencodeList ??= agentOpencodeModels(path.join(swarmHome(), 'opencode')).catch(() => { opencodeList = null; return [{ value: '', name: "OpenCode's default", description: '', more: false }]; });
       return { 'claude-code': await claudeList, codex: codexModels(codexHome), opencode: await opencodeList };
@@ -293,13 +307,11 @@ function setup(): SessionManager {
           `'${opencodeBinary()}' --standalone auth login`, opencodeHomeEnv(home));
         return { account: accounts.ensureDefault('opencode'), ptyId, title: 'Sign in OpenCode for agents' };
       }
-      const account = accounts.add(provider);
-      const codex = provider === 'codex';
-      const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
-        codex ? `'${codexBinary()}' login` : 'claude', codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! });
-      return { account, ptyId, title: codex ? `${account.label}: sign in in the browser` : `${account.label}: type /login` };
+      return signIn(accounts.add(provider));
     },
+    signIn: (accountId: number) => signIn(accounts.get(accountId)!),
     loginDone: async (accountId: number, ptyId: string) => {
+      accounts.update(accountId, { enabled: true });
       killPty(ptyId);
       await accounts.refreshInfo(accountId);
       await accounts.refresh(accountId);

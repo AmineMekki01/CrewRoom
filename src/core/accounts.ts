@@ -103,9 +103,9 @@ export async function sdkInfo(configDir: string | null): Promise<{ email: string
   }
 }
 
-interface Row { id: number; provider: Provider; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number }
+interface Row { id: number; provider: Provider; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number; retired?: number }
 const toAccount = (r: Row): Account => ({
-  id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at,
+  id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at, retired: !!r.retired,
 });
 const NAME: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode' };
 const clampCap = (n: number) => Math.min(100, Math.max(10, Math.round(n)));
@@ -270,7 +270,7 @@ export class Accounts {
   /** Enabled, under its cap, and logged in (an added account counts once its email is known). */
   usable(id: number | null | undefined): boolean {
     const a = id != null ? this.get(id) : undefined;
-    return !!a && a.enabled && this.loggedIn(a) && !this.overCap(a.id);
+    return !!a && !a.retired && a.enabled && this.loggedIn(a) && !this.overCap(a.id);
   }
 
   /** The terminal logins count as logged in; an added account once Crewroom saw its login. */
@@ -306,9 +306,34 @@ export class Accounts {
     return !a || 100 - this.room(id) >= a.cap;
   }
 
+  /** The accounts in use (retired terminal logins left out). */
   list(provider?: Provider): Account[] {
+    return this.listAll(provider).filter((a) => !a.retired);
+  }
+
+  /** Every account, retired ones too: where older conversations may live. */
+  listAll(provider?: Provider): Account[] {
     const all = (this.db.prepare('SELECT * FROM accounts ORDER BY id').all() as Row[]).map(toAccount);
     return provider ? all.filter((a) => a.provider === provider) : all;
+  }
+
+  /**
+   * Crewroom never uses the terminal's login: whatever the user signs in to in their terminal must not move agents.
+   * Each terminal login becomes an account of Crewroom's own (same name and cap, its own folder, signed in once);
+   * the old one is retired, kept only so earlier conversations can be found and carried over.
+   */
+  ownLogins(provider: Provider): void {
+    for (const old of this.list(provider).filter((a) => a.configDir == null && provider !== 'opencode')) {
+      const own = this.add(provider);
+      this.db.prepare('UPDATE accounts SET retired = 1, enabled = 0, label = ? WHERE id = ?').run(`${old.label} (terminal, retired)`, old.id);
+      this.db.prepare('UPDATE accounts SET label = ?, cap = ? WHERE id = ?').run(old.label, old.cap, own.id);
+    }
+    this.notify();
+  }
+
+  /** An account of Crewroom's own to sign in to, when the tool has none. */
+  ensureOwn(provider: Provider): Account {
+    return this.list(provider)[0] ?? this.add(provider);
   }
 
   get(id: number): Account | undefined {
@@ -326,7 +351,9 @@ export class Accounts {
 
   /** A new account with its own config folder; the user logs in there once. */
   add(provider: Provider = 'claude-code'): Account {
-    const n = this.list(provider).length + 1;
+    const taken = new Set(this.listAll(provider).map((a) => a.label));
+    let n = this.list(provider).length + 1;
+    while (taken.has(`${NAME[provider]} ${n}`)) n++;
     const r = this.db.prepare('INSERT INTO accounts (provider, label, config_dir, created_at) VALUES (?, ?, NULL, ?)').run(provider, `${NAME[provider]} ${n}`, Date.now());
     const id = Number(r.lastInsertRowid);
     const dir = path.join(this.o.home, 'accounts', String(id));
