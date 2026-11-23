@@ -93,3 +93,33 @@ describe('meetings: the conversation', () => {
     expect(said(c, m.id)).toEqual(['you: @Amine first', 'you: @Lea second', 'Amine: Amine got it', 'Lea: Lea got it']);
   });
 });
+
+describe('meetings: wrap up', () => {
+  test('wrap up asks the host, and end_meeting stores the outcome and posts the summary', async () => {
+    const { handlers } = await import('../src/core/teamTools');
+    let c: any;
+    const outcome = { summary: 'We profile search before changing it.', decisions: ['Profile first'], open_questions: ['Index size?'],
+      actions: [{ kind: 'ticket', title: 'Profile search', detail: 'Measure one query with 500 notes.', assignee: 'Amine' }] };
+    c = await crew({ autoReply: async (who, text) => {
+      if (who === 'Lea' && text.includes('Wrap up the meeting now')) {
+        const s = c.store.listSessions(c.projectId).find((x: any) => x.role === 'meeting' && x.character === 'Lea');
+        const out = await handlers.end_meeting({ team: c.team, sessionId: s.id, character: 'Lea', role: 'meeting', projectId: c.projectId, ticketId: null }, outcome);
+        return out;
+      }
+      return `${who} here.`;
+    } });
+    const m = c.team.meetings.start(c.projectId, { title: 'Search', kind: 'free', participants: ['Lea', 'Amine'] });
+    c.team.meetings.say(m.id, '@Amine @Lea hi all');
+    await vi.waitFor(() => expect(c.team.meetings.busy(m.id)).toBe(false));
+    c.team.meetings.wrapUp(m.id);
+    await vi.waitFor(() => expect(c.store.getMeeting(m.id).status).toBe('ended'));
+    const after = c.store.getMeeting(m.id);
+    expect(after.outcome).toEqual({ summary: 'We profile search before changing it.', decisions: ['Profile first'], openQuestions: ['Index size?'],
+      actions: [{ kind: 'ticket', title: 'Profile search', detail: 'Measure one query with 500 notes.', assignee: 'Amine' }] });
+    expect(c.store.listMeetingMessages(m.id).some((x: any) => x.speaker === 'Lea' && x.text.startsWith('Outcome: We profile search'))).toBe(true);
+    expect(c.store.listMessages(c.projectId).some((x: any) => x.from === 'Lea' && x.to === 'you' && x.text.includes('Meeting "Search": We profile search'))).toBe(true);
+    // Only the host can end it.
+    const amineS = c.store.listSessions(c.projectId).find((x: any) => x.role === 'meeting' && x.character === 'Amine');
+    expect(await handlers.end_meeting({ team: c.team, sessionId: amineS.id, character: 'Amine', role: 'meeting', projectId: c.projectId, ticketId: null }, outcome)).toMatch(/^Error: only the host/);
+  });
+});

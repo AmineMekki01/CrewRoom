@@ -1,7 +1,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
-import type { Character, Feature, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, MeetingOutcome, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../shared/types';
 import type { Finding, VerdictInput } from './pipeline';
 
 /** What the crew tools need from the team orchestrator (Team implements it; tests fake it). */
@@ -24,6 +24,8 @@ export interface TeamPort {
   recall(ctx: ToolCtx, query: string): Promise<RecallResult>;
   /** A session's history as text, or null when the session isn't in the caller's project. */
   history(ctx: ToolCtx, sessionId: number, from: number, to: number): string | null;
+  /** Meetings (spec §26): the host's outcome. */
+  endMeeting(ctx: ToolCtx, outcome: MeetingOutcome): void;
   /** From a chat (spec §25): one planned ticket, next to any pending plan. */
   proposeTicket(projectId: number, from: string, draft: { title: string; spec: string; acceptance: string[]; assignee?: string }): Ticket;
   /** From a chat: an instruction into the character's own live work on an open ticket. */
@@ -102,6 +104,17 @@ export const shapes = {
     acceptance: z.array(z.string()).describe('How to know it is done'), assignee: z.string().optional().describe('A dev; defaults to you if you are a dev'),
   },
   tell_ticket: { ticket: z.number().describe('A ticket you are working on now'), text: z.string().describe('The instruction, as the user gave it') },
+  end_meeting: {
+    summary: z.string().describe('Two or three sentences: what was discussed and where it landed'),
+    decisions: z.array(z.string()).describe('What was decided, one line each'),
+    open_questions: z.array(z.string()).describe('What is still open'),
+    actions: z.array(z.object({
+      kind: z.enum(['ticket', 'help']).describe('ticket: new work · help: a teammate helps on a live ticket'),
+      title: z.string(), detail: z.string().describe('What to do, in a few lines'),
+      assignee: z.string().optional().describe('ticket: who should build it'), helper: z.string().optional().describe('help: who helps'),
+      ticket: z.number().optional().describe('help: the live ticket'),
+    })),
+  },
 };
 
 export const describe: Record<keyof typeof shapes, string> = {
@@ -123,6 +136,7 @@ export const describe: Record<keyof typeof shapes, string> = {
   get_history: 'Read the full history behind a recall hit: a session\'s events from_event..to_event.',
   propose_ticket: 'Chat only: when the user agrees on new work, put it on the Board as a planned ticket for them to approve.',
   tell_ticket: 'Chat only: pass the user\'s instruction to your live work on a ticket (it gets it at its next step).',
+  end_meeting: 'Meeting host only, when asked to wrap up: the summary, decisions, open questions and action items. The user picks what to keep.',
 };
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
@@ -249,6 +263,15 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     try {
       ctx.team.tellTicket(ctx, ticket, text);
       return `Passed to your work on #${ticket}.`;
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async end_meeting(ctx, a: { summary: string; decisions: string[]; open_questions: string[]; actions: MeetingOutcome['actions'] }) {
+    if (ctx.role !== 'meeting') return 'Error: only a meeting host can end a meeting.';
+    try {
+      ctx.team.endMeeting(ctx, { summary: a.summary, decisions: a.decisions ?? [], openQuestions: a.open_questions ?? [], actions: a.actions ?? [] });
+      return 'The meeting is wrapped up. The user picks what to keep.';
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }
