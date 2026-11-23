@@ -123,3 +123,11 @@ describe('design check after review', () => {
     expect(await handlers.submit_design_check(ctxOf(c, sessionOf(c, t.id, 'dev')), { summary: 'x', findings: [] })).toMatch(/^Error/);
   });
 });
+
+test("a designer's timeline shows the tickets they designed, with the check's result", async () => {
+  const { timeline } = await import('../src/core/timeline');
+  const c = await crew({ designer: true });
+  const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('ui'), needsDesign: true }]);
+  c.store.updateTicket(t.id, { status: 'in_qa', designer: 'Maya', verdicts: [{ by: 'Maya', step: 'design', ok: true, notes: 'Matches.', summary: 'Matches.', at: 1 }] });
+  expect(timeline(c.store, c.projectId, 'Maya')).toEqual([expect.objectContaining({ ticketId: t.id, role: 'designer', result: 'design approved: Matches.' })]);
+});
