@@ -123,3 +123,10 @@ test('a character can use Codex with Claude as backup and saves back the same', 
   write(d, 'Oz.md', '---\nname: Oz\ntool: opencode\n---\nOz.');
   expect(loadCharacters(d).characters.find((x) => x.name === 'Oz')!.unsupported).toBe(true);
 });
+
+test('a chat model is saved and loaded with the character', async () => {
+  const { saveCharacter } = await import('../src/core/characters');
+  const d = tmp();
+  saveCharacter(d, { name: 'Sara', model: 'sonnet', chatModel: 'opus', roles: ['dev'], personality: 'Sara.' });
+  expect(loadCharacters(d).characters[0]).toMatchObject({ model: 'sonnet', chatModel: 'opus' });
+});

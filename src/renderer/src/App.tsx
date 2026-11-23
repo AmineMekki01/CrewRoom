@@ -159,7 +159,16 @@ export function App() {
     if (!project) return;
     setCharacterName(name);
     setView('character');
-    const chat = await attempt(() => swarm.characterChat(project.id, name));
+    setSessionId(null);
+    // Today's chat if there is one; viewing the page alone doesn't start one (spec §25).
+    const chat = await attempt(() => swarm.characterChat(project.id, name, false));
+    if (chat) { setSessions((list) => (list.some((s) => s.id === chat.id) ? list : [chat, ...list])); setSessionId(chat.id); }
+  };
+  /** The first message on a character's page starts today's chat. */
+  const startChat = async (name: string, text: string) => {
+    if (!project) return;
+    await attempt(() => swarm.userMessage({ projectId: project.id, to: name, text, mode: 'nudge' }));
+    const chat = await attempt(() => swarm.characterChat(project.id, name, false));
     if (chat) { setSessions((list) => (list.some((s) => s.id === chat.id) ? list : [chat, ...list])); setSessionId(chat.id); }
   };
   useEffect(() => {
@@ -246,7 +255,7 @@ export function App() {
     const chat = sessions.find((s) => s.id === sessionId && s.role === 'chat');
     body = <CharacterView project={project} character={characters.find((c) => c.name === characterName)!} chat={chat}
       events={chat ? events : []} permissions={permissions.filter((p) => p.sessionId === chat?.id)}
-      onOpenSession={openSession} onOpenTicket={(id) => { setTicketId(id); setView('board'); }} />;
+      onOpenSession={openSession} onOpenTicket={(id) => { setTicketId(id); setView('board'); }} onStartChat={(t) => startChat(characterName, t)} />;
   } else if (view === 'settings') {
     body = <SettingsView tab={settingsTab} onTab={setSettingsTab} characters={characters} characterErrors={characterErrors}
       onCharactersChanged={reloadCharacters} onLogin={(t) => setTakeOvers((list) => [...list, t])} />;

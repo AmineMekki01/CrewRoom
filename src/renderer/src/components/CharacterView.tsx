@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Character, PermissionRequest, Project, Role, Session, StoredEvent, TimelineItem } from '../../../shared/types';
 import { Avatar } from './Avatar';
 import { SessionView } from './SessionView';
+import { Composer } from './Composer';
 import { swarm } from '../api';
 
 const ROLE: Record<TimelineItem['role'], string> = { dev: 'built', reviewer: 'reviewed', qa: 'tested' };
@@ -12,9 +13,9 @@ const STATUS: Record<string, string> = {
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
 /** A character (spec §25): their work, built from Crewroom's records, and a chat with them. */
-export function CharacterView({ project, character, chat, events, permissions, onOpenSession, onOpenTicket }: {
+export function CharacterView({ project, character, chat, events, permissions, onOpenSession, onOpenTicket, onStartChat }: {
   project: Project; character: Character; chat: Session | undefined; events: StoredEvent[]; permissions: PermissionRequest[];
-  onOpenSession: (id: number) => void; onOpenTicket: (id: number) => void;
+  onOpenSession: (id: number) => void; onOpenTicket: (id: number) => void; onStartChat: (text: string) => void;
 }) {
   const [data, setData] = useState<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>({ items: [], running: [] });
   useEffect(() => {
@@ -57,14 +58,13 @@ export function CharacterView({ project, character, chat, events, permissions, o
         </section>
       </aside>
       <div className="character-chat">
-        {chat ? (
-          events.length === 0 ? (
+        {chat ? <SessionView session={chat} events={events} permissions={permissions} takenOver={false} onTakeOver={() => undefined} hideTakeOver />
+          : (
             <div className="chat-empty">
-              <p className="note">Ask what {character.name} worked on, or talk through an idea. They only read here; agreed work becomes a ticket for you to approve.</p>
-              <SessionView session={chat} events={events} permissions={permissions} takenOver={false} onTakeOver={() => undefined} />
+              <div className="empty">Ask what {character.name} worked on, or talk through an idea. They only read here; agreed work becomes a ticket for you to approve.</div>
+              <div className="chat-start"><Composer running={false} placeholder={`Message ${character.name} (Enter to send)`} onSend={onStartChat} /></div>
             </div>
-          ) : <SessionView session={chat} events={events} permissions={permissions} takenOver={false} onTakeOver={() => undefined} />
-        ) : <div className="empty">Opening the chat…</div>}
+          )}
       </div>
     </div>
   );

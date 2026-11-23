@@ -626,10 +626,13 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Spec §25: today's chat with a character in this project (created when missing; one per day). */
-  chatFor(projectId: number, character: string): Session {
+  chatFor(projectId: number, character: string, o: { create: false }): Session | null;
+  chatFor(projectId: number, character: string, o?: { create?: true }): Session;
+  chatFor(projectId: number, character: string, o: { create?: boolean } = {}): Session | null {
     const p = this.project(projectId);
     const last = this.store.listSessions(projectId).filter((s) => s.role === 'chat' && s.character === character).sort((a, b) => b.createdAt - a.createdAt)[0];
     if (last && new Date(last.createdAt).toDateString() === new Date().toDateString()) return last;
+    if (o.create === false) return null; // a page view alone doesn't start a chat
     const ch = this.characters().find((c) => c.name === character);
     if (!ch) throw new Error(`no character ${character}`);
     const s = this.store.createSession({ projectId, character, title: `Chat with ${character}`, role: 'chat', cwd: p.path, provider: ch.tool === 'codex' ? 'codex' : 'claude-code' });

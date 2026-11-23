@@ -19,10 +19,12 @@ function UsageBadge({ r }: { r?: RateLimit }) {
   return <span className={`badge ${cls}`}>{name}: {pct}{reset}</span>;
 }
 
-export function SessionView({ session, events, permissions, takenOver, onTakeOver, focusEventId }: {
+export function SessionView({ session, events, permissions, takenOver, onTakeOver, focusEventId, hideTakeOver }: {
   session: Session; events: StoredEvent[]; permissions: PermissionRequest[]; takenOver: boolean; onTakeOver: () => void;
   /** An event to scroll to and highlight (a memory note's source). */
   focusEventId?: number | null;
+  /** Chats have no work to take over. */
+  hideTakeOver?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const focused = useRef<HTMLDivElement>(null);
@@ -49,7 +51,7 @@ export function SessionView({ session, events, permissions, takenOver, onTakeOve
         <span className="name">{session.character}</span>
         <span className="title">{session.title}</span>
         <UsageBadge r={rate} />
-        {session.nativeId && !takenOver && <button onClick={onTakeOver} title="Stop the agent and open its Claude session in the terminal">Take over</button>}
+        {session.nativeId && !takenOver && !hideTakeOver && <button onClick={onTakeOver} title="Stop the agent and open its Claude session in the terminal">Take over</button>}
         {takenOver && <span className="badge warn">You're in the terminal</span>}
         <span className={`badge ${session.status === 'error' ? 'bad' : session.status === 'waiting' ? 'warn' : ''}`}>{session.status === 'running' ? 'working…' : session.status === 'waiting' ? 'waiting on you' : session.status}</span>
       </div>

@@ -116,6 +116,8 @@ export interface Character {
   unsupported: boolean;
   /** The tool to continue on when every account of the main tool is full (spec §24). */
   backup?: Provider;
+  /** The model for chats with this character (spec §25); default: Haiku on Claude, the tool's default on Codex. */
+  chatModel?: string;
   /** Back to the main tool as soon as it has room, or only for the next ticket. */
   returnToMain?: 'ticket-end' | 'asap';
 }
@@ -189,7 +191,7 @@ export interface SwarmApi {
   /** A character's work in a project (spec §25): their tickets, newest first, and their sessions running now. */
   characterTimeline(projectId: number, name: string): Promise<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>;
   /** Today's chat with a character in this project (created when missing). */
-  characterChat(projectId: number, name: string): Promise<Session>;
+  characterChat(projectId: number, name: string, create?: boolean): Promise<Session | null>;
   /** Open tickets whose branches change the same files (spec §25). */
   overlaps(projectId: number): Promise<{ ticketId: number; with: number; files: string[] }[]>;
   /** Claude accounts with their latest usage (spec §23). */
@@ -204,7 +206,7 @@ export interface SwarmApi {
   refreshAccounts(): Promise<void>;
   onAccounts(cb: () => void): Unsubscribe;
   /** Creates or edits a character file from Settings (spec §23); the name can't change. */
-  saveCharacter(c: { name: string; tool?: Provider; model?: string; roles: string[]; personality: string; account?: number | null; backup?: Provider | null; returnToMain?: 'ticket-end' | 'asap' }, originalName?: string): Promise<Character>;
+  saveCharacter(c: { name: string; tool?: Provider; model?: string; chatModel?: string; roles: string[]; personality: string; account?: number | null; backup?: Provider | null; returnToMain?: 'ticket-end' | 'asap' }, originalName?: string): Promise<Character>;
   /** Asks, then removes a character's file; refused while they work on an open ticket. */
   deleteCharacter(name: string): Promise<void>;
   /** Memory notes for a project: its notes, every character's and the user's (spec §22). */

@@ -384,3 +384,4 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 .chat-to select { max-width: 70%; }
 .overlap { color: var(--warn); font-size: 12px; }
 @media (max-width: 760px) { .character { grid-template-columns: 1fr; } .character-work { border-right: none; border-bottom: 1px solid var(--line); } }
+.chat-start { padding: 12px 22px 18px; }

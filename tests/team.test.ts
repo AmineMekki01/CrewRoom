@@ -661,3 +661,28 @@ describe('Stage 6 review fixes', async () => {
     expect(second).not.toContain('First thing I said.');
   });
 });
+
+describe('chat polish', () => {
+  test('chats run on Haiku by default, or on the chat model the character sets', async () => {
+    const c = await crew();
+    await c.team.userMessage(c.projectId, 'Amine', 'hi', 'nudge');
+    expect(c.opened.at(-1)!.opts.model).toBe('haiku');
+    const dir = path.dirname(c.team.characters().find((x) => x.name === 'Nora')!.file);
+    fs.writeFileSync(path.join(dir, 'Nora.md'), '---\nname: Nora\nmodel: sonnet\nchat_model: opus\nroles: [dev, qa]\n---\nNora builds.');
+    await c.team.userMessage(c.projectId, 'Nora', 'hi', 'nudge');
+    expect(c.opened.at(-1)!.opts.model).toBe('opus');
+  });
+
+  test("opening a character's page doesn't create a chat; the first message does", async () => {
+    const c = await crew();
+    expect(c.team.chatFor(c.projectId, 'Amine', { create: false })).toBeNull();
+    await c.team.userMessage(c.projectId, 'Amine', 'hi', 'nudge');
+    expect(c.team.chatFor(c.projectId, 'Amine', { create: false })!.role).toBe('chat');
+  });
+
+  test('chats cite tickets and people, not internal session numbers', async () => {
+    const c = await crew();
+    const p = c.team.sessionSetup(c.team.chatFor(c.projectId, 'Amine')).systemPromptAppend;
+    expect(p).toContain('not internal session numbers');
+  });
+});

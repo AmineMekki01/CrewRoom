@@ -338,7 +338,10 @@ export class SessionManager extends EventEmitter {
     const setup: SessionSetup = this.opts.sessionSetup?.(s) ?? { cwd: s.cwd ?? project.path, systemPromptAppend: ch.personality };
     const { account, resume } = this.accountFor(s, ch, setup.cwd);
     const provider = this.store.getSession(sessionId)!.provider;
-    const model = ch.tool === provider ? ch.model ?? DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
+    // Chats (spec §25) talk rather than build: a cheaper model unless the character sets one.
+    const model = s.role === 'chat'
+      ? (ch.tool === provider ? ch.chatModel : undefined) ?? (provider === 'claude-code' ? 'haiku' : DEFAULT_MODEL[provider])
+      : ch.tool === provider ? ch.model ?? DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
     const resumeId = resume ? this.store.getSession(sessionId)!.nativeId ?? undefined : undefined;
     let release = () => {};
     const onEnd = (err?: string) => {
