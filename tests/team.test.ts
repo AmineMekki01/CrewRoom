@@ -325,6 +325,10 @@ describe('memory tools', async () => {
     expect(await handlers.remember(ctxOf(c, s.id), { text: 'Run the app first', kind: 'lesson', scope: 'me' })).toMatch(/^Saved as/);
     const mine = c.team.memory.listNotes({ projectId: c.projectId });
     expect(mine.map((n) => [n.scope, n.character])).toEqual(expect.arrayContaining([['project', null], ['character', 'Amine']]));
+    expect(mine.every((n) => n.origin === 'agent' && n.author === 'Amine')).toBe(true);
+    const yours = c.team.memory.addNote({ scope: 'project', kind: 'convention', text: 'Tabs', projectId: c.projectId, origin: 'you' });
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'Spaces', kind: 'convention', scope: 'project', replaces: yours.id }))
+      .toBe(`Error: n${yours.id} is the user's own note: you can't change it. Tell the user (ask_human) if it is wrong.`);
     const pref = c.team.memory.addNote({ scope: 'user', kind: 'preference', text: 'No new deps' });
     expect(await handlers.remember(ctxOf(c, s.id), { text: 'New deps are fine', kind: 'decision', scope: 'project', replaces: pref.id }))
       .toBe(`Error: you can't change n${pref.id}. Tell the user (ask_human) if it is wrong.`);
