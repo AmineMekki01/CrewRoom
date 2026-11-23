@@ -25,6 +25,16 @@ export function appSandboxProfile(writable: string[]): string {
  * Spec §28: runs a command (an agent's tests) to the end in the app sandbox, where ports and browsers work. Its whole
  * process group is killed at the timeout. Returns the exit code and the last lines of output.
  */
+/**
+ * Spec §30: the OpenCode agent's process. The app profile for writes (OpenCode's own data folders added), and network
+ * only to this machine: it goes out through Crewroom's egress proxy, which never lets a git host through.
+ */
+export function opencodeSandboxProfile(writable: string[]): string {
+  const home = os.homedir();
+  const own = ['.local/share/opencode', '.local/state/opencode', '.cache/opencode'].map((d) => path.join(home, d));
+  return `${appSandboxProfile([...writable, ...own])}\n(deny network-outbound)\n(allow network-outbound (remote ip "localhost:*") (remote unix-socket))`;
+}
+
 export function runSandboxed(o: { cwd: string; command: string; env?: Record<string, string>; writable: string[]; timeoutMs: number }): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const proc = spawn('/usr/bin/sandbox-exec', ['-p', appSandboxProfile([o.cwd, ...o.writable]), '/bin/sh', '-c', o.command], {
