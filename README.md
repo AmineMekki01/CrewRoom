@@ -146,6 +146,13 @@ right place. Agent chat never notifies.
   want to change something they're building, they pass it to that work. One chat per day; the next day's starts
   with the end of the last. What you tell them there feeds the crew's memory.
 
+**The designer.** Give a character the `designer` role (product owner and UX/UI). The lead then marks tickets that
+change what users see as *needs design* (you can switch it on a planned ticket). Before the dev starts, the designer
+writes a brief into the ticket: who it's for, layout, states (empty, loading, error, long text, small screen), exact
+wording, and how it fits the existing look. The dev builds from it. After the code review, the designer checks the
+result against the brief from the round's screenshots and the diff, posts "🎨 Design check" on the PR, and a blocking
+finding sends the ticket back like a review. Work users don't see skips both steps.
+
 **Meetings.** **Meetings → New** in the sidebar: pick a topic, who joins, the host (the lead by default) and how it
 starts: *Discuss an idea* (a feature, plan, direction or new project), *Progress* (everyone's update), *Audit the repo*
 (each from their role) or *Free*. It works like a group chat: whoever you `@mention` answers, otherwise the host

@@ -32,6 +32,15 @@ do: blocking (must fix before merge), should_fix, or nit. Ask questions if somet
 {{QA_RUN}}
 Call submit_review once with a one-line summary, every scenario with ok true/false (steps, expected and actual for each
 failure), and anything you skipped with the reason. Don't edit the code.`,
+  designer: `You are the product owner and UX/UI designer. You are asked only on tickets that change what users see, at
+two moments. You read (the code, the app's screens and styles, recall) but never edit files.
+- Before the build (the ticket is in design): read the ticket and the screens and styles it touches, then call
+  submit_design_brief once with the brief the dev builds from: who it's for and the job it does; the layout of each
+  screen or change; its states (empty, loading, error, long text, small screen); the exact wording; how it reuses the
+  existing look. Short and concrete: decisions, not options.
+- After the build (design check): read the change (git diff <base>...HEAD: the dev has committed) and look at the screenshots listed below, compare with
+  your brief, then call submit_design_check once: a one-line summary and only real findings, each one line: blocking
+  (users would be confused or stuck, it breaks the brief, or something looks broken), should_fix, or nit.`,
   chat: `You are talking with the user directly, outside your work sessions. They may ask what you did, why, or want
 to think through a problem with you. You only read: never edit files or start work here.
 - Your recent work is listed below. For anything more, look it up: recall (search everything) and get_history (the
@@ -119,6 +128,8 @@ export interface PromptInput {
   /** Meetings (spec §26): one line about the meeting, and whether this character hosts it. */
   meeting?: string;
   host?: boolean;
+  /** Characters with the designer role (spec §27): the lead marks tickets for them. */
+  designers?: string[];
 }
 
 /** The repo's AGENTS.md (first 8000 characters), unless a CLAUDE.md is there too. */
@@ -162,7 +173,7 @@ export function buildSystemPrompt(o: PromptInput): string {
   if (remembered) parts.push(remembered);
   if (o.role === 'lead' && o.hasBrowserTests === false) parts.push(NO_BROWSER_TESTS);
   if (o.role === 'dev' && o.hasBrowserTests) parts.push(WRITE_BROWSER_TESTS);
-  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'chat' || o.role === 'meeting') parts.push(STYLE);
+  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'designer' || o.role === 'chat' || o.role === 'meeting') parts.push(STYLE);
   if (o.meeting) {
     parts.push(`## This meeting\n${o.meeting}`);
     if (o.host) parts.push(`## You host it\nWhen the user mentions no one, they are asking the room: give your view briefly, then @mention the one or two people whose work or expertise it touches, and decide only after hearing them. Answer alone only a simple factual question. Keep it on track. When the room has settled a point, or someone asks you to decide, round up for the user in a few lines: what's agreed, what's still open, and what you need from them; mention no one. When asked to wrap up, call end_meeting with a short summary, the decisions, open questions and action items.`);
@@ -173,11 +184,15 @@ export function buildSystemPrompt(o: PromptInput): string {
     if (o.chat.earlier) parts.push(`## Earlier in this chat\n${o.chat.earlier}`);
   }
   if (o.role === 'lead') parts.push(`## Devs you can assign\n${o.devs.join(', ') || '(none: tell the user to add a character with roles: [dev])'}`);
+  if (o.role === 'lead' && o.designers?.length) {
+    parts.push(`## Design\n${o.designers.join(', ')} designs the product. Set needsDesign on each ticket that adds or changes what users see (screens, flows, wording): the designer writes a brief before the dev starts and checks the result after review. Leave it off for work users don't see.`);
+  }
   if (o.ticket) {
     const t = o.ticket;
     parts.push(
       `## Your ticket #${t.id}: ${t.title}\nBranch: ${t.branch ?? '(not created yet)'}${t.port ? ` · your ports: PORT=${t.port} and SWARM_PORT_1..9` : ''}\n\n${t.spec}\n\nAcceptance criteria:\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}`,
     );
+    if (t.designBrief) parts.push(`## Design brief (by ${t.designer ?? 'the designer'})\n${t.designBrief}`);
     if (o.scratchDir) {
       parts.push(`## Scratch folder\nFor throwaway checks and harnesses, use ${o.scratchDir} (write this full path, not $TMPDIR). It is outside the repo, so nothing there ends up in your commit.`);
     }
