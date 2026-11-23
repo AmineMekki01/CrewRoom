@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 
 const KEEP_LINES = 300;
 
@@ -21,13 +21,74 @@ export function appSandboxProfile(writable: string[]): string {
   return `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* ${subpaths})`;
 }
 
+/**
+ * Spec §28: runs a command (an agent's tests) to the end in the app sandbox, where ports and browsers work. Its whole
+ * process group is killed at the timeout. Returns the exit code and the last lines of output.
+ */
+export function runSandboxed(o: { cwd: string; command: string; env?: Record<string, string>; writable: string[]; timeoutMs: number }): Promise<{ code: number | null; output: string; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    const proc = spawn('/usr/bin/sandbox-exec', ['-p', appSandboxProfile([o.cwd, ...o.writable]), '/bin/sh', '-c', o.command], {
+      cwd: o.cwd, detached: true, env: { ...process.env, BROWSER: 'none', CI: '1', ...o.env },
+    });
+    const lines: string[] = [];
+    const keep = (d: Buffer) => {
+      lines.push(...d.toString().split('\n'));
+      if (lines.length > KEEP_LINES) lines.splice(0, lines.length - KEEP_LINES);
+    };
+    proc.stdout!.on('data', keep);
+    proc.stderr!.on('data', keep);
+    let timedOut = false;
+    let done = false;
+    let code: number | null = null;
+    // Ends when the command ends, even if something it left behind (in the background, or detached) holds the output.
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      killGroup(proc.pid!, 'SIGKILL'); // servers the tests started and left behind
+      proc.stdout!.destroy();
+      proc.stderr!.destroy();
+      resolve({ code, output: lines.join('\n').trim(), timedOut });
+    };
+    const timer = setTimeout(() => { timedOut = true; killGroup(proc.pid!, 'SIGKILL'); setTimeout(finish, 1000); }, o.timeoutMs);
+    proc.on('exit', (c) => { code = c; killGroup(proc.pid!, 'SIGKILL'); setTimeout(finish, 500); });
+    proc.on('close', (c) => { code ??= c; finish(); });
+    proc.on('error', (e) => { lines.push(e.message); finish(); });
+  });
+}
+
+const sh = (cmd: string, args: string[]) => new Promise<string>((resolve) => execFile(cmd, args, (_e, out) => resolve(String(out ?? ''))));
+
+/**
+ * Spec §28: stops whatever listens on `port` if its working folder is inside one of `roots` (a ticket's own folders: a
+ * server an agent left running). Anything else is left alone and reported.
+ */
+export async function freeOwnPort(port: number, roots: string[]): Promise<{ freed: number[]; others: number[] }> {
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const inside = (dir: string) => roots.map(real).some((r) => dir === r || dir.startsWith(r + path.sep));
+  const pids = (await sh('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])).split('\n').map(Number).filter(Boolean);
+  const freed: number[] = [];
+  const others: number[] = [];
+  for (const pid of [...new Set(pids)]) {
+    const cwd = (await sh('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'])).split('\n').find((l) => l.startsWith('n'))?.slice(1);
+    if (cwd && inside(real(cwd))) {
+      try { process.kill(pid, 'SIGTERM'); freed.push(pid); } catch { /* already gone */ }
+    } else others.push(pid);
+  }
+  const deadline = Date.now() + 5000;
+  while (freed.length && (await portOpen(port)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+  if (freed.length && (await portOpen(port))) for (const pid of freed) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  return { freed, others };
+}
+
 /** Runs each worktree's app (dev server) on its own port and keeps its recent output. */
 export class AppRunner {
   private apps = new Map<string, App>();
   private lastLogs = new Map<string, string[]>();
 
-  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[]; npmCache?: string } }): Promise<{ url: string }> {
+  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[]; npmCache?: string }; ownRoots?: string[] }): Promise<{ url: string }> {
     await this.stopAndWait(key, o.port);
+    if (o.ownRoots && (await portOpen(o.port))) await freeOwnPort(o.port, o.ownRoots); // a server this ticket left behind
     if (await portOpen(o.port)) throw new Error(`The app didn't start: port ${o.port} is already in use by another program.`);
     const command = o.command.replaceAll('$PORT', String(o.port));
     // Own process group, so stopping it also stops npx/expo children.

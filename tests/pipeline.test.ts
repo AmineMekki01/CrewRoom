@@ -714,3 +714,19 @@ describe('the crew learns at merge', () => {
     await vi.waitFor(() => expect(c.team.memory.listNotes({ projectId: c.projectId })).toHaveLength(1));
   });
 });
+
+test("an approval with checks the reviewer or QA couldn't run says so on the PR and tells the user", async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'Small, clean setup.', findings: [], unverified: ['npm run test:e2e: the browser would not start'] });
+  expect(t.status).toBe('in_qa');
+  expect((c.github.called('review').at(-1)!.args[3] as any).body).toContain("**Couldn't verify**\n- npm run test:e2e: the browser would not start");
+  expect(t.verdicts.at(-1)).toMatchObject({ step: 'review', ok: true, unverified: ['npm run test:e2e: the browser would not start'] });
+  expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({ kind: 'alert', ticketId: t.id,
+    text: expect.stringContaining("Lea approved #" + t.id + " but couldn't verify: npm run test:e2e: the browser would not start") })]);
+  t = await c.team.pipeline.verdict(t.id, qa(c, t), { results: [{ name: 'opens', ok: true }], summary: 'ok', unverified: ['offline mode: no way to cut the network'] });
+  expect(c.github.called('comment').at(-1)!.args[2]).toContain("**Couldn't verify**\n- offline mode: no way to cut the network");
+  // Ready to merge lists everything nobody could verify, from the review and from QA.
+  expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({ kind: 'review',
+    text: expect.stringMatching(/⚠ couldn't verify: npm run test:e2e: the browser would not start \(Lea\); offline mode: no way to cut the network \((Kai|Nora)\)/) })]);
+});
