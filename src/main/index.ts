@@ -277,7 +277,7 @@ function setup(): SessionManager {
         .map((s) => ({ sessionId: s.id, title: s.title, role: s.role })),
     }),
     characterChat: (projectId: number, name: string, create = true) => (create ? team.chatFor(projectId, name) : team.chatFor(projectId, name, { create: false })),
-    listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id) })),
+    listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id), notice: accounts.notice(a.id) })),
     listModels: async () => {
       // Each tool's own list, read once per run: Claude Code's picker (no tokens) and Codex's model cache.
       claudeList ??= claudeModels().catch((e) => { claudeList = null; console.error('model list unavailable:', e); return FALLBACK_CLAUDE; });

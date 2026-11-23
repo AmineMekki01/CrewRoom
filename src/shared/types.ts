@@ -219,7 +219,7 @@ export interface SwarmApi {
   /** The models each tool offers, as the tool names them (no tokens; cached for the app run). */
   listModels(): Promise<Record<Provider, ModelChoice[]>>;
   /** Claude accounts with their latest usage (spec §23). */
-  listAccounts(): Promise<(Account & { usage: Usage | null })[]>;
+  listAccounts(): Promise<(Account & { usage: Usage | null; notice?: string | null })[]>;
   /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
   addAccount(provider?: Provider): Promise<{ account: Account; ptyId: string; title: string }>;
   /** The login tab is done: closes it and reads the account's email, plan and usage. */
