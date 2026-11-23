@@ -213,10 +213,10 @@ test('short videos hold every state long enough to read, and a blinking cursor i
   if (!ff) return;
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
   const { execFileSync } = await import('node:child_process');
-  const src = (c: string, secs: number) => ['-f', 'lavfi', '-i', `color=${c}:s=320x240:d=${secs}:r=25`];
-  // 4 s still with a blinking cursor (caret-sized: 1x6 px here is 2x24 px on a 1280 px recording), 5 s red, a 0.12 s flash of blue (an instant agent action), 4 s green.
+  const src = (c: string, secs: number) => ['-f', 'lavfi', '-i', `color=${c}:s=1280x900:d=${secs}:r=25`];
+  // At recording size: 4 s still with a blinking 2x24 caret, 5 s red, a 0.12 s flash of blue (an instant agent action), 4 s green.
   execFileSync(ff, ['-v', 'error', ...src('white', 4), ...src('red', 5), ...src('blue', 0.12), ...src('green', 4),
-    '-filter_complex', "[0]drawbox=x=150:y=100:w=1:h=6:color=black:t=fill:enable='lt(mod(t,1),0.5)'[w];[w][1][2][3]concat=n=4",
+    '-filter_complex', "[0]drawbox=x=600:y=400:w=2:h=24:color=black:t=fill:enable='lt(mod(t,1),0.5)'[w];[w][1][2][3]concat=n=4",
     '-c:v', 'libvpx', path.join(d, 'video-1.webm')]);
   const old = new Date(Date.now() - 60_000);
   fs.utimesSync(path.join(d, 'video-1.webm'), old, old);
@@ -234,3 +234,51 @@ test('short videos hold every state long enough to read, and a blinking cursor i
   expect(secs.red).toBeLessThanOrEqual(2.3);
   expect(secs.green).toBeGreaterThanOrEqual(0.9);
 }, 60000);
+
+describe('readable videos: review fixes', () => {
+  const setup = async () => {
+    const { shortenVideos, findFfmpeg } = await import('../src/core/evidence');
+    const ff = await findFfmpeg();
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
+    const { execFileSync } = await import('node:child_process');
+    const make = (args: string[]) => {
+      execFileSync(ff!, ['-v', 'error', ...args, '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', path.join(d, 'video-1.webm')]);
+      const old = new Date(Date.now() - 60_000);
+      fs.utimesSync(path.join(d, 'video-1.webm'), old, old);
+    };
+    const secs = (f: string) => Number(execFileSync(ff!.replace(/ffmpeg$/, 'ffprobe'), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).toString());
+    // The colour (0-255 grey) of a small area of the short video's last frame.
+    const lastGrey = (x: number, y: number) => execFileSync(ff!, ['-v', 'error', '-sseof', '-0.2', '-i', path.join(d, 'video-1-short.webm'), '-frames:v', '1',
+      '-vf', `crop=4:4:${x}:${y},scale=1:1,format=gray`, '-f', 'rawvideo', '-'])[0];
+    return { shortenVideos, ff, d, make, secs, lastGrey };
+  };
+
+  test('a long video with many changes is still shortened', async () => {
+    const { shortenVideos, ff, d, make, secs } = await setup();
+    if (!ff) return;
+    // 3 s of a big panel sliding across (75 changes), 2 s still, four times: about 300 changes.
+    make(['-f', 'lavfi', '-i', 'color=white:s=1280x900:d=20:r=25', '-f', 'lavfi', '-i', 'color=black:s=400x400:d=20:r=25',
+      '-filter_complex', "[0][1]overlay=x='mod(t*1500,880)':y=200:enable='lt(mod(t,5),3)'"]);
+    await shortenVideos(d);
+    expect(fs.existsSync(path.join(d, 'video-1-short.webm'))).toBe(true);
+    expect(secs(path.join(d, 'video-1-short.webm'))).toBeLessThan(20);
+  }, 120000);
+
+  test('a small change (a ticked checkbox) is in the video, and a blinking caret is not a change', async () => {
+    const { shortenVideos, ff, d, make, lastGrey } = await setup();
+    if (!ff) return;
+    // 12 s: a blinking 2x24 caret throughout; only an 8x8 checkbox ticks, at 4 s.
+    make(['-f', 'lavfi', '-i', 'color=white:s=1280x900:d=12:r=25', '-vf',
+      "drawbox=x=600:y=300:w=2:h=24:color=black:t=fill:enable='lt(mod(t,1),0.5)',drawbox=x=200:y=200:w=8:h=8:color=black:t=fill:enable='gte(t,4)'"]);
+    await shortenVideos(d);
+    expect(lastGrey(202, 202)).toBeLessThan(100); // the ticked checkbox is on the final screen
+  }, 120000);
+
+  test('a screen that changes steadily (a ticking timer) is never made longer', async () => {
+    const { shortenVideos, ff, d, make, secs } = await setup();
+    if (!ff) return;
+    make(['-f', 'lavfi', '-i', 'color=white:s=1280x900:d=12:r=25', '-vf', "drawbox=x=300:y=300:w=200:h=200:color=black:t=fill:enable='lt(mod(t,1),0.5)'"]);
+    await shortenVideos(d);
+    expect(secs(path.join(d, 'video-1-short.webm'))).toBeLessThanOrEqual(12);
+  }, 120000);
+});
