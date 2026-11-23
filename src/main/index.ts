@@ -248,7 +248,7 @@ function setup(): SessionManager {
       running: store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.status === 'running')
         .map((s) => ({ sessionId: s.id, title: s.title, role: s.role })),
     }),
-    characterChat: (projectId: number, name: string) => team.chatFor(projectId, name),
+    characterChat: (projectId: number, name: string, create = true) => (create ? team.chatFor(projectId, name) : team.chatFor(projectId, name, { create: false })),
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id) })),
     addAccount: (provider: 'claude-code' | 'codex' = 'claude-code') => {
       const account = accounts.add(provider);

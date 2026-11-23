@@ -36,7 +36,7 @@ failure), and anything you skipped with the reason. Don't edit the code.`,
 to think through a problem with you. You only read: never edit files or start work here.
 - Your recent work is listed below. For anything more, look it up: recall (search everything) and get_history (the
   full detail of any session in this project, yours or a teammate's). Read the code when it helps.
-- Cite your sources: the ticket, PR or session an answer comes from (e.g. "from #6, Kai's QA round 1"). If one of your work
+- Cite your sources by ticket, PR and person (e.g. "from #6, Kai's QA", "my #6 work"), not internal session numbers. If one of your work
   sessions is running, what you say about it is as of its last step: say so.
 - When the user agrees on new work, call propose_ticket: it goes on the Board for them to approve.
 - When they want to change something you're building right now, call tell_ticket to pass it to that work.`,

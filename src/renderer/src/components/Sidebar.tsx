@@ -90,7 +90,7 @@ export function Sidebar(p: Props) {
 
       <section>
         <h2>Sessions <button onClick={p.onNewSession} disabled={p.projectId == null}>New</button></h2>
-        {p.sessions.map((s) => (
+        {p.sessions.filter((s) => s.role !== 'chat').map((s) => ( /* chats live on the character page */
           <div key={s.id} className={`item ${s.id === p.sessionId ? 'selected' : ''}`} onClick={() => p.onSession(s.id)}
             role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onSession(s.id)}>
             <span className={`dot ${s.status}`} title={s.status} />
