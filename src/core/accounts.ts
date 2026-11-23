@@ -30,6 +30,52 @@ export async function sdkUsage(configDir: string | null): Promise<Usage> {
   }
 }
 
+interface CodexWindow { used_percent?: number; window_minutes?: number; resets_at?: number }
+
+/**
+ * Codex usage from its own session logs (spec §24, verified 2026-11-23): after every turn Codex writes
+ * `rate_limits` into `<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl`. The newest log's last entry wins. No tokens.
+ * Windows up to 5 hours count as the 5-hour limit, longer ones as the weekly (or monthly) limit.
+ */
+export function codexUsage(codexHome: string): Usage {
+  const empty: Usage = { fiveHour: null, weekly: null, resetsAt: null, at: Date.now() };
+  const root = path.join(codexHome, 'sessions');
+  const files: { f: string; t: number }[] = [];
+  const walk = (dir: string, depth: number) => {
+    let names: string[];
+    try { names = fs.readdirSync(dir).sort().reverse(); } catch { return; }
+    for (const n of depth < 3 ? names.slice(0, 31) : names) { // newest folders first; a month of days is plenty
+      const p = path.join(dir, n);
+      if (depth < 3) walk(p, depth + 1);
+      else if (n.startsWith('rollout-') && n.endsWith('.jsonl')) files.push({ f: p, t: fs.statSync(p).mtimeMs });
+    }
+  };
+  walk(root, 0);
+  for (const { f } of files.sort((a, b) => b.t - a.t).slice(0, 20)) {
+    const lines = fs.readFileSync(f, 'utf8').trimEnd().split('\n').reverse();
+    for (const l of lines) {
+      if (!l.includes('"rate_limits"')) continue;
+      try {
+        const rl = (JSON.parse(l) as { payload?: { rate_limits?: { primary?: CodexWindow | null; secondary?: CodexWindow | null } } }).payload?.rate_limits;
+        if (!rl) continue;
+        const u: Usage = { ...empty };
+        const resets: number[] = [];
+        for (const w of [rl.primary, rl.secondary]) {
+          if (!w || w.used_percent == null) continue;
+          const key = (w.window_minutes ?? 0) <= 300 ? 'fiveHour' : 'weekly';
+          u[key] = Math.max(u[key] ?? 0, Math.round(w.used_percent));
+          if (w.resets_at) resets.push(w.resets_at * 1000);
+        }
+        u.resetsAt = resets.length ? Math.min(...resets) : null;
+        return u;
+      } catch {
+        // a half-written line: try the one before
+      }
+    }
+  }
+  return empty;
+}
+
 /** Email and plan of a login (no tokens). */
 export async function sdkInfo(configDir: string | null): Promise<{ email: string; plan: string }> {
   const input = new AsyncQueue<never>();
@@ -100,10 +146,10 @@ export class Accounts {
   /** Asks each account (or one) for its usage; a failure keeps the last known value. */
   async refresh(id?: number): Promise<void> {
     const usageOf = this.o.usageOf;
-    if (!usageOf) return;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
+      if (a.provider === 'claude-code' && !usageOf) return;
       try {
-        const u = await usageOf(a.configDir);
+        const u = a.provider === 'codex' ? codexUsage(this.dirOf(a)) : await usageOf!(a.configDir);
         // A limit we hit stays full until its reset, even if the usage call disagrees for a moment.
         const prev = this.usages.get(a.id);
         const held = prev && prev.fiveHour === 100 && prev.weekly === 100 && prev.resetsAt && prev.resetsAt > Date.now();

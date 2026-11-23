@@ -29,7 +29,7 @@ export interface SessionManagerOpts {
 const WAITING = 'Waiting: all Claude accounts are at their cap.';
 
 /** A turn that failed because the account hit its usage limit. */
-const LIMIT_ERROR = /usage limit|rate limit|limit reached|429/i;
+const LIMIT_ERROR = /usage limit|rate limit|limit reached|quota|429/i;
 
 /** No Claude account has room: the session waits (spec §23). */
 export class AccountsFullError extends Error {
