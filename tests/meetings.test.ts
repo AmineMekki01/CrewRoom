@@ -117,6 +117,8 @@ describe('meetings: wrap up', () => {
     expect(after.outcome).toEqual({ summary: 'We profile search before changing it.', decisions: ['Profile first'], openQuestions: ['Index size?'],
       actions: [{ kind: 'ticket', title: 'Profile search', detail: 'Measure one query with 500 notes.', assignee: 'Amine' }] });
     expect(c.store.listMeetingMessages(m.id).some((x: any) => x.speaker === 'Lea' && x.text.startsWith('Outcome: We profile search'))).toBe(true);
+    // The host's words after end_meeting aren't posted again: the outcome says it.
+    expect(c.store.listMeetingMessages(m.id).at(-1).text).toMatch(/^Outcome: /);
     expect(c.store.listMessages(c.projectId).some((x: any) => x.from === 'Lea' && x.to === 'you' && x.text.includes('Meeting "Search": We profile search'))).toBe(true);
     // Only the host can end it.
     const amineS = c.store.listSessions(c.projectId).find((x: any) => x.role === 'meeting' && x.character === 'Amine');

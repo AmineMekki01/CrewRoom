@@ -146,6 +146,15 @@ right place. Agent chat never notifies.
   want to change something they're building, they pass it to that work. One chat per day; the next day's starts
   with the end of the last. What you tell them there feeds the crew's memory.
 
+**Meetings.** **Meetings → New** in the sidebar: pick a topic, who joins, the host (the lead by default) and how it
+starts: *Discuss an idea* (a feature, plan, direction or new project), *Progress* (everyone's update), *Audit the repo*
+(each from their role) or *Free*. It works like a group chat: whoever you `@mention` answers, otherwise the host
+answers and brings in the right people; characters ask each other the same way, up to the number of replies you set
+per message. Everyone reads the code and the project's history; nobody edits. Ask about progress, ask one character
+to help another, think through a feature. **Wrap up**: the host writes a summary, decisions, open questions and action
+items, and you tick what to keep: planned tickets, a plan started from the meeting, decisions saved to memory, help
+requests passed to someone's live work. Meetings run on the characters' chat models.
+
 **Overlapping work:** tickets whose branches change the same files show a warning on the Board ("Overlaps #8
 (App.js)"), so you can expect a merge conflict before it happens.
 
