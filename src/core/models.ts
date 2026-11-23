@@ -1,0 +1,44 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { AsyncQueue } from './asyncQueue';
+import type { ModelChoice } from '../shared/types';
+
+/** How many models Claude Code shows before "More models". */
+const MAIN = 5;
+/** What Codex agents use when no model is set (spec §24). */
+export const CODEX_DEFAULT = 'gpt-reserve';
+
+type ClaudeModel = { value: string; displayName: string; description: string };
+
+/** Claude Code's own list (same names and order as its model picker), with no prompt and no tokens. */
+async function sdkModels(): Promise<ClaudeModel[]> {
+  const input = new AsyncQueue<never>();
+  const q = query({ prompt: input, options: { settingSources: [], persistSession: false, tools: [] } });
+  try {
+    return await Promise.race([q.supportedModels(), new Promise<never>((_, no) => setTimeout(() => no(new Error('model list timed out')), 10_000))]);
+  } finally {
+    input.end();
+    q.close();
+  }
+}
+
+/** The models Claude Code offers, as it names them; "default" is stored as no model (Claude Code decides). */
+export async function claudeModels(list: () => Promise<ClaudeModel[]> = sdkModels): Promise<ModelChoice[]> {
+  return (await list()).map((m, i) => ({ value: m.value === 'default' ? '' : m.value, name: m.displayName, description: m.description, more: i >= MAIN }));
+}
+
+/** The models Codex offers on this login, from its own cache (`models_cache.json`): listed ones first. */
+export function codexModels(codexHome: string): ModelChoice[] {
+  let models: { slug: string; display_name?: string; description?: string; visibility?: string }[] = [];
+  try {
+    models = (JSON.parse(fs.readFileSync(path.join(codexHome, 'models_cache.json'), 'utf8')) as { models?: typeof models }).models ?? [];
+  } catch { /* no cache yet: only the default */ }
+  const name = (slug: string) => models.find((m) => m.slug === slug)?.display_name ?? slug;
+  const usable = models.filter((m) => !/review/i.test(m.slug));
+  return [
+    { value: '', name: `Default (${name(CODEX_DEFAULT)})`, description: 'What Crewroom uses for Codex agents', more: false },
+    ...usable.filter((m) => m.visibility !== 'hide').map((m) => ({ value: m.slug, name: m.display_name ?? m.slug, description: m.description ?? '', more: false })),
+    ...usable.filter((m) => m.visibility === 'hide').map((m) => ({ value: m.slug, name: m.display_name ?? m.slug, description: m.description ?? '', more: true })),
+  ];
+}

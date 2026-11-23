@@ -3,6 +3,7 @@ import type { Character, PermissionRequest, Project, Role, Session, StoredEvent,
 import { Avatar } from './Avatar';
 import { SessionView } from './SessionView';
 import { Composer } from './Composer';
+import { modelName, useModels } from './SettingsView';
 import { swarm } from '../api';
 
 const ROLE: Record<TimelineItem['role'], string> = { dev: 'built', reviewer: 'reviewed', qa: 'tested' };
@@ -17,6 +18,7 @@ export function CharacterView({ project, character, chat, events, permissions, o
   project: Project; character: Character; chat: Session | undefined; events: StoredEvent[]; permissions: PermissionRequest[];
   onOpenSession: (id: number) => void; onOpenTicket: (id: number) => void; onStartChat: (text: string) => void;
 }) {
+  const models = useModels();
   const [data, setData] = useState<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>({ items: [], running: [] });
   useEffect(() => {
     const load = () => swarm.characterTimeline(project.id, character.name).then(setData);
@@ -32,7 +34,7 @@ export function CharacterView({ project, character, chat, events, permissions, o
           <Avatar name={character.name} />
           <div>
             <div className="title">{character.name}</div>
-            <div className="note">{character.roles.join(', ')} · {character.tool === 'codex' ? 'Codex' : 'Claude Code'}{character.model ? ` ${character.model}` : ''}</div>
+            <div className="note">{character.roles.join(', ')} · {character.tool === 'codex' ? 'Codex' : 'Claude Code'}{character.model ? ` ${modelName(models[character.tool === 'codex' ? 'codex' : 'claude-code'], character.model)}` : ''}</div>
           </div>
         </div>
         {data.running.length > 0 && (

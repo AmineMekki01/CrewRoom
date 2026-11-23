@@ -13,6 +13,15 @@ import { Memory } from '../core/memory';
 import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { codexBinary } from '../core/codexSession';
 import { timeline } from '../core/timeline';
+import { claudeModels, codexModels } from '../core/models';
+import type { ModelChoice } from '../shared/types';
+
+let claudeList: Promise<ModelChoice[]> | null = null;
+/** If Claude Code can't be asked (not logged in), the aliases it always accepts. */
+const FALLBACK_CLAUDE: ModelChoice[] = [
+  { value: '', name: 'Default', description: "Claude Code's recommended model", more: false },
+  ...['opus', 'sonnet', 'haiku'].map((v) => ({ value: v, name: v[0].toUpperCase() + v.slice(1), description: '', more: false })),
+];
 import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
 import { localEmbedder } from '../core/embedder';
 import { haikuComplete } from '../core/noteWriter';
@@ -250,6 +259,12 @@ function setup(): SessionManager {
     }),
     characterChat: (projectId: number, name: string, create = true) => (create ? team.chatFor(projectId, name) : team.chatFor(projectId, name, { create: false })),
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id) })),
+    listModels: async () => {
+      // Each tool's own list, read once per run: Claude Code's picker (no tokens) and Codex's model cache.
+      claudeList ??= claudeModels().catch((e) => { claudeList = null; console.error('model list unavailable:', e); return FALLBACK_CLAUDE; });
+      const codexHome = accounts.list('codex')[0] ? accounts.dirOf(accounts.list('codex')[0]) : path.join(os.homedir(), '.codex');
+      return { 'claude-code': await claudeList, codex: codexModels(codexHome) };
+    },
     addAccount: (provider: 'claude-code' | 'codex' = 'claude-code') => {
       const account = accounts.add(provider);
       const codex = provider === 'codex';
