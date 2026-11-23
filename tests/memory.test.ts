@@ -183,3 +183,19 @@ test("a character's notes are theirs in every project; a note you add is yours",
   expect(memory.listNotes({ scope: 'character', character: 'Amine' }).map((n) => [n.text, n.origin])).toEqual([['Amine writes tests first', 'you']]);
   expect(memory.yours(mine.id)).toBe(true);
 });
+
+test("a character's notes from the user always reach their prompt, before newer automatic ones", () => {
+  const { memory, p } = setup();
+  const yours = memory.addNote({ scope: 'character', kind: 'lesson', character: 'Amine', text: 'Run the app before saying done', origin: 'you' });
+  for (let i = 0; i < 8; i++) memory.addNote({ scope: 'character', kind: 'lesson', character: 'Amine', text: `automatic lesson ${i}` });
+  const m = memory.forPrompt({ projectId: p, character: 'Amine', text: 'Recolour icons' });
+  expect(m.lessons[0].id).toBe(yours.id);
+  expect(m.lessons).toHaveLength(5);
+});
+
+test('saving a note unchanged does not make it yours', () => {
+  const { memory } = setup();
+  const n = memory.addNote({ scope: 'character', kind: 'lesson', text: 'Check the board', character: 'Amine' });
+  expect(memory.editByYou(n.id, '  Check the board ').editedAt).toBeNull();
+  expect(memory.yours(n.id)).toBe(false);
+});

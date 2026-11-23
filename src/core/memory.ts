@@ -219,6 +219,8 @@ export class Memory {
 
   /** You changed a note: it becomes yours, so Crewroom's writer and the agents leave it alone from then on. */
   editByYou(id: number, text: string, kind?: NoteKind): MemoryNote {
+    const n = this.getNote(id);
+    if (n && n.text === text.trim() && (kind ?? n.kind) === n.kind) return n; // saved unchanged: still not the user's
     this.updateNote(id, { text, kind });
     this.db.prepare('UPDATE memory_notes SET edited_at = ? WHERE id = ?').run(Date.now(), id);
     return this.getNote(id)!;
@@ -279,6 +281,12 @@ export class Memory {
     };
     const preferences = (this.db.prepare(`SELECT * FROM memory_notes WHERE scope = 'user' AND superseded_by IS NULL ORDER BY updated_at DESC LIMIT 30`)
       .all() as NoteRow[]).map(toNote);
-    return { preferences, lessons: pick("scope = 'character'", 5), project: pick("scope = 'project'", 15) };
+    // The user's own notes for this character always come first: they asked for them; the rest fill up to the cap.
+    const lessons = (() => {
+      const yours = (this.db.prepare(`SELECT * FROM memory_notes WHERE ${VISIBLE} AND scope = 'character' AND (origin = 'you' OR edited_at IS NOT NULL)
+        ORDER BY updated_at DESC, id DESC LIMIT 5`).all({ projectId: o.projectId, character: o.character }) as NoteRow[]).map(toNote);
+      return [...yours, ...pick("scope = 'character'", 5).filter((n) => !yours.some((y) => y.id === n.id))].slice(0, 5);
+    })();
+    return { preferences, lessons, project: pick("scope = 'project'", 15) };
   }
 }

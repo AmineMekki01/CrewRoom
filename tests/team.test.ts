@@ -329,6 +329,9 @@ describe('memory tools', async () => {
     const yours = c.team.memory.addNote({ scope: 'project', kind: 'convention', text: 'Tabs', projectId: c.projectId, origin: 'you' });
     expect(await handlers.remember(ctxOf(c, s.id), { text: 'Spaces', kind: 'convention', scope: 'project', replaces: yours.id }))
       .toBe(`Error: n${yours.id} is the user's own note: you can't change it. Tell the user (ask_human) if it is wrong.`);
+    const elsewhere = c.team.memory.addNote({ scope: 'character', kind: 'lesson', text: 'Nora only', character: 'Nora', origin: 'you' });
+    expect(await handlers.remember(ctxOf(c, s.id), { text: 'x', kind: 'lesson', scope: 'me', replaces: elsewhere.id }))
+      .toBe(`Error: you can't change n${elsewhere.id}. Tell the user (ask_human) if it is wrong.`);
     const pref = c.team.memory.addNote({ scope: 'user', kind: 'preference', text: 'No new deps' });
     expect(await handlers.remember(ctxOf(c, s.id), { text: 'New deps are fine', kind: 'decision', scope: 'project', replaces: pref.id }))
       .toBe(`Error: you can't change n${pref.id}. Tell the user (ask_human) if it is wrong.`);

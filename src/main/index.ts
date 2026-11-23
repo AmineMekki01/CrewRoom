@@ -376,7 +376,11 @@ function setup(): SessionManager {
     refreshAccounts: async () => { await accounts.refreshInfo(); await accounts.refresh(); },
     memoryList: (projectId: number, includeReplaced?: boolean) => team.memory.listNotes({ projectId, includeReplaced }),
     memorySearch: (projectId: number, query: string) => team.memory.search(query, { projectId, limit: 20 }),
-    memoryUpdate: (id: number, text: string) => team.memory.editByYou(id, text),
+    memoryUpdate: (id: number, text: string) => {
+      const n = team.memory.editByYou(id, text);
+      void team.memory.embedPending().catch(() => undefined);
+      return n;
+    },
     memoryCharacter: (name: string) => team.memory.listNotes({ scope: 'character', character: name }),
     memoryAdd: (n: { character: string; kind: NoteKind; text: string }) => {
       const text = n.text.trim();

@@ -23,7 +23,12 @@ export function noteOrigin(n: MemoryNote): string {
 
 export function NoteRow({ n, byId, onOpen, onChanged, hideOwner }: { n: MemoryNote; byId: Map<number, MemoryNote>; onOpen: (eventId: number) => void; onChanged: () => void; hideOwner?: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const replaced = n.supersededBy != null;
+  const act = async (fn: () => Promise<unknown>) => {
+    try { await fn(); setEditing(null); setError(null); } catch (e) { setError(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
+    onChanged();
+  };
   return (
     <li className={`memory-note${replaced ? ' replaced' : ''}`}>
       <span className={`kind kind-${n.kind}`}>{KIND[n.kind]}</span>
@@ -32,11 +37,12 @@ export function NoteRow({ n, byId, onOpen, onChanged, hideOwner }: { n: MemoryNo
           <div className="memory-edit">
             <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={2} autoFocus aria-label="Note text" />
             <div className="row">
-              <button className="primary" disabled={!editing.trim()} onClick={async () => { await swarm.memoryUpdate(n.id, editing); setEditing(null); onChanged(); }}>Save</button>
+              <button className="primary" disabled={!editing.trim()} onClick={() => act(() => swarm.memoryUpdate(n.id, editing))}>Save</button>
               <button onClick={() => setEditing(null)}>Cancel</button>
             </div>
           </div>
         ) : <p>{n.text}</p>}
+        {error && <div className="error-row" role="alert">{error}</div>}
         <div className="memory-meta">
           {!hideOwner && <span>{owner(n)}</span>}
           <span>{noteOrigin(n)}</span>
@@ -48,7 +54,7 @@ export function NoteRow({ n, byId, onOpen, onChanged, hideOwner }: { n: MemoryNo
       {!replaced && editing == null && (
         <div className="memory-actions">
           <button onClick={() => setEditing(n.text)}>Edit</button>
-          <button onClick={async () => { await swarm.memoryDelete(n.id); onChanged(); }}>Delete</button>
+          <button onClick={() => act(() => swarm.memoryDelete(n.id))}>Delete</button>
         </div>
       )}
     </li>

@@ -115,3 +115,13 @@ test("the writer never changes or replaces a note you wrote or edited", () => {
   expect(memory.getNote(yours.id)!.text).toBe('Use tabs');
   expect(memory.getNote(edited.id)!.supersededBy).toBeNull();
 });
+
+test("the writer is told which notes are the user's, and to leave them and not contradict them", () => {
+  const { memory, input } = setup();
+  const n = memory.addNote({ scope: 'project', kind: 'convention', projectId: input.projectId, text: 'Use pnpm', origin: 'you' });
+  const auto = memory.addNote({ scope: 'project', kind: 'convention', projectId: input.projectId, text: 'Grey text uses C.muted' });
+  const prompt = notePrompt({ ...input, existing: [n, auto] });
+  expect(prompt).toContain(`[n${n.id}] (project/convention, the user's) Use pnpm`);
+  expect(prompt).toContain(`[n${auto.id}] (project/convention) Grey text`);
+  expect(prompt).toMatch(/the user's.*never update or replace.*never add a note that contradicts/i);
+});
