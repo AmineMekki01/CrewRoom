@@ -149,8 +149,8 @@ right place. Agent chat never notifies.
 **Meetings.** **Meetings → New** in the sidebar: pick a topic, who joins, the host (the lead by default) and how it
 starts: *Discuss an idea* (a feature, plan, direction or new project), *Progress* (everyone's update), *Audit the repo*
 (each from their role) or *Free*. It works like a group chat: whoever you `@mention` answers, otherwise the host
-answers and brings in the right people; characters ask each other the same way, up to the number of replies you set
-per message. Everyone reads the code and the project's history; nobody edits. Ask about progress, ask one character
+answers and brings in the right people; characters ask each other the same way and hand back to you once the point is settled (the host rounds up what's
+agreed and what's open; a safety limit, 20 replies per message by default, stops a runaway). Everyone reads the code and the project's history; nobody edits. Ask about progress, ask one character
 to help another, think through a feature. **Wrap up**: the host writes a summary, decisions, open questions and action
 items, and you tick what to keep: planned tickets, a plan started from the meeting, decisions saved to memory, help
 requests passed to someone's live work. Meetings run on the characters' chat models.

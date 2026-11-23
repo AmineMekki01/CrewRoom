@@ -24,7 +24,7 @@ export function MeetingDialog({ characters, onStart, onCancel }: {
   const [people, setPeople] = useState<string[]>(usable.map((c) => c.name));
   const lead = people.find((n) => usable.find((c) => c.name === n)?.roles.includes('lead')) ?? people[0] ?? '';
   const [host, setHost] = useState('');
-  const [maxReplies, setMaxReplies] = useState(6);
+  const [maxReplies, setMaxReplies] = useState(20);
   const opening = kind === 'progress' || kind === 'audit' ? people.length : kind === 'discuss' ? 1 : 0;
   return (
     <form className="settings meeting-dialog" onSubmit={(e) => { e.preventDefault(); if (people.length) onStart({ title, kind, participants: people, host: host || undefined, maxReplies }); }}>
@@ -59,11 +59,11 @@ export function MeetingDialog({ characters, onStart, onCancel }: {
               {people.map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </label>
-          <label>Replies after each of your messages
-            <input type="number" min={1} max={20} value={maxReplies} onChange={(e) => setMaxReplies(Math.max(1, Math.min(20, Number(e.target.value) || 6)))} />
+          <label>Safety limit: replies per message
+            <input type="number" min={1} max={40} value={maxReplies} onChange={(e) => setMaxReplies(Math.max(1, Math.min(40, Number(e.target.value) || 20)))} />
           </label>
         </div>
-        <p className="note">Everyone reads the code and the project's history; nobody edits during a meeting. About {opening ? `${opening} replies to open, then ` : ''}up to {maxReplies} short replies per message, on each character's chat model.</p>
+        <p className="note">Everyone reads the code and the project's history; nobody edits during a meeting. About {opening ? `${opening} replies to open, then ` : ''}they talk until the point is settled and hand back to you (never more than {maxReplies} replies per message), on each character's chat model.</p>
         <div className="settings-actions">
           <button type="submit" className="primary" disabled={!people.length}>Start meeting</button>
           <button type="button" onClick={onCancel}>Cancel</button>
