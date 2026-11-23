@@ -56,6 +56,18 @@ export function App() {
     window.addEventListener('keydown', esc);
     return () => { window.removeEventListener('keydown', esc); back?.focus?.(); };
   }, [panel != null]);
+  // The slide-over nav (narrow windows): Escape closes it, focus moves into it and back; widening the window closes it.
+  useEffect(() => {
+    if (!navOpen) return;
+    const back = document.activeElement as HTMLElement | null;
+    (document.querySelector('#main-nav button:not(:disabled)') as HTMLElement | null)?.focus();
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setNavOpen(false); };
+    const wide = window.matchMedia('(min-width: 641px)');
+    const onWide = () => { if (wide.matches) setNavOpen(false); };
+    window.addEventListener('keydown', esc);
+    wide.addEventListener('change', onWide);
+    return () => { window.removeEventListener('keydown', esc); wide.removeEventListener('change', onWide); back?.focus?.(); };
+  }, [navOpen]);
   const toggleTerminal = () => setTerminalOpen((o) => { localStorage.setItem('crewroom.terminalOpen', o ? '0' : '1'); return !o; });
   const [characterName, setCharacterName] = useState<string | null>(null);
   const [meetingId, setMeetingId] = useState<number | null>(null);
@@ -383,8 +395,8 @@ export function App() {
   return (
     <div className="app">
       <TopBar projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject} onProjectSettings={() => openSettings('projects')}
-        onMenu={() => setNavOpen((o) => !o)} menuOpen={navOpen}
-        inboxCount={inbox.length} panel={panel} hasProject={!!project} onPanel={(x) => setPanel((cur) => (cur === x ? null : x))}
+        onMenu={() => { setPanel(null); setNavOpen((o) => !o); }} menuOpen={navOpen} onProjectMenu={() => setNavOpen(false)}
+        inboxCount={inbox.length} panel={panel} hasProject={!!project} onPanel={(x) => { setNavOpen(false); setPanel((cur) => (cur === x ? null : x)); }}
         onSettings={() => (view === 'settings' ? openBoard() : openSettings('general'))} settingsOn={view === 'settings'} />
       <div className="main">
         <Sidebar view={view} onPlace={openPlace} hasProject={!!project}

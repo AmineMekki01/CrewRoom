@@ -488,6 +488,7 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
   .main { grid-template-columns: 64px minmax(0, 1fr); }
   .sidebar { padding: 10px 8px; align-items: center; }
   .sidebar .nav-text, .sidebar .nav-count, .sidebar .crew-link-text, .sidebar .account-mini, .sidebar .char-error { display: none; }
+  .sidebar .rail-only { display: inline-flex; }
   .sidebar .nav-label { font-size: 0; padding: 0; margin: 10px 0; width: 32px; height: 1px; background: var(--line); }
   .sidebar .nav-item, .sidebar .crew-link { width: 44px; justify-content: center; padding: 8px; position: relative; }
   .sidebar .crew-link { margin-top: 2px; }
@@ -501,10 +502,13 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
   .brand { width: auto; }
   .brand-name { display: none; }
   .topbar { gap: 6px; padding: 8px 10px; }
-  .sidebar { position: fixed; top: 53px; left: 0; bottom: 0; width: 270px; z-index: 46; transform: translateX(-105%); transition: transform 180ms ease; box-shadow: 0 12px 40px rgb(0 0 0 / 0.25); border-right: 1px solid var(--line); }
-  .sidebar.open { transform: none; }
+  /* Hidden off-canvas, and out of the tab order until it's opened. */
+  .sidebar { position: fixed; top: 53px; left: 0; bottom: 0; width: 270px; z-index: 46; transform: translateX(-105%); visibility: hidden; transition: transform 180ms ease, visibility 0s 180ms; box-shadow: 0 12px 40px rgb(0 0 0 / 0.25); border-right: 1px solid var(--line); }
+  .sidebar.open { transform: none; visibility: visible; transition: transform 180ms ease; }
   .nav-backdrop { display: block; position: fixed; inset: 53px 0 0 0; z-index: 45; background: rgb(0 0 0 / 0.18); }
-  .page, .board, .character-top, .character-body { padding-left: 16px; padding-right: 16px; }
+  .page, .board, .character-top, .character-body, .session-head, .events { padding-left: 16px; padding-right: 16px; }
+  .composer { padding-left: 16px; padding-right: 16px; }
+  .session-head { flex-wrap: wrap; }
   .page-head .note { flex-basis: 100%; order: 5; }
   .settings-page { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .settings-nav { flex-direction: row; align-items: center; gap: 4px; padding: 12px 16px; border-right: none; border-bottom: 1px solid var(--line); min-height: 0; overflow-x: auto; }
@@ -512,9 +516,17 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
   .settings-nav .nav-item { width: auto; white-space: nowrap; }
   .settings-body { padding: 18px 16px; }
   .mono-input { min-width: 0; width: 100%; }
-  .columns { grid-template-columns: minmax(0, 1fr); }
   .crew-strip { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
   .crew-chip { flex: none; }
   .callout { flex-wrap: wrap; }
 }
-@media (prefers-reduced-motion: reduce) { .sidebar { transition: none; } }
+.rail-only { display: none; }
+.rail-warn { color: var(--warn); }
+.rail-dot { position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 4px; background: var(--bad); }
+.project-menu { min-width: 0; }
+.project-button { max-width: 100%; }
+.project-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Up to 1000 px the ticket panel opens over the board instead of squeezing it. */
+@media (max-width: 1000px) {
+  .ticket-panel { position: fixed; top: 53px; right: 0; bottom: 0; width: min(380px, 100%); z-index: 35; box-shadow: -12px 0 32px rgb(0 0 0 / 0.18); }
+}
