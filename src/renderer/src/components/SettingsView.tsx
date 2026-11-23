@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Account, Character, CharacterError, Provider, Usage } from '../../../shared/types';
+import type { Account, Character, CharacterError, ModelChoice, Provider, Usage } from '../../../shared/types';
 import { Avatar } from './Avatar';
 import { swarm } from '../api';
 
@@ -11,11 +11,28 @@ const ROLE_HELP: Record<(typeof ROLES)[number], string> = {
   lead: 'plans tickets', dev: 'builds tickets', reviewer: 'reviews pull requests', qa: 'tests in the browser',
 };
 const TOOLS: { v: Provider; label: string }[] = [{ v: 'claude-code', label: 'Claude Code' }, { v: 'codex', label: 'Codex' }];
-const MODELS: Record<Provider, { v: string; label: string }[]> = {
-  'claude-code': [{ v: '', label: 'Default' }, { v: 'opus', label: 'Opus' }, { v: 'sonnet', label: 'Sonnet' }, { v: 'haiku', label: 'Haiku' }],
-  codex: [{ v: '', label: 'Default (GPT-Reserve)' }, { v: 'gpt-reserve', label: 'GPT-Reserve' }, { v: 'gpt-6-luna', label: 'GPT-6-Luna' },
-    { v: 'gpt-5.6-terra', label: 'GPT-5.6-Terra' }, { v: 'gpt-5.6-luna', label: 'GPT-5.6-Luna' }],
-};
+/** A model picker that shows the tool's own list, as the tool names it; older models under "More models". */
+function ModelSelect({ value, list, onChange, defaultLabel }: { value: string; list: ModelChoice[]; onChange: (v: string) => void; defaultLabel?: string }) {
+  const label = (m: ModelChoice) => (m.value === '' && defaultLabel ? defaultLabel : m.description ? `${m.name} · ${m.description}` : m.name);
+  const known = list.some((m) => m.value === value);
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)}>
+      {list.filter((m) => !m.more).map((m) => <option key={m.value} value={m.value}>{label(m)}</option>)}
+      {list.some((m) => m.more) && <optgroup label="More models">{list.filter((m) => m.more).map((m) => <option key={m.value} value={m.value}>{label(m)}</option>)}</optgroup>}
+      {!known && value && <option value={value}>{value}</option>}
+    </select>
+  );
+}
+
+/** The tools' model lists, loaded once. */
+export function useModels(): Record<Provider, ModelChoice[]> {
+  const [models, setModels] = useState<Record<Provider, ModelChoice[]>>({ 'claude-code': [{ value: '', name: 'Default', description: '', more: false }], codex: [{ value: '', name: 'Default', description: '', more: false }] });
+  useEffect(() => { swarm.listModels().then(setModels).catch(() => undefined); }, []);
+  return models;
+}
+
+/** A model's name as its tool calls it ("sonnet" → "Sonnet 5.5"). */
+export const modelName = (list: ModelChoice[], value?: string) => (value ? list.find((m) => m.value === value)?.name ?? value : '');
 const toolName = (p: Provider) => TOOLS.find((t) => t.v === p)!.label;
 const message = (e: unknown) => String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
@@ -33,6 +50,7 @@ const draftOf = (c: Character, accounts: AccountRow[]): Draft => ({
 function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
   original: Character | null; initial: Draft; accounts: AccountRow[]; onSaved: (name: string) => void; onDeleted: () => void;
 }) {
+  const models = useModels();
   const [d, setD] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -72,16 +90,13 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
           </select>
         </label>
         <label>Model
-          <select value={d.model} onChange={(e) => set({ model: e.target.value })}>
-            {MODELS[d.tool].map((m) => <option key={m.v} value={m.v}>{m.label}</option>)}
-          </select>
+          <ModelSelect value={d.model} list={models[d.tool]} onChange={(model) => set({ model })} />
         </label>
       </div>
       <div className="settings-row">
         <label>Chat model
-          <select value={d.chatModel} onChange={(e) => set({ chatModel: e.target.value })}>
-            {MODELS[d.tool].map((m) => <option key={m.v} value={m.v}>{m.v === '' && d.tool === 'claude-code' ? 'Default (Haiku, cheaper)' : m.label}</option>)}
-          </select>
+          <ModelSelect value={d.chatModel} list={models[d.tool]} onChange={(chatModel) => set({ chatModel })}
+            defaultLabel={d.tool === 'claude-code' ? `Default for chats (${modelName(models['claude-code'], 'haiku') || 'Haiku'}, cheaper)` : undefined} />
           <span className="note">For talking with them on their page; their work uses the model above.</span>
         </label>
       </div>
@@ -129,6 +144,7 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
 function CharactersTab({ characters, errors, accounts, onChanged }: {
   characters: Character[]; errors: CharacterError[]; accounts: AccountRow[]; onChanged: () => Promise<unknown>;
 }) {
+  const models = useModels();
   const [selected, setSelected] = useState<string | 'new' | null>(characters[0]?.name ?? 'new');
   const current = characters.find((c) => c.name === selected) ?? null;
   return (
@@ -138,7 +154,7 @@ function CharactersTab({ characters, errors, accounts, onChanged }: {
           <button key={c.name} className={`settings-item ${c.name === selected ? 'on' : ''}`} onClick={() => setSelected(c.name)}>
             <Avatar name={c.name} />
             <span className="title">{c.name}</span>
-            <span className="note">{c.roles.join(', ')} · {c.tool === 'codex' ? 'Codex' : 'Claude'}{c.model ? ` ${c.model}` : ''}{c.backup ? ` → ${c.backup === 'codex' ? 'Codex' : 'Claude'}` : ''}</span>
+            <span className="note">{c.roles.join(', ')} · {c.tool === 'codex' ? 'Codex' : 'Claude'}{c.model ? ` ${modelName(models[c.tool === 'codex' ? 'codex' : 'claude-code'], c.model)}` : ''}{c.backup ? ` → ${c.backup === 'codex' ? 'Codex' : 'Claude'}` : ''}</span>
           </button>
         ))}
         <button className={`settings-item new ${selected === 'new' ? 'on' : ''}`} onClick={() => setSelected('new')}>+ New character</button>
