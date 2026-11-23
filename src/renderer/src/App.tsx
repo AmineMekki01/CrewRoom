@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Character, CharacterError, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, Meeting } from '../../shared/types';
 import { swarm } from './api';
-import { Sidebar } from './components/Sidebar';
-import { SettingsView, type AccountRow, type SettingsTab } from './components/SettingsView';
-import { CharacterView } from './components/CharacterView';
+import { Sidebar, type Place } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { SettingsView, type AccountRow, type SettingsSection } from './components/SettingsView';
+import { CharacterView, type CharacterTab } from './components/CharacterView';
+import { CrewView } from './components/CrewView';
+import { ActivityView, MeetingsView } from './components/ActivityView';
+import { crewStatus } from '../../shared/crew';
+import { Icon } from './components/Icon';
 import { openTargetFor } from './openTarget';
 import { MeetingDialog, MeetingView } from './components/MeetingView';
 import { MemoryView } from './components/MemoryView';
@@ -19,7 +24,7 @@ import { ProposalView } from './components/ProposalView';
 import { useTheme } from './theme';
 import './styles.css';
 
-export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings' | 'character' | 'meeting' | 'new-meeting';
+export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings' | 'character' | 'meeting' | 'new-meeting' | 'crew' | 'activity' | 'meetings';
 
 /** IPC errors arrive as "Error invoking remote method 'swarm:x': Error: <message>"; keep the message. */
 const message = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
@@ -38,7 +43,11 @@ export function App() {
   const [git, setGit] = useState<GitState | null>(null);
   const [view, setView] = useState<View>('board');
   const [focusEventId, setFocusEventId] = useState<number | null>(null);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('characters');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [characterTab, setCharacterTab] = useState<CharacterTab>('work');
+  const [panel, setPanel] = useState<'inbox' | 'chat' | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState(() => localStorage.getItem('crewroom.terminalOpen') === '1');
+  const toggleTerminal = () => setTerminalOpen((o) => { localStorage.setItem('crewroom.terminalOpen', o ? '0' : '1'); return !o; });
   const [characterName, setCharacterName] = useState<string | null>(null);
   const [meetingId, setMeetingId] = useState<number | null>(null);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
@@ -54,9 +63,8 @@ export function App() {
   const [inbox, setInbox] = useState<InboxItem[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [takeOvers, setTakeOvers] = useState<TakeOver[]>([]);
-  const [sideTab, setSideTab] = useState<'chat' | 'inbox'>('inbox');
   const [openTarget, setOpenTarget] = useState<{ projectId: number; ticketId: number | null; sessionId: number | null } | null>(null);
-  const { choice: themeChoice, theme, cycle: cycleTheme } = useTheme();
+  const { choice: themeChoice, theme, set: setTheme } = useTheme();
 
   const attempt = async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
     try {
@@ -122,7 +130,6 @@ export function App() {
       swarm.onInbox((i) => {
         if (i.projectId !== projectId) return;
         setInbox((list) => (i.resolvedAt ? list.filter((x) => x.id !== i.id) : [i, ...list.filter((x) => x.id !== i.id)]));
-        if (!i.resolvedAt) setSideTab('inbox');
       }),
     ];
     return () => offs.forEach((f) => f());
@@ -164,10 +171,12 @@ export function App() {
   const ticket = tickets.find((t) => t.id === ticketId);
 
   /** A character's page (spec §25): their work and today's chat with them. */
-  const openCharacter = async (name: string) => {
+  const openCharacter = async (name: string, tab: CharacterTab = 'work') => {
     if (!project) return;
     setCharacterName(name);
+    setCharacterTab(tab);
     setView('character');
+    setPanel(null);
     setSessionId(null);
     // Today's chat if there is one; viewing the page alone doesn't start one (spec §25).
     const chat = await attempt(() => swarm.characterChat(project.id, name, false));
@@ -197,6 +206,9 @@ export function App() {
     setView('session');
   };
   const openBoard = () => { setView('board'); setSessionId(null); };
+  const openPlace = (p: Place) => { setSessionId(null); setPanel(null); setView(p); };
+  const openSettings = (section: SettingsSection) => { setSettingsSection(section); setView('settings'); setPanel(null); };
+  const status = crewStatus(characters.map((c) => c.name), sessions);
 
   const selectProject = (id: number) => { setProjectId(id); setSessionId(null); setTicketId(null); setView('board'); };
 
@@ -207,10 +219,11 @@ export function App() {
     selectProject(p.id);
   };
 
-  const removeProject = async () => {
-    if (projectId == null || !(await swarm.removeProject(projectId))) return;
+  const removeProject = async (id: number) => {
+    if (!(await swarm.removeProject(id))) return;
     const ps = await swarm.listProjects();
     setProjects(ps);
+    if (id !== projectId) return;
     setProjectId(ps[0]?.id ?? null);
     setSessions([]);
     setSessionId(null);
@@ -245,7 +258,11 @@ export function App() {
   };
 
   let body;
-  if (!project) {
+  if (view === 'settings') {
+    body = <SettingsView section={settingsSection} onSection={setSettingsSection} onLogin={(t) => { setTakeOvers((list) => [...list, t]); setTerminalOpen(true); }}
+      themeChoice={themeChoice} onTheme={setTheme} projects={projects} onAddProject={addProject} onRemoveProject={removeProject}
+      onSetMax={(id, n) => attempt(() => swarm.setMaxConcurrent(id, n))} onSetDevCommand={(id, cmd) => attempt(() => swarm.setDevCommand(id, cmd))} />;
+  } else if (!project) {
     body = (
       <div className="empty">
         <div>Add a project folder to start. Your crew plans and builds in it.</div>
@@ -267,15 +284,21 @@ export function App() {
     const p = proposals[0];
     body = <ProposalView key={p.id} proposal={p} onAccept={(picked, note) => acceptProposal(p, picked, note)}
       onDismiss={() => { attempt(() => swarm.dismissProposal(p.id)); openBoard(); }} onClose={openBoard} />;
+  } else if (view === 'crew') {
+    body = <CrewView characters={characters} status={status} onOpen={(n) => openCharacter(n)} onCreated={async (n) => { await reloadCharacters(); openCharacter(n, 'settings'); }} />;
+  } else if (view === 'activity') {
+    body = <ActivityView sessions={sessions} tickets={tickets} onOpen={openSession} onNew={() => setView('new-session')} />;
+  } else if (view === 'meetings') {
+    body = <MeetingsView meetings={meetings} onOpen={(id) => { setMeetingId(id); setView('meeting'); }} onNew={() => setView('new-meeting')} />;
   } else if (view === 'character' && characterName && characters.some((c) => c.name === characterName)) {
     const chat = sessions.find((s) => s.id === sessionId && s.role === 'chat');
-    body = <CharacterView project={project} character={characters.find((c) => c.name === characterName)!} chat={chat}
+    body = <CharacterView project={project} character={characters.find((c) => c.name === characterName)!} characters={characters} status={status[characterName]}
+      accounts={accounts} tab={characterTab} onTab={setCharacterTab} chat={chat}
       events={chat ? events : []} permissions={permissions.filter((p) => p.sessionId === chat?.id)}
       onOpenSession={openSession} onOpenTicket={(id) => { setTicketId(id); setView('board'); }} onStartChat={(t) => startChat(characterName, t)}
-      onOpenEvent={openEvent} onOpenMemory={() => setView('memory')} />;
-  } else if (view === 'settings') {
-    body = <SettingsView tab={settingsTab} onTab={setSettingsTab} characters={characters} characterErrors={characterErrors}
-      onCharactersChanged={reloadCharacters} onLogin={(t) => setTakeOvers((list) => [...list, t])} />;
+      onOpenEvent={openEvent} onOpenMemory={() => setView('memory')} onBack={() => setView('crew')}
+      onSaved={async (n) => { await reloadCharacters(); if (n !== characterName) openCharacter(n, 'settings'); }}
+      onDeleted={async () => { await reloadCharacters(); setView('crew'); }} />;
   } else if (view === 'memory') {
     body = <MemoryView key={project.id} projectId={project.id} onOpenEvent={openEvent} />;
   } else if (view === 'session' && session) {
@@ -296,8 +319,8 @@ export function App() {
           onApprove={() => attempt(() => swarm.approvePlan(project.id))}
           onDiscard={() => attempt(() => swarm.discardPlan(project.id))}
           onSelect={(id) => setTicketId(id === ticketId ? null : id)}
-          onSetMax={(n) => attempt(() => swarm.setMaxConcurrent(project.id, n))}
-          onSetDevCommand={(cmd) => attempt(() => swarm.setDevCommand(project.id, cmd))}
+          crew={characters.filter((c) => !c.unsupported).map((c) => ({ name: c.name, status: status[c.name] }))}
+          onCharacter={(n) => openCharacter(n)}
         />
         {ticket && (
           <TicketPanel
@@ -318,62 +341,65 @@ export function App() {
     );
   }
 
+  const inboxPanel = project && (
+    <Inbox
+      items={inbox}
+      onAnswer={(id, a) => attempt(() => swarm.answer(id, a))}
+      onDismiss={(id) => attempt(() => swarm.dismiss(id))}
+      onResume={(id) => attempt(() => swarm.resume(id))}
+      onPermission={(rid, d) => attempt(() => swarm.resolvePermission(rid, d))}
+      onOpen={(i) => {
+        setPanel(null);
+        const o = openTargetFor(i);
+        if (o.view === 'proposal' || o.view === 'memory') { setProjectId(o.projectId); setView(o.view); return; }
+        setOpenTarget({ projectId: o.projectId, ticketId: o.ticketId, sessionId: o.sessionId });
+      }}
+    />
+  );
+  const chatPanel = project && (
+    <TeamChat messages={messages} characters={characters}
+      work={sessions.filter((s) => s.ticketId != null && s.role !== 'chat' && ['approved', 'in_design', 'in_progress', 'changes_needed', 'blocked', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge']
+        .includes(tickets.find((t) => t.id === s.ticketId)?.status ?? '')).map((s) => ({ sessionId: s.id, character: s.character, ticketId: s.ticketId! }))}
+      onSend={(to, text, mode, target) => attempt(() => swarm.userMessage({ projectId: project.id, to, text, mode, target }))} />
+  );
+
   return (
     <div className="app">
-      <div className={`main ${project ? 'with-side' : ''}`}>
-        <Sidebar
-          themeChoice={themeChoice}
-          onCycleTheme={cycleTheme}
-          projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject}
-          onRemoveProject={removeProject}
-          characters={characters} characterErrors={characterErrors} accounts={accounts}
-          onOpenCharacters={() => { setSettingsTab('characters'); setView('settings'); }}
-          onOpenAccounts={() => { setSettingsTab('accounts'); setView('settings'); }}
-          view={view} onBoard={openBoard} onCharacter={openCharacter}
-          meetings={meetings} meetingId={view === 'meeting' ? meetingId : null}
-          onMeeting={(id) => { setMeetingId(id); setView('meeting'); }} onNewMeeting={() => setView('new-meeting')} characterName={view === 'character' ? characterName : null} onMemory={() => setView('memory')}
-          openTickets={tickets.filter((t) => t.status !== 'merged').length}
-          sessions={sessions} sessionId={view === 'session' ? sessionId : null} onSession={openSession} onNewSession={() => setView('new-session')}
-        />
-        <main style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      <TopBar projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject} onProjectSettings={() => openSettings('projects')}
+        inboxCount={inbox.length} panel={panel} onPanel={(x) => setPanel((cur) => (cur === x ? null : x))}
+        onSettings={() => (view === 'settings' ? openBoard() : openSettings('general'))} settingsOn={view === 'settings'} />
+      <div className="main">
+        <Sidebar view={view} onPlace={openPlace} hasProject={!!project}
+          openTickets={tickets.filter((t) => t.status !== 'merged').length} running={sessions.filter((s) => s.status === 'running' && s.role !== 'chat' && s.role !== 'meeting').length}
+          characters={characters} characterErrors={characterErrors} status={status} characterName={characterName} onCharacter={(n) => openCharacter(n)}
+          accounts={accounts} onAccounts={() => openSettings('accounts')}
+          terminalOpen={terminalOpen || takeOvers.length > 0} onTerminal={toggleTerminal} />
+        <main className="content">
           {error && <div className="error-row" style={{ margin: 12 }} role="alert">{error} <button className="linkish" onClick={() => setError(null)}>Dismiss</button></div>}
           {body}
+          <TerminalPanel theme={theme} cwd={project?.path ?? null} takeOvers={takeOvers} open={terminalOpen || takeOvers.length > 0}
+            onHandBack={async (t) => {
+              await attempt(() => (t.sessionId != null ? swarm.handBack(t.sessionId, t.ptyId) : swarm.loginDone(t.accountId!, t.ptyId)));
+              setTakeOvers((list) => list.filter((x) => x.ptyId !== t.ptyId));
+            }} />
         </main>
-        {project && (
-          <aside className="side">
+      </div>
+      {panel && project && (
+        <>
+          <div className="panel-backdrop" onMouseDown={() => setPanel(null)} />
+          <aside className="panel" aria-label={panel === 'inbox' ? 'Inbox' : 'Team chat'} onKeyDown={(e) => { if (e.key === 'Escape') setPanel(null); }}>
             <div className="tabs" role="tablist">
-              <button role="tab" aria-selected={sideTab === 'inbox'} className={sideTab === 'inbox' ? 'on' : ''} onClick={() => setSideTab('inbox')}>
+              <button role="tab" aria-selected={panel === 'inbox'} className={panel === 'inbox' ? 'on' : ''} onClick={() => setPanel('inbox')}>
                 Inbox{inbox.length ? <span className="count-pill">{inbox.length}</span> : null}
               </button>
-              <button role="tab" aria-selected={sideTab === 'chat'} className={sideTab === 'chat' ? 'on' : ''} onClick={() => setSideTab('chat')}>Team chat</button>
+              <button role="tab" aria-selected={panel === 'chat'} className={panel === 'chat' ? 'on' : ''} onClick={() => setPanel('chat')}>Team chat</button>
+              <span className="grow" />
+              <button className="icon-button" onClick={() => setPanel(null)} aria-label="Close"><Icon name="close" /></button>
             </div>
-            {sideTab === 'inbox' ? (
-              <Inbox
-                items={inbox}
-                onAnswer={(id, a) => attempt(() => swarm.answer(id, a))}
-                onDismiss={(id) => attempt(() => swarm.dismiss(id))}
-                onResume={(id) => attempt(() => swarm.resume(id))}
-                onPermission={(rid, d) => attempt(() => swarm.resolvePermission(rid, d))}
-                onOpen={(i) => {
-                  const o = openTargetFor(i);
-                  if (o.view === 'proposal' || o.view === 'memory') { setProjectId(o.projectId); setView(o.view); return; }
-                  setOpenTarget({ projectId: o.projectId, ticketId: o.ticketId, sessionId: o.sessionId });
-                }}
-              />
-            ) : (
-              <TeamChat messages={messages} characters={characters}
-                work={sessions.filter((s) => s.ticketId != null && s.role !== 'chat' && ['approved', 'in_design', 'in_progress', 'changes_needed', 'blocked', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge']
-                  .includes(tickets.find((t) => t.id === s.ticketId)?.status ?? '')).map((s) => ({ sessionId: s.id, character: s.character, ticketId: s.ticketId! }))}
-                onSend={(to, text, mode, target) => attempt(() => swarm.userMessage({ projectId: project.id, to, text, mode, target }))} />
-            )}
+            {panel === 'inbox' ? inboxPanel : chatPanel}
           </aside>
-        )}
-      </div>
-      <TerminalPanel theme={theme} cwd={project?.path ?? null} takeOvers={takeOvers}
-        onHandBack={async (t) => {
-          await attempt(() => (t.sessionId != null ? swarm.handBack(t.sessionId, t.ptyId) : swarm.loginDone(t.accountId!, t.ptyId)));
-          setTakeOvers((list) => list.filter((x) => x.ptyId !== t.ptyId));
-        }} />
+        </>
+      )}
     </div>
   );
 }

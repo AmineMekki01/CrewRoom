@@ -69,8 +69,10 @@ function Term({ cwd, ptyId, theme, visible }: { cwd?: string; ptyId?: string; th
 }
 
 /** Your shell in the project folder, plus a tab per agent session you took over. */
-export function TerminalPanel({ cwd, theme, takeOvers, onHandBack }: {
+export function TerminalPanel({ cwd, theme, takeOvers, onHandBack, open }: {
   cwd: string | null;
+  /** Shown as a drawer under the main view; kept alive (hidden) when closed, so the shell keeps running. */
+  open: boolean;
   theme: Theme;
   takeOvers: TakeOver[];
   onHandBack: (t: TakeOver) => void;
@@ -99,7 +101,7 @@ export function TerminalPanel({ cwd, theme, takeOvers, onHandBack }: {
   if (!cwd) return null;
   const current = takeOvers.find((t) => t.ptyId === tab);
   return (
-    <div className="terminal" style={{ height }}>
+    <div className="terminal" style={{ height, display: open ? undefined : 'none' }}>
       <div className="terminal-grip" onMouseDown={startDrag} role="separator" aria-label="Resize terminal" />
       {takeOvers.length > 0 && (
         <div className="term-tabs" role="tablist">
@@ -110,8 +112,8 @@ export function TerminalPanel({ cwd, theme, takeOvers, onHandBack }: {
           {current && <button className="primary hand-back" onClick={() => onHandBack(current)}>{current.sessionId != null ? 'Hand back' : 'Done'}</button>}
         </div>
       )}
-      <Term cwd={cwd} theme={theme} visible={tab === 'shell'} />
-      {takeOvers.map((t) => <Term key={t.ptyId} ptyId={t.ptyId} theme={theme} visible={tab === t.ptyId} />)}
+      <Term cwd={cwd} theme={theme} visible={open && tab === 'shell'} />
+      {takeOvers.map((t) => <Term key={t.ptyId} ptyId={t.ptyId} theme={theme} visible={open && tab === t.ptyId} />)}
     </div>
   );
 }
