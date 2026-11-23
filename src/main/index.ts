@@ -1,4 +1,5 @@
-import { runSignIn, type SignInRun } from '../core/signIn';
+import { execFile } from 'node:child_process';
+import { isSignInPage, runSignIn, type SignInRun } from '../core/signIn';
 import { claudeBinary } from '../core/claudeSession';
 import { EgressProxy } from '../core/egress';
 import { opencodeBinary, opencodeConfigChanges, opencodeHomeEnv } from '../core/opencodeSession';
@@ -92,7 +93,10 @@ function setup(): SessionManager {
   let team!: Team;
   // Spec §23: every account has its own login in Crewroom's folder, never the terminal's: signing in or out in a
   // terminal must not move agents. Terminal logins from earlier versions are replaced (signed in once) and retired.
-  const accounts = new Accounts(store.db, { home: swarmHome(), usageOf: sdkUsage, infoOf: sdkInfo });
+  // The OpenCode account shows what the agents' own OpenCode home is signed in to (asked from OpenCode itself).
+  const opencodeAuth = () => new Promise<string>((resolve, reject) => execFile(opencodeBinary(), ['--standalone', 'auth', 'list'],
+    { timeout: 20_000, env: { ...process.env, ...opencodeHomeEnv(path.join(swarmHome(), 'opencode')) } }, (e, out) => (e ? reject(e) : resolve(String(out)))));
+  const accounts = new Accounts(store.db, { home: swarmHome(), usageOf: sdkUsage, infoOf: sdkInfo, opencodeAuth });
   accounts.ownLogins('claude-code');
   accounts.ensureOwn('claude-code');
   accounts.ownLogins('codex');
@@ -108,7 +112,7 @@ function setup(): SessionManager {
   void egress.start().then((u) => { egressUrl = u; }, (e) => console.error('egress proxy unavailable:', e));
   // OpenCode agents get their own OpenCode home, never the user's (its background service runs unsandboxed).
   const opencodeHome = path.join(swarmHome(), 'opencode');
-  if (opencodeBinary() !== 'opencode') accounts.ensureDefault('opencode');
+  if (opencodeBinary() !== 'opencode') void accounts.refreshInfo(accounts.ensureDefault('opencode').id);
   // API keys are kept encrypted with the macOS keychain (safeStorage), and only decrypted for a session.
   const apiKeyOf = (id: number) => { const s = accounts.apiKey(id); return s ? safeStorage.decryptString(Buffer.from(s, 'base64')) : undefined; };
   const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s), opencodeProxy: () => egressUrl, opencodeHome, apiKeyOf });
@@ -198,20 +202,30 @@ function setup(): SessionManager {
   const signIn = (account: Account, o: { sso?: boolean; email?: string } = {}) => {
     signIns.get(account.id)?.cancel();
     const codex = account.provider === 'codex';
+    // OpenCode: the agents' own OpenCode home signs in to the user's OpenCode Console (its device sign-in, in the
+    // browser). OpenCode only prints the page, so Crewroom opens it.
+    const opencode = account.provider === 'opencode';
+    let opened = false;
     const run = runSignIn({
-      command: codex ? codexBinary() : claudeBinary(),
-      args: codex ? ['login'] : ['auth', 'login', o.sso ? '--sso' : '--claudeai', ...(o.email ? ['--email', o.email] : [])],
-      env: codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! },
-      onUrl: (url) => toWindow('swarm:signIn', { accountId: account.id, url }),
+      command: opencode ? opencodeBinary() : codex ? codexBinary() : claudeBinary(),
+      args: opencode ? ['--standalone', 'auth', 'login', 'OpenCode Console', '--method', 'device']
+        : codex ? ['login'] : ['auth', 'login', o.sso ? '--sso' : '--claudeai', ...(o.email ? ['--email', o.email] : [])],
+      env: opencode ? opencodeHomeEnv(opencodeHome) : codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! },
+      onUrl: (url) => {
+        if (opencode && !opened) { opened = true; void shell.openExternal(url); }
+        toWindow('swarm:signIn', { accountId: account.id, url });
+      },
     });
     signIns.set(account.id, run);
     toWindow('swarm:signIn', { accountId: account.id, waiting: true });
     run.done.then(async () => {
+      if (signIns.get(account.id) !== run) return; // a newer sign-in replaced this one
       accounts.update(account.id, { enabled: true });
+      if (opencode) opencodeList = null; // its models are now the account's
       await accounts.refreshInfo(account.id);
       await accounts.refresh(account.id);
       toWindow('swarm:signIn', { accountId: account.id, done: true });
-    }, (e: Error) => toWindow('swarm:signIn', { accountId: account.id, error: e.message }))
+    }, (e: Error) => { if (signIns.get(account.id) === run) toWindow('swarm:signIn', { accountId: account.id, error: e.message }); })
       .finally(() => { if (signIns.get(account.id) === run) signIns.delete(account.id); });
     return { account };
   };
@@ -297,7 +311,7 @@ function setup(): SessionManager {
     },
     retryTicket: (id: number, note?: string) => team.retryTicket(id, note),
     setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
-    openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
+    openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url) || isSignInPage(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     overlaps: (projectId: number) => team.overlaps(projectId),
     listMeetings: (projectId: number) => store.listMeetings(projectId),
@@ -321,13 +335,17 @@ function setup(): SessionManager {
       opencodeList ??= agentOpencodeModels(path.join(swarmHome(), 'opencode')).catch(() => { opencodeList = null; return [{ value: '', name: "OpenCode's default", description: '', more: false }]; });
       return { 'claude-code': await claudeList, codex: codexModels(codexHome), opencode: await opencodeList };
     },
-    addAccount: (provider: Provider = 'claude-code', o: { sso?: boolean; email?: string } = {}) => {
-      // OpenCode: one account, the agents' own OpenCode home. This signs it in (free models need no sign-in).
+    addAccount: (provider: Provider = 'claude-code', o: { sso?: boolean; email?: string; terminal?: boolean } = {}) => {
+      // OpenCode: one account, the agents' own OpenCode home. Signed in to the OpenCode Console in the browser; other
+      // providers (an own API key) through OpenCode's sign-in in a terminal tab. Free models need no sign-in.
+      if (provider === 'opencode' && !o.terminal) return signIn(accounts.ensureDefault('opencode'));
       if (provider === 'opencode') {
         const home = path.join(swarmHome(), 'opencode');
-        const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => { opencodeList = null; toWindow('swarm:ptyExit', { id, code }); },
+        const account = accounts.ensureDefault('opencode');
+        signIns.get(account.id)?.cancel(); // one sign-in at a time writes the agents' OpenCode logins
+        const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => { opencodeList = null; void accounts.refreshInfo(account.id); toWindow('swarm:ptyExit', { id, code }); },
           `'${opencodeBinary()}' --standalone auth login`, opencodeHomeEnv(home));
-        return { account: accounts.ensureDefault('opencode'), ptyId, title: 'Sign in OpenCode for agents' };
+        return { account, ptyId, title: 'Sign in OpenCode for agents' };
       }
       return signIn(accounts.add(provider), o);
     },

@@ -222,7 +222,7 @@ export interface SwarmApi {
   listAccounts(): Promise<(Account & { usage: Usage | null; notice?: string | null })[]>;
   /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
   /** OpenCode: a terminal tab to sign the agents' OpenCode in. Claude Code and Codex: the browser sign-in (see signIn). */
-  addAccount(provider?: Provider, o?: { sso?: boolean; email?: string }): Promise<{ account: Account; ptyId?: string; title?: string }>;
+  addAccount(provider?: Provider, o?: { sso?: boolean; email?: string; terminal?: boolean }): Promise<{ account: Account; ptyId?: string; title?: string }>;
   /** The tool's own browser sign-in for one of Crewroom's accounts, in its own folder; progress through onSignIn. */
   signIn(accountId: number, o?: { sso?: boolean; email?: string }): Promise<{ account: Account }>;
   /** A code the sign-in page showed, when the tool asks for one. */
