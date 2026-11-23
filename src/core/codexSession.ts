@@ -83,7 +83,12 @@ export class CodexSession {
   private thread: CodexThread;
 
   constructor(private o: CodexSessionOpts) {
-    const config: Record<string, unknown> = { mcp_servers: o.mcpServers, developer_instructions: o.instructions };
+    const config: Record<string, unknown> = {
+      mcp_servers: o.mcpServers, developer_instructions: o.instructions,
+      // Codex's workspace-write also allows all of /tmp and $TMPDIR by default: like Claude agents, only their
+      // folder and the folders Crewroom adds (verified live 2026-11-23: a write into /tmp succeeded without this).
+      sandbox_workspace_write: { exclude_slash_tmp: true, exclude_tmpdir_env_var: true },
+    };
     const env = { ...process.env, ...o.env, ...(o.codexHome ? { CODEX_HOME: o.codexHome } : {}) } as Record<string, string>;
     const codex = (o.codexFactory ?? ((x) => new Codex(x) as unknown as CodexLike))({ env, config: config as CodexOptions['config'] });
     const thread: ThreadOptions = {

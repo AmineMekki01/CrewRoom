@@ -55,6 +55,14 @@ test('messages run one turn at a time, in order', async () => {
   expect(events.filter((e) => e.kind === 'assistant_text').map((e: any) => e.text)).toEqual(['re: first', 're: second']);
 });
 
+test("Codex agents can't write all of /tmp: only their folder and the folders Crewroom adds", () => {
+  let config: any;
+  const c = fakeCodex(() => []);
+  new CodexSession({ cwd: '/w', instructions: '', sandboxMode: 'workspace-write', mcpServers: {}, onEvent: () => {}, onEnd: () => {},
+    codexFactory: (o) => { config = o.config; return c.codex; } });
+  expect(config.sandbox_workspace_write).toEqual({ exclude_slash_tmp: true, exclude_tmpdir_env_var: true });
+});
+
 test('stop aborts the running turn', async () => {
   const c = fakeCodex(() => [], { hold: true });
   const { s, events } = session(c);
