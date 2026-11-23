@@ -95,7 +95,7 @@ export const shapes = {
   get_history: { session_id: z.number(), from_event: z.number(), to_event: z.number() },
 };
 
-const describe: Record<keyof typeof shapes, string> = {
+export const describe: Record<keyof typeof shapes, string> = {
   create_tickets: 'Lead only: propose the whole ticket plan at once. The user reviews and approves it before work starts.',
   list_tickets: 'List the project tickets with status and assignee.',
   get_ticket: 'Read one ticket in full.',
