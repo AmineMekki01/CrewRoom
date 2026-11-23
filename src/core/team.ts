@@ -58,7 +58,7 @@ const issueBody = (t: Ticket) =>
 
 const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '') || 'ticket';
 
-type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee'>>;
+type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign'>>;
 
 /**
  * The team orchestrator: plan runs, approval, the scheduler, worktrees and local merge.

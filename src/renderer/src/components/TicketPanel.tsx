@@ -5,7 +5,7 @@ import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
 import { Markdown } from './Markdown';
 
-type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee'>>;
+type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign'>>;
 
 /** One ticket: read it, edit it while planned, merge it when ready, jump to its session. */
 export function TicketPanel(p: {
@@ -53,6 +53,12 @@ export function TicketPanel(p: {
           <label className="field">Acceptance criteria (one per line)
             <textarea rows={5} value={draft.acceptance} onChange={(e) => setDraft({ ...draft, acceptance: e.target.value })} />
           </label>
+          {p.characters.some((c) => c.roles.includes('designer') && !c.unsupported) && (
+            <label className="check">
+              <input type="checkbox" checked={t.needsDesign} onChange={(e) => p.onSave({ needsDesign: e.target.checked })} />
+              <span>Needs design <span className="note">(changes what users see: the designer writes a brief first and checks the result)</span></span>
+            </label>
+          )}
           <div className="row-actions">
             <button className="primary" disabled={!changed || !draft.title.trim()} onClick={() => p.onSave({
               title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee,
@@ -65,7 +71,7 @@ export function TicketPanel(p: {
         <div className="ticket-read">
           <h2>{t.title}</h2>
           <div className="note">{t.assignee}{t.branch ? ` · ${t.branch}` : ''}{t.port ? ` · port ${t.port}` : ''}</div>
-          {(t.reviewer || t.qa) && <div className="note">Review: {t.reviewer ?? 'nobody'} · QA: {t.qa ?? 'nobody'}</div>}
+          {(t.reviewer || t.qa) && <div className="note">Review: {t.reviewer ?? 'nobody'}{t.needsDesign ? ` · Design: ${t.designer ?? 'the designer'}` : ''} · QA: {t.qa ?? 'nobody'}</div>}
           {p.githubRepo && (t.issue || t.pr) && (
             <div className="row-actions">
               {t.issue ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${p.githubRepo}/issues/${t.issue}`)}>Issue #{t.issue}</button> : null}
@@ -77,7 +83,7 @@ export function TicketPanel(p: {
             <div className="verdicts">
               {t.verdicts.map((v) => (
                 <div key={v.at} className={`verdict ${v.ok ? 'ok' : 'bad'}`}>
-                  <div className="verdict-head">{v.step === 'review' ? '🔍 Review' : '🧪 QA'} by {v.by}: {v.ok ? '✅ approved' : '❌ changes needed'}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
+                  <div className="verdict-head">{{ review: '🔍 Review', design: '🎨 Design check', qa: '🧪 QA' }[v.step]} by {v.by}: {v.ok ? '✅ approved' : '❌ changes needed'}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
                   <VerdictDetail v={v} />
                 </div>
               ))}
@@ -88,6 +94,7 @@ export function TicketPanel(p: {
           ))}
           {t.notes && <div className={`callout small ${t.status === 'blocked' ? 'bad' : ''}`}><Markdown text={t.notes} /></div>}
           <Markdown text={t.spec} />
+          {t.designBrief && (<><h3>Design brief · {t.designer}</h3><Markdown text={t.designBrief} /></>)}
           <h3>Acceptance criteria</h3>
           <ul className="checklist">{t.acceptance.map((a) => <li key={a}>{a}</li>)}</ul>
           {t.dependsOn.length > 0 && <div className="note">Depends on {t.dependsOn.map((d) => `#${d}`).join(', ')}</div>}

@@ -184,7 +184,7 @@ export interface SwarmApi {
   listTickets(projectId: number): Promise<Ticket[]>;
   approvePlan(projectId: number): Promise<Ticket[]>;
   discardPlan(projectId: number): Promise<void>;
-  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee'>>): Promise<Ticket>;
+  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign'>>): Promise<Ticket>;
   deleteTicket(id: number): Promise<void>;
   setMaxConcurrent(projectId: number, n: number): Promise<Project>;
   /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
@@ -303,7 +303,7 @@ export interface Usage { fiveHour: number | null; weekly: number | null; resetsA
 
 /** One ticket in a character's work, as the character page and their chat show it (spec §25). */
 export interface TimelineItem {
-  ticketId: number; title: string; role: 'dev' | 'reviewer' | 'qa'; status: Ticket['status'];
+  ticketId: number; title: string; role: 'dev' | 'reviewer' | 'qa' | 'designer'; status: Ticket['status'];
   pr: number | null; result: string | null; updatedAt: number;
 }
 

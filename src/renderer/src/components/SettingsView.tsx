@@ -6,9 +6,9 @@ import { swarm } from '../api';
 export type SettingsTab = 'characters' | 'accounts';
 export type AccountRow = Account & { usage: Usage | null };
 
-const ROLES = ['lead', 'dev', 'reviewer', 'qa'] as const;
+const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer'] as const;
 const ROLE_HELP: Record<(typeof ROLES)[number], string> = {
-  lead: 'plans tickets', dev: 'builds tickets', reviewer: 'reviews pull requests', qa: 'tests in the browser',
+  lead: 'plans tickets', dev: 'builds tickets', reviewer: 'reviews pull requests', qa: 'tests in the browser', designer: 'briefs and checks what users see',
 };
 const TOOLS: { v: Provider; label: string }[] = [{ v: 'claude-code', label: 'Claude Code' }, { v: 'codex', label: 'Codex' }];
 /** A model picker that shows the tool's own list, as the tool names it; older models under "More models". */

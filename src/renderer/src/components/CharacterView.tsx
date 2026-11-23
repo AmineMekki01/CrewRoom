@@ -6,9 +6,9 @@ import { Composer } from './Composer';
 import { modelName, useModels } from './SettingsView';
 import { swarm } from '../api';
 
-const ROLE: Record<TimelineItem['role'], string> = { dev: 'built', reviewer: 'reviewed', qa: 'tested' };
+const ROLE: Record<TimelineItem['role'], string> = { dev: 'built', reviewer: 'reviewed', qa: 'tested', designer: 'designed' };
 const STATUS: Record<string, string> = {
-  approved: 'queued', in_progress: 'in progress', in_review: 'in review', in_qa: 'in QA', ready_to_merge: 'ready to merge',
+  approved: 'queued', in_design: 'in design', in_progress: 'in progress', in_review: 'in review', in_design_check: 'in design check', in_qa: 'in QA', ready_to_merge: 'ready to merge',
   changes_needed: 'changes needed', blocked: 'blocked', merged: 'merged',
 };
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
