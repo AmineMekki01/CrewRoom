@@ -323,7 +323,9 @@ export class SessionManager extends EventEmitter {
       live = (this.opts.createCodexSession ?? ((o) => new CodexSession(o)))({
         cwd: setup.cwd, model, resumeId, codexHome: account?.configDir ?? undefined, instructions: setup.systemPromptAppend,
         sandboxMode: cx.sandboxMode, additionalDirectories: [...(setup.additionalDirectories ?? []), ...cx.writable], env: setup.env,
-        mcpServers: { ...(crew ? { crew: { url: crew.url } } : {}), ...(cx.browser ? { playwright: browser } : {}) },
+        // Crewroom's own servers only, trusted: Codex can't ask for approval mid-run (spec §24).
+        mcpServers: { ...(crew ? { crew: { url: crew.url, default_tools_approval_mode: 'approve' as const } } : {}),
+          ...(cx.browser ? { playwright: { ...browser, default_tools_approval_mode: 'approve' as const } } : {}) },
         onEvent: (e) => this.onEvent(sessionId, e), onEnd,
       });
     } else {
