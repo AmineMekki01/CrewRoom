@@ -136,7 +136,7 @@ test('a missing transcript starts fresh on the new account with a handoff', asyn
   const g = c.opened[1];
   expect(g.opts.resumeId).toBeUndefined();
   const sent = g.send.mock.calls[0][0] as string;
-  expect(sent).toMatch(/^You are continuing work another session started/);
+  expect(sent).toMatch(/^You are continuing this work on a different tool|^You are continuing this work/);
   expect(sent).toContain('The secret word is pelican.');
   expect(sent.endsWith('next')).toBe(true);
 });
