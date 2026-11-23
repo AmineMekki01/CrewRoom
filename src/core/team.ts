@@ -5,6 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Memory } from './memory';
+import { Meetings } from './meeting';
 import { timeline, timelineText } from './timeline';
 import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
@@ -89,6 +90,8 @@ export class Team extends EventEmitter implements TeamPort {
   readonly browser: Browser | null;
   /** Long-term memory (spec §10, §22). */
   readonly memory: Memory;
+  /** Meetings (spec §26). */
+  readonly meetings: Meetings;
 
   constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp }) {
     super();
@@ -97,6 +100,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
     this.memory = o.memory ?? new Memory(store.db, null);
+    this.meetings = new Meetings(this);
     mgr.on('event', (se: StoredEvent) => {
       if (se.event.kind === 'turn_done') this.memory.queueIndex(se.sessionId);
       this.watch(se);
@@ -1142,7 +1146,7 @@ export class Team extends EventEmitter implements TeamPort {
     return t;
   }
 
-  private project(id: number): Project {
+  project(id: number): Project {
     const p = this.store.getProject(id);
     if (!p) throw new Error(`No project #${id}.`);
     return p;

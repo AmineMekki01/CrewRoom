@@ -1,0 +1,204 @@
+import { EventEmitter } from 'node:events';
+import type { Store } from './store';
+import type { SessionManager } from './sessionManager';
+import { timeline, timelineText } from './timeline';
+import type { Character, Meeting, MeetingKind, MeetingMessage, Project, Session, StoredEvent } from '../shared/types';
+
+/** What the meeting engine needs from the team (Team provides it). */
+export interface MeetingTeam {
+  store: Store;
+  mgr: SessionManager;
+  characters(): Character[];
+  project(id: number): Project;
+}
+
+const USER = 'you';
+const SYSTEM = 'Crewroom';
+const TURN_LIMIT_MS = 10 * 60_000;
+interface Turn { speaker: string; extra?: string }
+
+/** `@Name` mentions in a text that name meeting participants, in order, without repeats. */
+export function mentions(text: string, participants: string[]): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/@([\p{L}\p{N}_-]+)/gu)) {
+    const name = participants.find((p) => p.toLowerCase() === m[1].toLowerCase());
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+/**
+ * Meetings (spec §26): a group room the user holds with some characters. Each participant speaks from its own
+ * read-only meeting session; a turn gives it what was said since it last spoke, and its last words of the turn
+ * become its message. @mentions pick who speaks next; a reply limit per user message keeps it from running away.
+ * Events: 'meeting' (Meeting), 'meetingMessage' (MeetingMessage), 'meetingTyping' ({ meetingId, speaker }).
+ */
+export class Meetings extends EventEmitter {
+  private queue = new Map<number, Turn[]>();
+  private running = new Set<number>();
+  private replies = new Map<number, number>();
+  private seen = new Map<number, number>(); // session id → last meeting message id it was given
+  private waiting = new Map<number, (text: string | null, error?: string) => void>();
+  private said = new Map<number, string>();
+
+  constructor(private t: MeetingTeam) {
+    super();
+    t.mgr.on('event', (se: StoredEvent) => this.onEvent(se));
+  }
+
+  busy(meetingId: number): boolean {
+    return this.running.has(meetingId) || (this.queue.get(meetingId)?.length ?? 0) > 0;
+  }
+
+  start(projectId: number, o: { title: string; kind: MeetingKind; participants: string[]; host?: string; maxReplies?: number }): Meeting {
+    const chars = this.t.characters().filter((c) => !c.unsupported);
+    const participants = o.participants.filter((n) => chars.some((c) => c.name === n));
+    if (!participants.length) throw new Error('Pick at least one character for the meeting.');
+    const host = o.host && participants.includes(o.host) ? o.host
+      : participants.find((n) => chars.find((c) => c.name === n)?.roles.includes('lead')) ?? participants[0];
+    const m = this.t.store.addMeeting({ projectId, title: o.title.trim() || 'Meeting', kind: o.kind, host, participants, maxReplies: o.maxReplies ?? 6 });
+    this.emit('meeting', m);
+    const others = participants.filter((n) => n !== host);
+    // The opening depends on the template; "free" waits for the user.
+    const opening: Turn[] =
+      o.kind === 'progress' ? participants.map((n) => ({ speaker: n, extra: this.updateAsk(projectId, n) }))
+        : o.kind === 'discuss' ? [{ speaker: host, extra: `Open the discussion on "${m.title}": say what it's about and what to decide, give your view, and ask the right people with @Name.` }]
+          : o.kind === 'audit' ? [host, ...others].map((n) => ({ speaker: n, extra: `Audit the repo for "${m.title}" from your role: read the code, then report the few findings that matter most, briefly, with file names.` }))
+            : [];
+    if (opening.length) this.enqueue(m.id, opening, opening.length + m.maxReplies);
+    return m;
+  }
+
+  /** The user speaks: shown at once; the people they @mention answer (else the host), after anyone answering now. */
+  say(meetingId: number, text: string): MeetingMessage {
+    const m = this.meeting(meetingId);
+    if (m.status !== 'open') throw new Error('This meeting has ended.');
+    const msg = this.post(m.id, USER, text);
+    const asked = mentions(text, m.participants);
+    this.enqueue(m.id, (asked.length ? asked : [m.host]).map((speaker) => ({ speaker })), m.maxReplies, true);
+    return msg;
+  }
+
+  /** Who answers, in order. `fresh` = a user message: the reply count starts again. */
+  private enqueue(meetingId: number, turns: Turn[], limit: number, fresh = false): void {
+    const q = this.queue.get(meetingId) ?? [];
+    q.push(...turns.map((t) => ({ ...t, limit, fresh })) as Turn[]);
+    this.queue.set(meetingId, q);
+    void this.run(meetingId);
+  }
+
+  private async run(meetingId: number): Promise<void> {
+    if (this.running.has(meetingId)) return;
+    this.running.add(meetingId);
+    try {
+      for (;;) {
+        const q = this.queue.get(meetingId) ?? [];
+        const next = q.shift() as (Turn & { limit: number; fresh: boolean }) | undefined;
+        if (!next) break;
+        if (next.fresh) this.replies.set(meetingId, 0);
+        const count = this.replies.get(meetingId) ?? 0;
+        if (count >= next.limit) {
+          // Over the limit: drop the rest of this exchange and wait for the user.
+          this.queue.set(meetingId, q.filter((t) => (t as Turn & { fresh: boolean }).fresh));
+          this.post(meetingId, SYSTEM, 'Reply limit reached: write to continue.');
+          continue;
+        }
+        this.replies.set(meetingId, count + 1);
+        await this.turn(meetingId, next, next.limit);
+      }
+    } finally {
+      this.running.delete(meetingId);
+      this.emit('meetingTyping', { meetingId, speaker: null });
+    }
+  }
+
+  private async turn(meetingId: number, turn: Turn, limit: number): Promise<void> {
+    const m = this.meeting(meetingId);
+    const s = this.sessionFor(m, turn.speaker);
+    const last = this.seen.get(s.id) ?? 0;
+    const news = this.t.store.listMeetingMessages(m.id).filter((x) => x.id > last && x.speaker !== turn.speaker).slice(-30);
+    const latest = this.t.store.listMeetingMessages(m.id).at(-1)?.id ?? last;
+    this.seen.set(s.id, latest);
+    const text = [news.length ? `New in the meeting since you last spoke:\n${news.map((x) => `${x.speaker === USER ? 'The user' : x.speaker}: ${x.text}`).join('\n')}` : '',
+      turn.extra ?? '', 'Your turn.'].filter(Boolean).join('\n\n');
+    this.emit('meetingTyping', { meetingId, speaker: turn.speaker });
+    const reply = await this.ask(s.id, text);
+    if (reply.text) {
+      this.post(m.id, turn.speaker, reply.text);
+      const now = this.meeting(m.id);
+      const queued = new Set((this.queue.get(m.id) ?? []).map((t) => t.speaker));
+      const asked = mentions(reply.text, now.participants).filter((n) => n !== turn.speaker && !queued.has(n));
+      if (asked.length && now.status === 'open') {
+        const q = this.queue.get(m.id) ?? [];
+        // Characters asking each other go before the user's later messages.
+        const firstUser = q.findIndex((t) => (t as Turn & { fresh: boolean }).fresh);
+        const add = asked.map((speaker) => ({ speaker, limit, fresh: false }));
+        if (firstUser < 0) q.push(...add); else q.splice(firstUser, 0, ...add);
+        this.queue.set(m.id, q);
+      }
+    } else {
+      this.post(m.id, SYSTEM, `${turn.speaker} can't answer right now: ${reply.error ?? 'no answer'}`);
+    }
+  }
+
+  /** Sends a turn and waits for its end: the last words of the turn, or why there are none. */
+  private ask(sessionId: number, text: string): Promise<{ text: string | null; error?: string }> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => finish(null, 'no answer in 10 minutes'), TURN_LIMIT_MS);
+      const finish = (t: string | null, error?: string) => {
+        clearTimeout(timer);
+        this.waiting.delete(sessionId);
+        this.said.delete(sessionId);
+        resolve({ text: t, error });
+      };
+      this.waiting.set(sessionId, finish);
+      this.t.mgr.send(sessionId, text);
+      // It couldn't start (no account, folder, …): the session says why.
+      const st = this.t.store.getSession(sessionId)?.status;
+      if (this.waiting.has(sessionId) && (st === 'waiting' || st === 'error')) {
+        const why = [...this.t.store.listEvents(sessionId)].reverse().find((e) => e.event.kind === 'error' || e.event.kind === 'note')?.event as { text?: string } | undefined;
+        finish(null, why?.text ?? (st === 'waiting' ? 'its accounts are full' : 'it failed to start'));
+      }
+    });
+  }
+
+  private onEvent(se: StoredEvent): void {
+    const done = this.waiting.get(se.sessionId);
+    if (!done) return;
+    const e = se.event;
+    if (e.kind === 'assistant_text') this.said.set(se.sessionId, e.text);
+    if (e.kind === 'turn_done') {
+      if (e.isError) done(null, e.errorText ?? 'the turn failed');
+      else done(this.said.get(se.sessionId) ?? null, 'it said nothing');
+    }
+  }
+
+  /** The participant's session for this meeting (created on first use). */
+  private sessionFor(m: Meeting, name: string): Session {
+    const found = this.t.store.listSessions(m.projectId).find((s) => s.role === 'meeting' && s.meetingId === m.id && s.character === name);
+    if (found) return found;
+    const ch = this.t.characters().find((c) => c.name === name);
+    const s = this.t.store.createSession({ projectId: m.projectId, character: name, title: `Meeting: ${m.title}`, role: 'meeting',
+      cwd: this.t.project(m.projectId).path, meetingId: m.id, provider: ch?.tool === 'codex' ? 'codex' : 'claude-code' });
+    this.t.mgr.emit('session', s);
+    return s;
+  }
+
+  /** A progress update to start from, written from Crewroom's records. */
+  private updateAsk(projectId: number, name: string): string {
+    const work = timelineText(timeline(this.t.store, projectId, name).slice(0, 5));
+    return `Your update. From Crewroom's records:\n${work || '(no tickets yet)'}\nSay where you are in two or three lines: what's done, what's next, and anything hard, risky or blocking.`;
+  }
+
+  private post(meetingId: number, speaker: string, text: string): MeetingMessage {
+    const msg = this.t.store.addMeetingMessage({ meetingId, speaker, text });
+    this.emit('meetingMessage', msg);
+    return msg;
+  }
+
+  meeting(id: number): Meeting {
+    const m = this.t.store.getMeeting(id);
+    if (!m) throw new Error(`no meeting ${id}`);
+    return m;
+  }
+}
