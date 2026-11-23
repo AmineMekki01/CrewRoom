@@ -24,6 +24,8 @@ export interface Verdict {
   by: string; step: 'review' | 'qa' | 'design'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
   summary?: string; findings?: Finding[]; questions?: string[];
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
+  /** Spec §28: checks the acceptance criteria need that couldn't be run, each with why. */
+  unverified?: string[];
 }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
 export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'designer' | 'chat' | 'meeting';

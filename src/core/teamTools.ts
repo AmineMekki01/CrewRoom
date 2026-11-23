@@ -90,6 +90,7 @@ export const shapes = {
       steps: z.string().optional(), expected: z.string().optional(), actual: z.string().optional(),
     })).optional().describe('QA: every scenario of your test plan and its result (steps/expected/actual for failures)'),
     skipped: z.array(z.object({ name: z.string(), reason: z.string() })).optional().describe('QA: planned checks you did not run, and why'),
+    unverified: z.array(z.string()).optional().describe('Checks the acceptance criteria need that you could not run, even with run_tests, each with why. Never count these as passed'),
     scenarios_passed: z.number().optional().describe('QA: scenarios that passed'),
     scenarios_total: z.number().optional().describe('QA: scenarios you ran'),
   },
@@ -229,16 +230,17 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     verdict?: 'approved' | 'changes_needed'; notes?: string; scenarios_passed?: number; scenarios_total?: number;
     summary?: string; findings?: Finding[]; questions?: string[];
     scenarios?: { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }[]; skipped?: { name: string; reason: string }[];
+    unverified?: string[];
   }) {
     if (ctx.role !== 'reviewer' && ctx.role !== 'qa') return 'Error: only the reviewer or QA of a ticket can submit a review.';
     const scenarios = a.scenarios_total != null ? { passed: a.scenarios_passed ?? 0, total: a.scenarios_total } : undefined;
     if (ctx.role === 'reviewer' && a.summary == null) return 'Error: give a one-line summary, and your findings (or an empty list).';
     try {
       await ctx.team.submitVerdict(ctx, ctx.role === 'reviewer'
-        ? { summary: a.summary, findings: a.findings ?? [], questions: a.questions }
+        ? { summary: a.summary, findings: a.findings ?? [], questions: a.questions, unverified: a.unverified }
         : a.scenarios
-          ? { ok: a.verdict !== 'changes_needed', summary: a.summary ?? a.notes ?? '', results: a.scenarios, skipped: a.skipped }
-          : { ok: a.verdict === 'approved', notes: a.notes ?? '', ...(scenarios ? { scenarios } : {}) });
+          ? { ok: a.verdict !== 'changes_needed', summary: a.summary ?? a.notes ?? '', results: a.scenarios, skipped: a.skipped, unverified: a.unverified }
+          : { ok: a.verdict === 'approved', notes: a.notes ?? '', ...(scenarios ? { scenarios } : {}), unverified: a.unverified });
       return 'Your verdict was posted on the PR. You are done with this ticket.';
     } catch (e) {
       return `Error: ${(e as Error).message}`;
