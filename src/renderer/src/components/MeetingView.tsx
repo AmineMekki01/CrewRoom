@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Character, Meeting, MeetingKind, MeetingMessage } from '../../../shared/types';
 import { Avatar } from './Avatar';
-import { Markdown } from './Markdown';
+import { ChatMessage, DaySeparator } from './ChatMessage';
+import { chatRows } from '../../../shared/chatView';
 import { Composer } from './Composer';
 import { swarm } from '../api';
 
@@ -97,26 +98,28 @@ export function MeetingView({ meetingId, characters }: { meetingId: number; char
 
   return (
     <div className="meeting">
-      <div className="session-head">
-        <span className="title">{meeting.title}</span>
-        <span className="meeting-people">{meeting.participants.map((n) => <span key={n} title={n === meeting.host ? `${n} (host)` : n}><Avatar name={n} /></span>)}</span>
-        <span className={`badge ${ended ? '' : 'warn'}`}>{ended ? 'ended' : meeting.status === 'wrapping' ? 'wrapping up…' : 'in progress'}</span>
+      <div className="meeting-head">
+        <div className="grow">
+          <h1>{meeting.title}</h1>
+          <div className="meeting-people">
+            {meeting.participants.map((n) => <span key={n} className="person"><Avatar name={n} />{n}{n === meeting.host ? <span className="note"> · host</span> : null}</span>)}
+          </div>
+        </div>
+        <span className={`status-pill ${ended ? '' : 'live'}`}><span className={`dot ${ended ? 'idle' : 'working'}`} aria-hidden />{ended ? 'Ended' : meeting.status === 'wrapping' ? 'Wrapping up…' : 'In progress'}</span>
         {!ended && <button onClick={() => run(() => swarm.meetingWrapUp(meeting.id))} disabled={meeting.status === 'wrapping'}>Wrap up</button>}
       </div>
-      <div className="events meeting-log" ref={box}>
-        {messages.length === 0 && <div className="note">Write to the room. Use @{meeting.participants[0]} to ask someone; otherwise {meeting.host} (the host) answers.</div>}
-        {messages.map((m) => m.speaker === 'Crewroom'
-          ? <div key={m.id} className="note event-note">{m.text}</div>
-          : m.speaker === 'you'
-            ? <div key={m.id} className="msg user">{m.text}</div>
-            : (
-              <div key={m.id} className="msg agent meeting-msg">
-                <div className="who"><Avatar name={m.speaker} /> {m.speaker}{m.speaker === meeting.host ? <span className="note"> · host</span> : null}</div>
-                <Markdown text={m.text} />
-              </div>
-            ))}
-        {typing && <div className="note">{typing} is answering…</div>}
-        {ended && meeting.outcome && <Outcome meeting={meeting} characters={characters} onApply={(c) => run(() => swarm.meetingApply(meeting.id, c))} />}
+      <div className="meeting-log" ref={box}>
+        <div className="meeting-thread">
+          {messages.length === 0 && <div className="chat-empty-note">Write to the room. Use @{meeting.participants[0]} to ask someone; otherwise {meeting.host} (the host) answers.</div>}
+          {chatRows(messages.map((m) => ({ ...m, from: m.speaker, to: 'room' })), 'all').map((r) => (r.kind === 'day'
+            ? <DaySeparator key={r.key} label={r.label} />
+            : r.message.from === 'Crewroom'
+              ? <div key={r.message.id} className="cm-event">{r.message.text}</div>
+              : <ChatMessage key={r.message.id} from={r.message.from} to="room" at={r.message.at} text={r.message.text} first={r.first}
+                  tag={r.message.from === meeting.host ? 'host' : undefined} />))}
+          {typing && <div className="cm-typing"><Avatar name={typing} /> {typing} is answering<span className="dots" aria-hidden>…</span></div>}
+          {ended && meeting.outcome && <Outcome meeting={meeting} characters={characters} onApply={(c) => run(() => swarm.meetingApply(meeting.id, c))} />}
+        </div>
       </div>
       {error && <div className="error-row" role="alert">{error}</div>}
       {!ended && <Composer running={false} placeholder={`Message the room, or @${meeting.participants.join(' / @')} (Enter to send)`} onSend={(t) => run(() => swarm.meetingSay(meeting.id, t))} />}
