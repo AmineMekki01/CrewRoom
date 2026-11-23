@@ -83,7 +83,7 @@ describe('characters from the app', async () => {
       [{ name: 'Sa/ra', roles: ['dev'], personality: 'x' }, 'Use letters, digits, spaces, - or _ in the name.'],
       [{ name: 'sara', roles: ['dev'], personality: 'x' }, 'There is already a character called Sara.'],
       [{ name: 'Tom', roles: [], personality: 'x' }, 'Pick at least one role.'],
-      [{ name: 'Tom', roles: ['boss'], personality: 'x' }, 'Unknown role "boss" (use lead, dev, reviewer, qa).'],
+      [{ name: 'Tom', roles: ['boss'], personality: 'x' }, 'Unknown role "boss" (use lead, dev, reviewer, qa, designer).'],
       [{ name: 'Tom', roles: ['dev'], personality: '  ' }, 'Describe the personality in a line or two.'],
     ];
     for (const [input, msg] of bad) expect(() => saveCharacter(dir, input as any)).toThrow(msg);

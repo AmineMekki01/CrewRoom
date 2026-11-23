@@ -72,6 +72,9 @@ const migrations: string[] = [
      speaker TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
    CREATE INDEX meeting_messages_by_meeting ON meeting_messages(meeting_id, id);
    ALTER TABLE sessions ADD COLUMN meeting_id INTEGER;`,
+  `ALTER TABLE tickets ADD COLUMN needs_design INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tickets ADD COLUMN designer TEXT;
+   ALTER TABLE tickets ADD COLUMN design_brief TEXT;`,
 ];
 
 export function openDb(file: string): Db {
