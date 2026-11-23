@@ -130,6 +130,7 @@ export async function crew(o: {
       return f as any;
     },
     opencodeProxy: () => 'http://127.0.0.1:9',
+    opencodeHome: path.join(home, 'opencode'),
   });
   const github = o.github ?? fakeGitHub();
   const apps = new AppRunner();

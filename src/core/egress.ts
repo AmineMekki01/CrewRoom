@@ -38,6 +38,7 @@ export class EgressProxy {
         sock.on('error', () => sock.destroy());
         if (!host || !this.allow(host)) {
           this.denied.push(host);
+          if (this.denied.length > 50) this.denied.shift();
           sock.end(`HTTP/1.1 403 Forbidden\r\n\r\nCrewroom: ${host} isn't an allowed host for agents.\r\n`);
           return;
         }

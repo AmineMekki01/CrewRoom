@@ -12,14 +12,18 @@ process.stdin.on('data', async (d) => {
     const m = JSON.parse(line); log({ method: m.method, params: m.params, result: m.result });
     if (m.id != null && !m.method) { waiting.get(m.id)?.(m.result); continue; }
     const { id, method, params } = m;
+    if (method === 'initialize') log({ method: 'initialize', env: { XDG_DATA_HOME: process.env.XDG_DATA_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, TMPDIR: process.env.TMPDIR, SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } });
     if (method === 'initialize') out({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] } });
     else if (method === 'session/new') out({ id, result: { sessionId: 'ses_new' } });
+    else if (method === 'session/load' && params.sessionId === 'ses_gone') out({ id, error: { code: -32002, message: 'Session not found' } });
     else if (method === 'session/load') { update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD HISTORY' } }); out({ id, result: {} }); }
     else if (method === 'session/set_config_option') out({ id, result: {} });
     else if (method === 'session/cancel') cancel?.();
     else if (method === 'session/prompt') {
       const s = params.sessionId; const text = params.prompt.map((b) => b.text).join('');
+      if (text.includes('ASKDIE')) { ask('session/request_permission', { sessionId: s, toolCall: { toolCallId: 'p2', title: 'read', rawInput: {} }, options: [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'reject', kind: 'reject_once' }] }); setTimeout(() => process.exit(4), 100); continue; }
       if (text.includes('DIE')) process.exit(3);
+      if (text.includes('DEAF')) continue; // never answers, ignores cancel
       if (text.includes('FAIL')) { out({ id, error: { code: -32000, message: 'Authentication required' } }); continue; }
       if (text.includes('SLOW')) { update(s, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working…' } }); cancel = () => out({ id, result: { stopReason: 'cancelled' } }); continue; }
       if (text.includes('ASK')) {

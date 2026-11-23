@@ -254,7 +254,7 @@ export class Accounts {
   }
 
   private defaultDir(provider: Provider): string {
-    if (provider === 'opencode') return path.join(os.homedir(), '.local', 'share', 'opencode');
+    if (provider === 'opencode') return path.join(this.o.home, 'opencode'); // the agents' own OpenCode home (spec §30)
     return provider === 'codex' ? this.o.codexHomeDir ?? path.join(os.homedir(), '.codex') : this.o.terminalDir ?? path.join(os.homedir(), '.claude');
   }
 

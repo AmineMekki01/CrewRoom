@@ -35,9 +35,27 @@ test('the proxy tunnels allowed hosts and refuses the rest', async () => {
   target.close();
 });
 
-test('under the OpenCode profile a process reaches only localhost', () => {
+test('under the OpenCode profile a process reaches only localhost, and writes only its folders and its own OpenCode home', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-'));
-  const probe = `require('net').connect(443, '1.1.1.1').on('connect', () => { console.log('out'); process.exit(0) }).on('error', () => { console.log('blocked'); process.exit(0) })`;
-  const run = (profile: string) => execFileSync('/usr/bin/sandbox-exec', ['-p', profile, process.execPath, '-e', probe], { cwd: dir, timeout: 15000 }).toString().trim();
-  expect(run(opencodeSandboxProfile([dir]))).toBe('blocked');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-home-'));
+  const node = (profile: string, code: string) => execFileSync('/usr/bin/sandbox-exec', ['-p', profile, process.execPath, '-e', code], { cwd: dir, timeout: 15000 }).toString().trim();
+  const net = `require('net').connect(443, '1.1.1.1').on('connect', () => { console.log('out'); process.exit(0) }).on('error', () => { console.log('blocked'); process.exit(0) })`;
+  const write = (f: string) => `try { require('fs').writeFileSync(${JSON.stringify(f)}, 'x'); console.log('wrote') } catch { console.log('blocked') }`;
+  const profile = opencodeSandboxProfile([], home); // a read-only role
+  expect(node(profile, net)).toBe('blocked');
+  expect(node(profile, write(path.join(dir, 'a.txt')))).toBe('blocked');
+  expect(node(profile, write('/private/tmp/crewroom-oc-profile-test'))).toBe('blocked');
+  expect(node(profile, write(path.join(home, 'ok.txt')))).toBe('wrote');
+  expect(node(opencodeSandboxProfile([dir], home), write(path.join(dir, 'a.txt')))).toBe('wrote');
+});
+
+test("the OpenCode profile keeps agents away from the user's OpenCode, ssh keys, local sockets and other tools' tokens", () => {
+  const p = opencodeSandboxProfile([], '/x/agent-home');
+  const h = os.homedir();
+  for (const d of ['.config/opencode', '.local/share/opencode', '.local/state/opencode', '.cache/opencode', '.ssh', '.claude/ide', '.config/gh']) {
+    expect(p).toContain(`(subpath "${path.join(h, d)}")`);
+  }
+  expect(p).toMatch(/\(deny file-read\*/);
+  expect(p).not.toContain('unix-socket');
+  expect(p).not.toContain('/private/tmp');
 });
