@@ -5,30 +5,31 @@ import { Avatar } from './Avatar';
 const LOCAL_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
   { title: 'Planned', statuses: ['planned'] },
   { title: 'Queued', statuses: ['approved'] },
-  { title: 'In progress', statuses: ['in_progress', 'changes_needed'] },
+  { title: 'In progress', statuses: ['in_design', 'in_progress', 'changes_needed'] },
   { title: 'Waiting on you', statuses: ['in_review', 'blocked'] },
   { title: 'Merged', statuses: ['merged'] },
 ];
 const GITHUB_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
   { title: 'Planned', statuses: ['planned'] },
   { title: 'Queued', statuses: ['approved'] },
-  { title: 'In progress', statuses: ['in_progress', 'changes_needed'] },
-  { title: 'Review & QA', statuses: ['in_review', 'in_qa'] },
+  { title: 'In progress', statuses: ['in_design', 'in_progress', 'changes_needed'] },
+  { title: 'Review & QA', statuses: ['in_review', 'in_design_check', 'in_qa'] },
   { title: 'Waiting on you', statuses: ['ready_to_merge', 'blocked'] },
   { title: 'Merged', statuses: ['merged'] },
 ];
 
 const labelFor = (s: TicketStatus, github: boolean): string | undefined =>
-  ({ in_review: github ? 'Review' : 'Ready to merge', in_qa: 'QA', ready_to_merge: 'Ready to merge', blocked: 'Blocked', changes_needed: 'Changes needed' } as Partial<Record<TicketStatus, string>>)[s];
+  ({ in_design: 'Design', in_review: github ? 'Review' : 'Ready to merge', in_design_check: 'Design check', in_qa: 'QA', ready_to_merge: 'Ready to merge', blocked: 'Blocked', changes_needed: 'Changes needed' } as Partial<Record<TicketStatus, string>>)[s];
 
 /** The latest verdict per step, as small ✅/❌ marks. */
 function Verdicts({ t }: { t: Ticket }) {
-  const last = (step: 'review' | 'qa') => [...t.verdicts].reverse().find((v) => v.step === step);
+  const last = (step: 'review' | 'qa' | 'design') => [...t.verdicts].reverse().find((v) => v.step === step);
+  const NAME = { review: ['Review', 'R'], design: ['Design check', 'D'], qa: ['QA', 'QA'] } as const;
   return (
     <>
-      {(['review', 'qa'] as const).map((step) => {
+      {(['review', 'design', 'qa'] as const).map((step) => {
         const v = last(step);
-        return v ? <span key={step} className={`mark ${v.ok ? 'ok' : 'bad'}`} title={`${step === 'review' ? 'Review' : 'QA'} by ${v.by}`}>{step === 'review' ? 'R' : 'QA'} {v.ok ? '✓' : '✗'}</span> : null;
+        return v ? <span key={step} className={`mark ${v.ok ? 'ok' : 'bad'}`} title={`${NAME[step][0]} by ${v.by}`}>{NAME[step][1]} {v.ok ? '✓' : '✗'}</span> : null;
       })}
     </>
   );

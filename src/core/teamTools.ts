@@ -16,6 +16,8 @@ export interface TeamPort {
   askHuman(projectId: number, sessionId: number, from: string, text: string, options?: string[]): number;
   proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal;
   submitVerdict(ctx: ToolCtx, v: VerdictInput): Promise<Ticket>;
+  submitDesignBrief(ctx: ToolCtx, brief: string): Ticket;
+  submitDesignCheck(ctx: ToolCtx, v: { summary: string; findings: Finding[] }): Promise<Ticket>;
   /** Starts the caller's app on its port; resolves with the URL. */
   startApp(ctx: ToolCtx): Promise<string>;
   stopApp(ctx: ToolCtx): void;
@@ -42,10 +44,12 @@ const draftShape = z.object({
   acceptance: z.array(z.string()).describe('Checkable acceptance criteria'),
   dependsOn: z.array(z.string()).describe('Keys of tickets that must be merged first'),
   assignee: z.string().describe('Name of the dev to build it'),
+  needsDesign: z.boolean().optional().describe('True when it adds or changes what users see (screens, flows, wording): the designer writes a brief first and checks the result'),
 });
 
 export const shapes = {
   create_tickets: { tickets: z.array(draftShape) },
+  submit_design_brief: { brief: z.string().describe('Who it is for and the job it does; layout; states (empty, loading, error, long text, small screen); exact wording; how it fits the existing look') },
   list_tickets: {},
   get_ticket: { id: z.number() },
   update_ticket: {
@@ -88,6 +92,10 @@ export const shapes = {
     scenarios_passed: z.number().optional().describe('QA: scenarios that passed'),
     scenarios_total: z.number().optional().describe('QA: scenarios you ran'),
   },
+  submit_design_check: {
+    summary: z.string().describe('One line: does the build match the brief and work for users?'),
+    findings: z.array(z.object({ severity: z.enum(['blocking', 'should_fix', 'nit']), text: z.string() })).describe('Only real findings; empty when none'),
+  },
   start_app: {},
   stop_app: {},
   app_logs: {},
@@ -119,6 +127,7 @@ export const shapes = {
 
 export const describe: Record<keyof typeof shapes, string> = {
   create_tickets: 'Lead only: propose the whole ticket plan at once. The user reviews and approves it before work starts.',
+  submit_design_brief: 'Designer only, while a ticket is in design: the brief the dev builds from. Once.',
   list_tickets: 'List the project tickets with status and assignee.',
   get_ticket: 'Read one ticket in full.',
   update_ticket: 'Set your own ticket to in_review (work committed and tested) or blocked (say why in notes).',
@@ -128,6 +137,7 @@ export const describe: Record<keyof typeof shapes, string> = {
   ask_human: 'Ask the user a question. It goes to their inbox and does not block you: keep working on what you can; the answer arrives as a message.',
   propose_features: 'Lead of an Improve run only: propose the ranked features once. The user picks which to build.',
   submit_review: 'Reviewer or QA only: give your verdict on the ticket\'s PR, once. Crewroom posts it on the PR.',
+  submit_design_check: 'Designer only, during a design check: your verdict on the built design, once. Crewroom posts it on the PR.',
   start_app: 'Start the app from your folder on your own port and get its URL (open it with the browser tools).',
   stop_app: 'Stop your app.',
   app_logs: 'The last lines of your app\'s output (errors, build problems).',
@@ -143,7 +153,7 @@ export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
 
 const ticketLine = (t: Ticket) => `#${t.id} [${t.status}] ${t.title} — ${t.assignee}${t.dependsOn.length ? ` (needs ${t.dependsOn.map((d) => `#${d}`).join(', ')})` : ''}`;
 const ticketText = (t: Ticket) =>
-  `${ticketLine(t)}\n\n${t.spec}\n\nAcceptance criteria:\n${t.acceptance.map((a) => `- ${a}`).join('\n')}${t.notes ? `\n\nNotes: ${t.notes}` : ''}`;
+  `${ticketLine(t)}\n\n${t.spec}\n\nAcceptance criteria:\n${t.acceptance.map((a) => `- ${a}`).join('\n')}${t.designBrief ? `\n\nDesign brief (${t.designer}):\n${t.designBrief}` : ''}${t.notes ? `\n\nNotes: ${t.notes}` : ''}`;
 
 type Handler = (ctx: ToolCtx, args: any) => Promise<string>;
 
@@ -156,6 +166,14 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     if (wrong.length) return `Error: ${wrong.map((t) => t.assignee).join(', ')} can't take dev tickets. Assign to one of: ${devs.join(', ')}.`;
     const made = ctx.team.proposePlan(ctx.projectId, ctx.sessionId, tickets);
     return `Proposed ${made.length} ticket${made.length === 1 ? '' : 's'}. The user will review and approve the plan.\n${made.map(ticketLine).join('\n')}`;
+  },
+  async submit_design_brief(ctx, { brief }: { brief: string }) {
+    try {
+      ctx.team.submitDesignBrief(ctx, brief);
+      return 'Your brief is on the ticket; the dev builds from it. You check the result after the code review.';
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
   },
   async list_tickets(ctx) {
     const all = ctx.team.store.listTickets(ctx.projectId);
@@ -216,6 +234,14 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
           ? { ok: a.verdict !== 'changes_needed', summary: a.summary ?? a.notes ?? '', results: a.scenarios, skipped: a.skipped }
           : { ok: a.verdict === 'approved', notes: a.notes ?? '', ...(scenarios ? { scenarios } : {}) });
       return 'Your verdict was posted on the PR. You are done with this ticket.';
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async submit_design_check(ctx, { summary, findings }: { summary: string; findings: Finding[] }) {
+    try {
+      await ctx.team.submitDesignCheck(ctx, { summary, findings: findings ?? [] });
+      return 'Your design check was posted on the PR. You are done with this ticket.';
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }

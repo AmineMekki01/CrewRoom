@@ -45,11 +45,11 @@ const SEVERITY: Record<Finding['severity'], string> = { blocking: 'Blocking', sh
 const findingLine = (f: Finding) => `**${SEVERITY[f.severity]}**${f.file ? ` · ${f.file}${f.line ? `:${f.line}` : ''}` : ''} — ${f.text}`;
 
 /** Spec §21 review: a verdict line, one line of judgement, findings by severity, then questions. */
-export function reviewBody(name: string, ok: boolean, summary: string, findings: Finding[], questions: string[] = []): string {
+export function reviewBody(name: string, ok: boolean, summary: string, findings: Finding[], questions: string[] = [], head = '🔍 Review'): string {
   const order: Finding['severity'][] = ['blocking', 'should_fix', 'nit'];
   const sorted = [...findings].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));
   return [
-    `🔍 Review by ${name}: ${ok ? '✅ approved' : '❌ changes needed'}`,
+    `${head} by ${name}: ${ok ? '✅ approved' : '❌ changes needed'}`,
     summary.trim(),
     ...(sorted.length ? ['', ...sorted.map(findingLine)] : []),
     ...(questions.length ? ['', '**Questions**', ...questions.map((q) => `- ${q}`)] : []),
@@ -147,7 +147,7 @@ export class Pipeline {
       const forDev = structured ? findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n') || notes : notes;
       return this.fail(updated, from.character, step, forDev);
     }
-    if (step === 'review') return this.startQa(updated, p);
+    if (step === 'review') return this.afterReview(updated, p);
     return this.ready(updated, p);
   }
 
@@ -257,6 +257,8 @@ export class Pipeline {
       const s = team.store.sessionForTicket(t.id, role);
       if (s) team.mgr.close(s.id);
     }
+    // The designer may have two sessions on the ticket (brief, then check).
+    for (const s of team.store.listSessions(t.projectId)) if (s.ticketId === t.id && s.role === 'designer') team.mgr.close(s.id);
     for (const app of ['dev', 'qa', 'review']) team.apps.stop(`${t.id}-${app}`);
     await team.lock(p.id).run(async () => {
       try {
@@ -277,7 +279,7 @@ export class Pipeline {
     const { team } = this;
     if (!t.reviewer) {
       team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `No character has the reviewer role, so #${t.id} skipped review.` });
-      await this.startQa(t, p);
+      await this.afterReview(t, p);
       return;
     }
     const wt = reviewWorktree(this.o.home, t);
@@ -297,6 +299,38 @@ export class Pipeline {
     } catch (e) {
       team.blockTicket(t.id, `Couldn't start the reviewer ${t.reviewer}: ${(e as Error).message}`);
     }
+  }
+
+  /** Spec §27: after the code review, work users see goes to its designer (when there is one), then QA. */
+  private async afterReview(t: Ticket, p: Project): Promise<Ticket> {
+    const { team } = this;
+    const designer = t.needsDesign ? team.designerFor(t) : null;
+    if (!designer) return this.startQa(t, p);
+    const updated = team.store.updateTicket(t.id, { status: 'in_design_check', designer });
+    team.emit('ticket', updated);
+    try {
+      team.mgr.start({ projectId: p.id, character: designer, role: 'designer', ticketId: t.id, cwd: t.worktree!,
+        title: `Design check #${t.id} ${t.title}`, prompt: `Check the design of PR #${t.pr} for ticket #${t.id}: ${t.title}` });
+    } catch (e) {
+      team.blockTicket(t.id, `Couldn't start the designer ${designer}: ${(e as Error).message}`);
+    }
+    return team.store.getTicket(t.id)!;
+  }
+
+  /** The designer's check: posted on the PR; a blocking finding sends the ticket back, otherwise QA starts. */
+  async designVerdict(ticketId: number, from: { sessionId: number; character: string }, v: { summary: string; findings: Finding[] }): Promise<Ticket> {
+    const { team } = this;
+    const t = team.store.getTicket(ticketId)!;
+    if (t.status !== 'in_design_check') throw new Error(`#${t.id} isn't waiting for a design check right now.`);
+    const p = team.store.getProject(t.projectId)!;
+    const ok = !v.findings.some((f) => f.severity === 'blocking');
+    await team.github.comment(p.path, t.pr!, reviewBody(from.character, ok, v.summary, v.findings, [], '🎨 Design check')).catch((e) =>
+      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s design check on PR #${t.pr}: ${(e as Error).message}` }));
+    const record: Verdict = { by: from.character, step: 'design', ok, notes: v.summary, summary: v.summary, findings: v.findings, at: Date.now() };
+    const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
+    team.mgr.close(from.sessionId);
+    if (!ok) return this.fail(updated, from.character, 'design', v.findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n'));
+    return this.startQa(updated, p);
   }
 
   private async startQa(t: Ticket, p: Project): Promise<Ticket> {
@@ -343,21 +377,22 @@ export class Pipeline {
     return updated;
   }
 
-  private fail(t: Ticket, by: string, step: 'review' | 'qa', notes: string): Ticket {
+  private fail(t: Ticket, by: string, step: 'review' | 'qa' | 'design', notes: string): Ticket {
+    const label = { review: 'Review', qa: 'QA', design: 'Design check' }[step];
     const { team } = this;
     const failures = t.failures + 1;
     team.store.updateTicket(t.id, { failures });
     if (failures >= FAILURE_LIMIT) {
-      team.blockTicket(t.id, `#${t.id} failed review or QA ${FAILURE_LIMIT} times. Last notes: ${notes}`);
+      team.blockTicket(t.id, `#${t.id} failed review, design check or QA ${FAILURE_LIMIT} times. Last notes: ${notes}`);
       return team.store.getTicket(t.id)!;
     }
     // A new round: the dev runs the app and takes proof again.
-    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `${step === 'review' ? 'Review' : 'QA'} by ${by}: ${notes}`, round: t.round + 1 });
+    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `${label} by ${by}: ${notes}`, round: t.round + 1 });
     team.emit('ticket', updated);
     const dev = team.store.sessionForTicket(t.id);
     if (dev) {
       team.mgr.close(dev.id); // reopens for the new round, so its browser saves proof to the new round's folder
-      team.mgr.deliver(dev.id, by, `${step === 'review' ? 'Review' : 'QA'} by ${by} asked for changes: ${notes}. ` +
+      team.mgr.deliver(dev.id, by, `${label} by ${by} asked for changes: ${notes}. ` +
         'Fix them, commit, then call update_ticket with in_review.', { wake: true });
     }
     return updated;

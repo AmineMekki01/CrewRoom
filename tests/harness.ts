@@ -50,9 +50,11 @@ export interface Fake { opts: ClaudeSessionOpts; send: ReturnType<typeof vi.fn>;
 
 /** A real store, session manager and team on a real git repo, with fake agent sessions. */
 /** Who a fake session is, from the personality line every prompt starts with. */
-const WHO: Record<string, string> = { 'Lea plans': 'Lea', 'Amine builds': 'Amine', 'Nora builds': 'Nora', 'Kai tests': 'Kai' };
+const WHO: Record<string, string> = { 'Lea plans': 'Lea', 'Amine builds': 'Amine', 'Nora builds': 'Nora', 'Kai tests': 'Kai', 'Maya designs': 'Maya' };
 export async function crew(o: {
   github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null; codexCharacter?: boolean;
+  /** Adds Maya, a designer. */
+  designer?: boolean;
   /** Fake sessions answer by themselves: the reply for (character, message), null = the turn fails. */
   autoReply?: (character: string, text: string) => string | null | Promise<string | null>;
 } = {}) {
@@ -69,6 +71,7 @@ export async function crew(o: {
   fs.writeFileSync(path.join(chars, 'Amine.md'), '---\nname: Amine\nroles: [dev]\n---\nAmine builds.');
   fs.writeFileSync(path.join(chars, 'Nora.md'), '---\nname: Nora\nroles: [dev, qa]\n---\nNora builds.');
   fs.writeFileSync(path.join(chars, 'Kai.md'), '---\nname: Kai\nroles: [qa]\n---\nKai tests thoroughly.');
+  if (o.designer) fs.writeFileSync(path.join(chars, 'Maya.md'), '---\nname: Maya\nroles: [designer]\n---\nMaya designs the product.');
   if (o.codexCharacter) fs.writeFileSync(path.join(chars, 'Lina.md'), '---\nname: Lina\ntool: codex\nroles: [dev, lead]\n---\nLina is quick.');
   /** Codex sessions opened (a fake: no Codex runs in tests). */
   const codexOpened: { opts: import('../src/core/codexSession').CodexSessionOpts; send: any; interrupt: any; close: any }[] = [];

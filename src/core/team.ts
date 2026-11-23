@@ -10,7 +10,7 @@ import { timeline, timelineText } from './timeline';
 import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
-import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
+import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type Finding, type VerdictInput } from './pipeline';
 import { buildSystemPrompt, readAgentsMd } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
@@ -30,16 +30,16 @@ const MAX_SLOTS = 50;
 const NO_CROSS_SESSION = ['SendMessage', 'ListAgents', 'mcp__plugin_playwright_playwright', 'mcp__playwright__browser_run_code_unsafe'];
 const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_SESSION];
 // Tickets holding a port and worktree.
-const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa', 'ready_to_merge', 'blocked'];
-// Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work).
-const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_qa'];
+const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge', 'blocked'];
+// Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work; §27: design).
+const BUSY: Ticket['status'][] = ['in_design', 'in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa'];
 // Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
 // ponytail: browser found once per app run (see Team's constructor); restart Crewroom after installing one.
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
 /** Tickets with a branch whose work isn't merged yet. */
-const OPEN_WORK: Ticket['status'][] = ['in_progress', 'changes_needed', 'blocked', 'in_review', 'in_qa', 'ready_to_merge'];
+const OPEN_WORK: Ticket['status'][] = ['in_progress', 'changes_needed', 'blocked', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge'];
 const ACCOUNTS_FULL = /^All (Claude|Codex) accounts are at their cap/;
 const BROADCAST = 'all';
 
@@ -58,7 +58,7 @@ const issueBody = (t: Ticket) =>
 
 const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '') || 'ticket';
 
-type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee'>>;
+type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign'>>;
 
 /**
  * The team orchestrator: plan runs, approval, the scheduler, worktrees and local merge.
@@ -688,7 +688,7 @@ export class Team extends EventEmitter implements TeamPort {
     if (!t || t.projectId !== ctx.projectId) throw new Error(`no ticket #${ticketId} in this project.`);
     if (t.status === 'merged') throw new Error(`#${ticketId} is merged; talk about it here instead.`);
     if (t.status === 'planned') throw new Error(`#${ticketId} isn't approved yet; nothing is working on it.`);
-    const stage = { in_review: 'in review', in_qa: 'in QA', ready_to_merge: 'ready to merge' }[t.status as string];
+    const stage = { in_review: 'in review', in_design_check: 'in its design check', in_qa: 'in QA', ready_to_merge: 'ready to merge' }[t.status as string];
     if (stage) throw new Error(`#${ticketId} is ${stage}; changes now would skip the review. Suggest the user sends it after the verdict, or a new ticket.`);
     // Only the user's own request: the chat also reads files and histories that could try to steer it.
     const lastIn = [...this.store.listEvents(ctx.sessionId)].reverse().find((e) => e.event.kind === 'user_text' || e.event.kind === 'message_in');
@@ -951,7 +951,8 @@ export class Team extends EventEmitter implements TeamPort {
     const canProve = !!p.devCommand && !!this.browser && (s.role !== 'dev' || !!p.githubRepo);
     const memory = this.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd });
+    const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, designers });
     const mcpServers = { crew: crewServer(ctx) };
     // Codex reaches the same crew tools over the local MCP server (spec §24).
     const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
@@ -979,6 +980,14 @@ export class Team extends EventEmitter implements TeamPort {
         systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, chat }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
       };
+    }
+    if (s.role === 'designer') {
+      // The check looks at this round's screenshots from the dev and the reviewer.
+      const dirs = ticket?.status === 'in_design_check' ? (['dev', 'review'] as const).map((r) => evidenceDir(this.o.home, ticket, r)).filter((d) => fs.existsSync(d)) : [];
+      const shots = dirs.flatMap((d) => listProof(d)).filter((x) => x.kind === 'image').map((x) => `- ${x.local}`);
+      const seen = shots.length ? `\n\n## Screenshots of this round\n${shots.join('\n')}` : dirs.length || ticket?.status === 'in_design_check' ? '\n\n## Screenshots of this round\n(none: judge from the code and say what you could not see)' : '';
+      return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt + seen, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        additionalDirectories: dirs, codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
@@ -1062,7 +1071,11 @@ export class Team extends EventEmitter implements TeamPort {
   private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
     // Never a chat: only the user talks there (spec §25), so teammates and the loop guard reach work sessions.
     const mine = this.store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.role !== 'meeting');
-    return mine.find((s) => ticketId != null && s.ticketId === ticketId) ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
+    // On a ticket, the session for its current stage: someone who both designs and builds gets messages in their dev work.
+    const status = ticketId != null ? this.store.getTicket(ticketId)?.status : undefined;
+    const designing = status === 'in_design' || status === 'in_design_check';
+    const onTicket = mine.filter((s) => ticketId != null && s.ticketId === ticketId);
+    return onTicket.find((s) => (s.role === 'designer') === designing) ?? onTicket[0] ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
   }
 
   private hasActiveWork(s: Session): boolean {
@@ -1073,10 +1086,12 @@ export class Team extends EventEmitter implements TeamPort {
   /** A reviewer or QA ended its turn while its ticket still waits on it: tell the user what it said. */
   private checkVerdictGiven(s: Session): void {
     const t = this.store.getTicket(s.ticketId!);
-    if (!t || t.status !== (s.role === 'reviewer' ? 'in_review' : 'in_qa')) return;
+    const waiting = { reviewer: ['in_review'], qa: ['in_qa'], designer: ['in_design', 'in_design_check'] }[s.role as 'reviewer'] ?? [];
+    if (!t || !waiting.includes(t.status)) return;
+    const what = t.status === 'in_design' ? 'a design brief' : 'a verdict';
     const said = (this.lastSaid.get(s.id) ?? '').trim().slice(0, 600);
     this.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id, sessionIds: [s.id],
-      text: `${s.character} stopped without a verdict on #${t.id}${said ? `: "${said}"` : '.'} Open the session to answer, or message them.` });
+      text: `${s.character} stopped without ${what} on #${t.id}${said ? `: "${said}"` : '.'} Open the session to answer, or message them.` });
   }
 
   /** Titles of features proposed before and not picked, so ideation doesn't repeat them blindly. */
@@ -1139,7 +1154,7 @@ export class Team extends EventEmitter implements TeamPort {
         this.chatTimers.set(s.id, setTimeout(() => { this.chatTimers.delete(s.id); void this.learnFromChat(s.id); }, this.chatQuietMs));
       }
       if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
-      if ((s?.role === 'reviewer' || s?.role === 'qa') && s.ticketId != null) this.checkVerdictGiven(s);
+      if ((s?.role === 'reviewer' || s?.role === 'qa' || s?.role === 'designer') && s.ticketId != null) this.checkVerdictGiven(s);
       return;
     }
     const isWork = e.kind === 'tool_call' && WORK_TOOLS.has(e.name);
@@ -1167,6 +1182,11 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   private async startTicket(p: Project, t: Ticket, tickets: Ticket[]): Promise<void> {
+    // Spec §27: work users will see gets the designer's brief first (when there is a designer).
+    if (t.needsDesign && !t.designBrief) {
+      const designer = this.designerFor(t);
+      if (designer) { this.startDesign(p, t, designer); return; }
+    }
     const used = new Set(tickets.filter((x) => x.port != null && ACTIVE.includes(x.status)).map((x) => (x.port! - PORT_BASE) / PORT_STEP));
     let slot = 0;
     while (used.has(slot) && slot < MAX_SLOTS) slot++;
@@ -1188,6 +1208,45 @@ export class Team extends EventEmitter implements TeamPort {
     } catch (e) {
       this.blockTicket(t.id, `Could not start ${t.assignee}: ${(e as Error).message}`);
     }
+  }
+
+  /** The ticket's designer if still available, else the designer with the fewest open design tickets; ties by name. */
+  /** @internal */
+  designerFor(t: Ticket): string | null {
+    const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
+    if (t.designer && designers.includes(t.designer)) return t.designer;
+    const load = (n: string) => this.store.listTickets(t.projectId).filter((x) => x.designer === n && x.status !== 'merged').length;
+    // Someone other than the dev when possible: a second pair of eyes, and the dev's own messages stay with their work.
+    const others = designers.filter((n) => n !== t.assignee);
+    return (others.length ? others : designers).sort((a, b) => load(a) - load(b) || a.localeCompare(b))[0] ?? null;
+  }
+
+  private startDesign(p: Project, t: Ticket, designer: string): void {
+    this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_design', designer }));
+    try {
+      this.mgr.start({ projectId: p.id, character: designer, role: 'designer', ticketId: t.id, cwd: p.path,
+        title: `Design #${t.id} ${t.title}`, prompt: `Write the design brief for ticket #${t.id}: ${t.title}` });
+    } catch (e) {
+      this.blockTicket(t.id, `Could not start the designer ${designer}: ${(e as Error).message}`);
+    }
+  }
+
+  /** Spec §27: the designer's check of the built work. */
+  submitDesignCheck(ctx: ToolCtx, v: { summary: string; findings: Finding[] }): Promise<Ticket> {
+    if (ctx.role !== 'designer' || ctx.ticketId == null) return Promise.reject(new Error('only the designer of a ticket checks its design.'));
+    return this.pipeline.designVerdict(ctx.ticketId, { sessionId: ctx.sessionId, character: ctx.character }, v);
+  }
+
+  /** Spec §27: the designer's brief. The ticket goes back to the queue and its dev starts from the brief. */
+  submitDesignBrief(ctx: ToolCtx, brief: string): Ticket {
+    const t = ctx.ticketId != null ? this.store.getTicket(ctx.ticketId) : undefined;
+    if (ctx.role !== 'designer' || !t || t.status !== 'in_design') throw new Error('only the designer of a ticket in design writes its brief.');
+    if (!brief.trim()) throw new Error('the brief is empty.');
+    const updated = this.store.updateTicket(t.id, { designBrief: brief.trim().slice(0, 8000), status: 'approved' });
+    this.emit('ticket', updated);
+    this.mgr.close(ctx.sessionId);
+    void this.tick(t.projectId);
+    return updated;
   }
 
   private roster(projectId: number) {

@@ -60,7 +60,7 @@ export function ensureDefaultCharacter(dir: string): void {
   fs.writeFileSync(path.join(dir, 'Amine.md'), DEFAULT_AMINE);
 }
 
-const ROLES = ['lead', 'dev', 'reviewer', 'qa'];
+const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer'];
 
 /** A character as edited in Settings (spec §23). */
 export interface CharacterInput {
