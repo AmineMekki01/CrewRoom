@@ -676,7 +676,8 @@ describe('the crew learns at merge', () => {
   test('a merged ticket teaches the crew, once', async () => {
     const c = await ghCrew();
     const t = await c.done();
-    await c.team.userMessage(c.projectId, 'Amine', 'Please keep it to one file.', 'nudge');
+    const work = c.store.listSessions(c.projectId).find((s) => s.ticketId === t.id && s.role === 'dev')!;
+    await c.team.userMessage(c.projectId, 'Amine', 'Please keep it to one file.', 'nudge', { sessionId: work.id });
     c.complete.mockResolvedValue(learned);
     await c.team.pipeline.closeOut(t.id);
     await c.team.pipeline.closeOut(t.id);

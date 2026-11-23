@@ -527,3 +527,44 @@ describe('chat tools', async () => {
     expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: 9999, text: 'x' })).toBe('Error: no ticket #9999 in this project.');
   });
 });
+
+describe('Team chat and chats', () => {
+  test("a Team chat message goes to the character's chat and the answer shows in Team chat", async () => {
+    const c = await crew();
+    const { amine } = await c.twoDevs();
+    await c.team.userMessage(c.projectId, 'Amine', 'What did you do?', 'nudge');
+    expect(amine.send).not.toHaveBeenCalledWith('What did you do?');
+    const chat = c.store.listSessions(c.projectId).find((s) => s.role === 'chat' && s.character === 'Amine')!;
+    const f = c.opened.find((o) => o.opts.cwd === c.proj && o.opts.systemPromptAppend.includes('## Your work'))!;
+    expect(f.send).toHaveBeenCalledWith('What did you do?');
+    f.opts.onEvent({ kind: 'assistant_text', text: 'Let me check.' });
+    f.opts.onEvent({ kind: 'assistant_text', text: 'I built the word count (#1, PR #10).' });
+    f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
+    const replies = c.store.listMessages(c.projectId).filter((m) => m.from === 'Amine' && m.to === 'you');
+    expect(replies.map((m) => m.text)).toEqual(['I built the word count (#1, PR #10).']);
+    expect(c.store.listMessages(c.projectId).find((m) => m.from === 'you')!.ticketId).toBeNull();
+    expect(chat).toBeDefined();
+  });
+
+  test('send to ticket reaches the live work session', async () => {
+    const c = await crew();
+    const { a, amine } = await c.twoDevs();
+    const work = c.store.listSessions(c.projectId).find((s) => s.ticketId === a.id && s.role === 'dev')!;
+    await c.team.userMessage(c.projectId, 'Amine', 'Use the theme grey.', 'nudge', { sessionId: work.id });
+    expect(amine.send).toHaveBeenLastCalledWith('Use the theme grey.');
+    expect(c.store.listMessages(c.projectId).at(-1)!.ticketId).toBe(a.id);
+  });
+
+  test('a session whose folder is gone says so instead of failing silently', async () => {
+    const c = await crew();
+    const { a } = await c.twoDevs();
+    const work = c.store.listSessions(c.projectId).find((s) => s.ticketId === a.id && s.role === 'dev')!;
+    c.mgr.close(work.id);
+    c.store.updateTicket(a.id, { status: 'merged', worktree: null });
+    fs.rmSync(work.cwd!, { recursive: true, force: true });
+    c.mgr.send(work.id, 'still there?');
+    expect(c.store.getSession(work.id)!.status).toBe('error');
+    expect(c.store.listEvents(work.id).at(-1)!.event).toEqual({ kind: 'error', text: "This session's folder is gone (its ticket was merged or removed). Talk to Amine in their chat instead." });
+    expect(c.store.openInbox(c.projectId).some((i) => i.text.startsWith("Amine's session can't open:"))).toBe(true);
+  });
+});
