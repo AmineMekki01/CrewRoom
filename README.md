@@ -146,6 +146,12 @@ right place. Agent chat never notifies.
   want to change something they're building, they pass it to that work. One chat per day; the next day's starts
   with the end of the last. What you tell them there feeds the crew's memory.
 
+**OpenCode.** A character's tool (main or backup) can be `opencode`, with any model OpenCode offers on your sign-in
+(`opencode auth login`), including its free ones. Crewroom drives `opencode acp`. The whole OpenCode process runs in a
+macOS sandbox that writes only the agent's own folders, and it reaches the network only through Crewroom's proxy,
+which lets model providers and package registries through and never GitHub, so an OpenCode agent can't push. There
+are no usage caps for OpenCode: Settings shows the cost per turn instead. **Take over** opens `opencode --session`.
+
 **Running tests.** Agents' shells are sandboxed and can't open ports or launch browsers, so devs, reviewers and QA
 run package.json scripts (tests, e2e, builds) with `run_tests`: Crewroom runs them in the app sandbox, where browsers
 and dev servers work, and returns the result. A server an agent left running on its ticket's port is stopped before
