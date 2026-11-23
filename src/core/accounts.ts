@@ -181,6 +181,13 @@ export class Accounts {
       if (a.provider === 'opencode' || (a.provider === 'claude-code' && !infoOf)) return;
       try {
         const i = a.provider === 'codex' ? codexInfo(this.dirOf(a)) : await infoOf!(a.configDir);
+        const now = this.get(a.id)!;
+        // The terminal login follows whatever the terminal is signed in to: if that changed, stop using it silently.
+        if (now.configDir == null && now.email && i.email && i.email !== now.email) {
+          this.switched.set(a.id, { from: now.email, to: i.email });
+          this.update(a.id, { email: i.email, plan: i.plan || null, enabled: false });
+          return;
+        }
         this.update(a.id, { email: i.email || null, plan: i.plan || null });
       } catch (e) {
         console.error(`accounts: ${a.label} isn't logged in yet:`, (e as Error).message);
@@ -188,10 +195,29 @@ export class Accounts {
     }));
   }
 
-  /** Reads the usage of every account every `everyMs`. Returns a stop function. */
+  /** Terminal logins whose account changed under them (this run), for the notice. */
+  private switched = new Map<number, { from: string; to: string }>();
+
+  /** Why an account needs attention, or null: its terminal login changed, or another enabled account shares its login. */
+  notice(id: number): string | null {
+    const a = this.get(id);
+    if (!a) return null;
+    const s = this.switched.get(id);
+    if (s && !a.enabled) {
+      return `Your terminal switched from ${s.from} to ${s.to}, and this account follows the terminal: switched off. Add ${s.from} as its own account so agents never depend on the terminal.`;
+    }
+    const twin = a.enabled && a.email ? this.list(a.provider).find((x) => x.id !== a.id && x.enabled && x.email === a.email) : undefined;
+    return twin ? `Same login as ${twin.label} (${a.email}): they share one usage limit. Turn one off, or sign it in to another account.` : null;
+  }
+
+  /** Reads the usage of every account every `everyMs` (and checks the terminal logins). Returns a stop function. */
   startPolling(everyMs = 120_000): () => void {
-    void this.refresh();
-    const t = setInterval(() => void this.refresh(), everyMs);
+    const tick = () => {
+      void this.refresh();
+      for (const a of this.list()) if (a.configDir == null) void this.refreshInfo(a.id);
+    };
+    tick();
+    const t = setInterval(tick, everyMs);
     return () => clearInterval(t);
   }
 
