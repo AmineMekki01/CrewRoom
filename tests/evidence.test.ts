@@ -109,6 +109,8 @@ describe('proof that is easy to read', () => {
     const { execFileSync } = await import('node:child_process');
     execFileSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:d=6:r=20', '-f', 'lavfi', '-i', 'testsrc=s=160x120:d=1:r=20',
       '-filter_complex', '[0][1]concat=n=2', '-c:v', 'libvpx', path.join(d, 'video-1.webm')]);
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(path.join(d, 'video-1.webm'), old, old); // finished a while ago
     await shortenVideos(d);
     expect(fs.readdirSync(d)).toEqual(['video-1-short.webm']);
     const secs = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path.join(d, 'video-1-short.webm')]).toString());
@@ -116,4 +118,28 @@ describe('proof that is easy to read', () => {
     await shortenVideos(d); // never twice
     expect(fs.readdirSync(d)).toEqual(['video-1-short.webm']);
   }, 60000);
+});
+
+describe('proof: review fixes', () => {
+  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
+  test('a video still being written is left alone', async () => {
+    const { shortenVideos, findFfmpeg } = await import('../src/core/evidence');
+    const ff = await findFfmpeg();
+    if (!ff) return;
+    const d = dir();
+    const { execFileSync } = await import('node:child_process');
+    execFileSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:d=6:r=20', '-c:v', 'libvpx', path.join(d, 'video-1.webm')]);
+    await shortenVideos(d); // just written: Playwright may still be recording it
+    expect(fs.readdirSync(d)).toEqual(['video-1.webm']);
+  });
+
+  test('failed requests (a missing favicon, an expected 401) are not app errors', async () => {
+    const { consoleErrors } = await import('../src/core/evidence');
+    const d = dir();
+    fs.writeFileSync(path.join(d, 'console-1.log'), [
+      '[  5ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:4100/favicon.ico:0',
+      '[  9ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://localhost:4100/api/login:0',
+    ].join('\n'));
+    expect(consoleErrors(d)).toEqual([]);
+  });
 });
