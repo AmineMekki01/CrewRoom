@@ -26,7 +26,7 @@ export interface Verdict {
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
 }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
-export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'chat';
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'chat' | 'meeting';
 
 export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
 
@@ -68,7 +68,7 @@ export interface Ticket {
   createdAt: number;
   updatedAt: number;
   /** Where a planned ticket came from: the lead's plan, or a chat (spec §25). */
-  origin: 'plan' | 'chat';
+  origin: 'plan' | 'chat' | 'meeting';
 }
 
 /** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
@@ -95,6 +95,8 @@ export interface Session {
   accountId: number | null;
   /** Chats (spec §25): the last event already read for memory notes. */
   learnedEvent: number;
+  /** Meeting sessions (spec §26): the meeting they speak in. */
+  meetingId: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -192,6 +194,16 @@ export interface SwarmApi {
   characterTimeline(projectId: number, name: string): Promise<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>;
   /** Today's chat with a character in this project (created when missing). */
   characterChat(projectId: number, name: string, create?: boolean): Promise<Session | null>;
+  /** Meetings (spec §26). */
+  listMeetings(projectId: number): Promise<Meeting[]>;
+  getMeeting(id: number): Promise<{ meeting: Meeting; messages: MeetingMessage[]; busy: boolean }>;
+  startMeeting(projectId: number, o: { title: string; kind: MeetingKind; participants: string[]; host?: string; maxReplies?: number }): Promise<Meeting>;
+  meetingSay(id: number, text: string): Promise<MeetingMessage>;
+  meetingWrapUp(id: number): Promise<Meeting>;
+  meetingApply(id: number, choice: { tickets: number[]; plan: boolean; decisions: boolean; help: number[] }): Promise<Meeting>;
+  onMeeting(cb: (m: Meeting) => void): Unsubscribe;
+  onMeetingMessage(cb: (m: MeetingMessage) => void): Unsubscribe;
+  onMeetingTyping(cb: (t: { meetingId: number; speaker: string | null }) => void): Unsubscribe;
   /** Open tickets whose branches change the same files (spec §25). */
   overlaps(projectId: number): Promise<{ ticketId: number; with: number; files: string[] }[]>;
   /** The models each tool offers, as the tool names them (no tokens; cached for the app run). */
@@ -293,3 +305,13 @@ export interface TimelineItem {
 
 /** A model a tool offers, as the tool names it (Settings → Characters). value '' = the tool's default. */
 export interface ModelChoice { value: string; name: string; description: string; more: boolean }
+
+/** Spec §26: a meeting the user holds with some characters. */
+export type MeetingKind = 'progress' | 'discuss' | 'audit' | 'free';
+export interface MeetingAction { kind: 'ticket' | 'help'; title: string; detail: string; assignee?: string; helper?: string; ticket?: number }
+export interface MeetingOutcome { summary: string; decisions: string[]; openQuestions: string[]; actions: MeetingAction[] }
+export interface Meeting {
+  id: number; projectId: number; title: string; kind: MeetingKind; host: string; participants: string[]; maxReplies: number;
+  status: 'open' | 'wrapping' | 'ended'; outcome: MeetingOutcome | null; applied: string[]; createdAt: number; endedAt: number | null;
+}
+export interface MeetingMessage { id: number; meetingId: number; speaker: string; text: string; at: number }
