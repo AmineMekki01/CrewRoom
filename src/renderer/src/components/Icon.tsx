@@ -14,6 +14,8 @@ const PATHS: Record<string, string> = {
   back: 'm15 6-6 6 6 6',
   close: 'M6 6l12 12M18 6 6 18',
   menu: 'M4 7h16M4 12h16M4 17h16',
+  accounts: 'M3 8h15v8H3zM18 10.5h2.5v3H18M6 11v2',
+  warning: 'M12 4 2.5 20h19zM12 10v4M12 17v.5',
 };
 
 export function Icon({ name, size = 18 }: { name: keyof typeof PATHS | string; size?: number }) {

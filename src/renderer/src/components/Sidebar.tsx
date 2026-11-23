@@ -31,7 +31,7 @@ export function Sidebar(p: {
 }) {
   const here = placeOf(p.view);
   return (
-    <nav className={`sidebar ${p.open ? 'open' : ''}`} aria-label="Main" onClick={(e) => { if ((e.target as HTMLElement).closest('button')) p.onNavigate(); }}>
+    <nav id="main-nav" className={`sidebar ${p.open ? 'open' : ''}`} aria-label="Main" onClick={(e) => { if ((e.target as HTMLElement).closest('button')) p.onNavigate(); }}>
       {p.hasProject && PLACES.map((x) => (
         <button key={x.id} className={`nav-item ${here === x.id ? 'on' : ''}`} aria-current={here === x.id ? 'page' : undefined} onClick={() => p.onPlace(x.id)} title={x.label}>
           <Icon name={x.id} /><span className="nav-text">{x.label}</span>
@@ -45,7 +45,7 @@ export function Sidebar(p: {
         const st = p.status[c.name];
         return (
           <button key={c.name} className={`crew-link ${p.view === 'character' && p.characterName === c.name ? 'on' : ''}`} disabled={!p.hasProject}
-            title={c.unsupported ? `${c.name}: ${c.tool} isn't available yet` : `${c.name}: ${st?.doing ?? 'Free'}`} onClick={() => p.onCharacter(c.name)}>
+            title={!p.hasProject ? `${c.name}: pick a project first` : c.unsupported ? `${c.name}: ${c.tool} isn't available yet` : `${c.name}: ${st?.doing ?? 'Free'}`} onClick={() => p.onCharacter(c.name)}>
             <Avatar name={c.name} />
             <span className="crew-link-text"><span>{c.name}</span><span className="note">{c.unsupported ? c.tool : st?.doing ?? c.roles.join(', ')}</span></span>
             <span className={`dot ${st?.state ?? 'idle'}`} aria-hidden />
@@ -53,9 +53,17 @@ export function Sidebar(p: {
         );
       })}
       {p.characterErrors.map((e) => <div key={e.file} className="char-error">{e.file.split(/[\\/]/).pop()}: {e.message}</div>)}
+      {p.characterErrors.length > 0 && (
+        <button className="nav-item rail-only rail-warn" title={p.characterErrors.map((e) => `${e.file.split(/[\\/]/).pop()}: ${e.message}`).join('\n')}
+          aria-label={`${p.characterErrors.length} character file${p.characterErrors.length === 1 ? ' has' : 's have'} a problem`} onClick={() => p.onPlace('crew')}><Icon name="warning" /></button>
+      )}
 
       <div className="nav-spacer" />
       <div className="nav-label">Accounts</div>
+      <button className="nav-item rail-only" title="Accounts" aria-label="Accounts" onClick={p.onAccounts}>
+        <Icon name="accounts" />
+        {p.accounts.some((a) => a.enabled && Math.max(a.usage?.fiveHour ?? 0, a.usage?.weekly ?? 0) >= a.cap) && <span className="rail-dot" aria-label="An account is at its cap" />}
+      </button>
       {p.accounts.map((a) => {
         const used = Math.max(a.usage?.fiveHour ?? 0, a.usage?.weekly ?? 0);
         return (
