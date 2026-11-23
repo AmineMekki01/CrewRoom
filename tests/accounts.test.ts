@@ -171,3 +171,13 @@ test('refreshing a Codex account reads its logs', async () => {
   expect(accounts.usage(x.id)!.fiveHour).toBe(93);
   expect(accounts.overCap(x.id)).toBe(true);
 });
+
+test("a Codex account's email and plan come from its login file", async () => {
+  const { codexInfo } = await import('../src/core/accounts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxi-'));
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const idToken = `${b64({ alg: 'none' })}.${b64({ email: 'me@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } })}.sig`;
+  fs.writeFileSync(path.join(dir, 'auth.json'), JSON.stringify({ tokens: { id_token: idToken } }));
+  expect(codexInfo(dir)).toEqual({ email: 'me@example.com', plan: 'plus' });
+  expect(() => codexInfo(fs.mkdtempSync(path.join(os.tmpdir(), 'cxi-')))).toThrow('Not logged in to Codex yet.');
+});

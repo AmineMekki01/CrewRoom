@@ -76,6 +76,20 @@ export function codexUsage(codexHome: string): Usage {
   return empty;
 }
 
+/** Email and plan of a Codex login, read from its login file (no network, no tokens used or shown). */
+export function codexInfo(codexHome: string): { email: string; plan: string } {
+  let idToken: unknown;
+  try {
+    idToken = (JSON.parse(fs.readFileSync(path.join(codexHome, 'auth.json'), 'utf8')) as { tokens?: { id_token?: unknown } }).tokens?.id_token;
+  } catch {
+    throw new Error('Not logged in to Codex yet.');
+  }
+  if (typeof idToken !== 'string' || idToken.split('.').length !== 3) throw new Error('Not logged in to Codex yet.');
+  const claims = JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+  const auth = (claims['https://api.openai.com/auth'] ?? {}) as { chatgpt_plan_type?: string };
+  return { email: String(claims.email ?? ''), plan: auth.chatgpt_plan_type ?? '' };
+}
+
 /** Email and plan of a login (no tokens). */
 export async function sdkInfo(configDir: string | null): Promise<{ email: string; plan: string }> {
   const input = new AsyncQueue<never>();
@@ -163,10 +177,10 @@ export class Accounts {
   /** Reads email and plan for each account (after a login); failures leave them as they were. */
   async refreshInfo(id?: number): Promise<void> {
     const infoOf = this.o.infoOf;
-    if (!infoOf) return;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
+      if (a.provider === 'claude-code' && !infoOf) return;
       try {
-        const i = await infoOf(a.configDir);
+        const i = a.provider === 'codex' ? codexInfo(this.dirOf(a)) : await infoOf!(a.configDir);
         this.update(a.id, { email: i.email || null, plan: i.plan || null });
       } catch (e) {
         console.error(`accounts: ${a.label} isn't logged in yet:`, (e as Error).message);

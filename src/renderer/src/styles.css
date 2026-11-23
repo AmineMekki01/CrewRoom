@@ -365,3 +365,4 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 .account-mini .note { text-align: right; font-variant-numeric: tabular-nums; }
 .usage-track.mini { height: 4px; }
 @media (max-width: 760px) { .settings-split, .settings-row { grid-template-columns: 1fr; } }
+.accounts-tool { display: flex; flex-direction: column; gap: 10px; }

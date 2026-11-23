@@ -185,7 +185,7 @@ export interface SwarmApi {
   /** Claude accounts with their latest usage (spec §23). */
   listAccounts(): Promise<(Account & { usage: Usage | null })[]>;
   /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
-  addAccount(): Promise<{ account: Account; ptyId: string; title: string }>;
+  addAccount(provider?: Provider): Promise<{ account: Account; ptyId: string; title: string }>;
   /** The login tab is done: closes it and reads the account's email, plan and usage. */
   loginDone(accountId: number, ptyId: string): Promise<void>;
   updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string }): Promise<Account>;
@@ -194,7 +194,7 @@ export interface SwarmApi {
   refreshAccounts(): Promise<void>;
   onAccounts(cb: () => void): Unsubscribe;
   /** Creates or edits a character file from Settings (spec §23); the name can't change. */
-  saveCharacter(c: { name: string; model?: string; roles: string[]; personality: string; account?: number | null }, originalName?: string): Promise<Character>;
+  saveCharacter(c: { name: string; tool?: Provider; model?: string; roles: string[]; personality: string; account?: number | null; backup?: Provider | null; returnToMain?: 'ticket-end' | 'asap' }, originalName?: string): Promise<Character>;
   /** Asks, then removes a character's file; refused while they work on an open ticket. */
   deleteCharacter(name: string): Promise<void>;
   /** Memory notes for a project: its notes, every character's and the user's (spec §22). */

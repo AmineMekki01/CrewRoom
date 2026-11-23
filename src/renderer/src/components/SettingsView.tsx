@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Account, Character, CharacterError, Usage } from '../../../shared/types';
+import type { Account, Character, CharacterError, Provider, Usage } from '../../../shared/types';
 import { Avatar } from './Avatar';
 import { swarm } from '../api';
 
@@ -10,13 +10,23 @@ const ROLES = ['lead', 'dev', 'reviewer', 'qa'] as const;
 const ROLE_HELP: Record<(typeof ROLES)[number], string> = {
   lead: 'plans tickets', dev: 'builds tickets', reviewer: 'reviews pull requests', qa: 'tests in the browser',
 };
-const MODELS = [{ v: '', label: 'Default' }, { v: 'opus', label: 'Opus' }, { v: 'sonnet', label: 'Sonnet' }, { v: 'haiku', label: 'Haiku' }];
+const TOOLS: { v: Provider; label: string }[] = [{ v: 'claude-code', label: 'Claude Code' }, { v: 'codex', label: 'Codex' }];
+const MODELS: Record<Provider, { v: string; label: string }[]> = {
+  'claude-code': [{ v: '', label: 'Default' }, { v: 'opus', label: 'Opus' }, { v: 'sonnet', label: 'Sonnet' }, { v: 'haiku', label: 'Haiku' }],
+  codex: [{ v: '', label: 'Default (GPT-Reserve)' }, { v: 'gpt-reserve', label: 'GPT-Reserve' }, { v: 'gpt-6-luna', label: 'GPT-6-Luna' },
+    { v: 'gpt-5.6-terra', label: 'GPT-5.6-Terra' }, { v: 'gpt-5.6-luna', label: 'GPT-5.6-Luna' }],
+};
+const toolName = (p: Provider) => TOOLS.find((t) => t.v === p)!.label;
 const message = (e: unknown) => String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
-interface Draft { name: string; model: string; roles: string[]; personality: string; account: number | null }
-const EMPTY: Draft = { name: '', model: '', roles: ['dev'], personality: '', account: null };
+interface Draft {
+  name: string; tool: Provider; model: string; roles: string[]; personality: string; account: number | null;
+  backup: Provider | null; returnToMain: 'ticket-end' | 'asap';
+}
+const EMPTY: Draft = { name: '', tool: 'claude-code', model: '', roles: ['dev'], personality: '', account: null, backup: null, returnToMain: 'ticket-end' };
 const draftOf = (c: Character, accounts: AccountRow[]): Draft => ({
-  name: c.name, model: c.model ?? '', roles: c.roles, personality: c.personality,
+  name: c.name, tool: c.tool === 'codex' ? 'codex' : 'claude-code', model: c.model ?? '', roles: c.roles, personality: c.personality,
+  backup: c.backup ?? null, returnToMain: c.returnToMain ?? 'ticket-end',
   account: accounts.find((a) => String(a.id) === c.account || a.label === c.account)?.id ?? null,
 });
 
@@ -26,10 +36,12 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
   const [d, setD] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const set = (patch: Partial<Draft>) => { setD({ ...d, ...patch }); setSaved(false); };
+  // Functional update: quick successive changes each build on the latest form state.
+  const set = (patch: Partial<Draft> | ((d: Draft) => Partial<Draft>)) => { setD((prev) => ({ ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) })); setSaved(false); };
   const save = async () => {
     try {
-      await swarm.saveCharacter({ name: d.name, model: d.model || undefined, roles: d.roles, personality: d.personality, account: d.account }, original?.name);
+      await swarm.saveCharacter({ name: d.name, tool: d.tool, model: d.model || undefined, roles: d.roles, personality: d.personality,
+        account: d.account, backup: d.backup, returnToMain: d.returnToMain }, original?.name);
       setError(null);
       setSaved(true);
       onSaved(d.name.trim());
@@ -48,24 +60,46 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
         {ROLES.map((r) => (
           <label key={r} className="check">
             <input type="checkbox" checked={d.roles.includes(r)}
-              onChange={(e) => set({ roles: e.target.checked ? [...d.roles, r] : d.roles.filter((x) => x !== r) })} />
+              onChange={(e) => { const on = e.target.checked; set((prev) => ({ roles: on ? [...prev.roles, r] : prev.roles.filter((x) => x !== r) })); }} />
             <span>{r}</span><span className="note">{ROLE_HELP[r]}</span>
           </label>
         ))}
       </fieldset>
       <div className="settings-row">
-        <label>Model
-          <select value={d.model} onChange={(e) => set({ model: e.target.value })}>
-            {MODELS.map((m) => <option key={m.v} value={m.v}>{m.label}</option>)}
+        <label>Main tool
+          <select value={d.tool} onChange={(e) => { const tool = e.target.value as Provider; set((prev) => ({ tool, model: '', account: null, backup: prev.backup === tool ? null : prev.backup })); }}>
+            {TOOLS.map((t) => <option key={t.v} value={t.v}>{t.label}</option>)}
           </select>
         </label>
-        <label>Account
-          <select value={d.account ?? ''} onChange={(e) => set({ account: e.target.value ? Number(e.target.value) : null })}>
-            <option value="">Any (most room)</option>
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.label}{a.email ? ` · ${a.email}` : ''}</option>)}
+        <label>Model
+          <select value={d.model} onChange={(e) => set({ model: e.target.value })}>
+            {MODELS[d.tool].map((m) => <option key={m.v} value={m.v}>{m.label}</option>)}
           </select>
         </label>
       </div>
+      <div className="settings-row">
+        <label>Account
+          <select value={d.account ?? ''} onChange={(e) => set({ account: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">Any (most room)</option>
+            {accounts.filter((a) => a.provider === d.tool).map((a) => <option key={a.id} value={a.id}>{a.label}{a.email ? ` · ${a.email}` : ''}</option>)}
+          </select>
+        </label>
+        <label>When every {toolName(d.tool)} account is full
+          <select value={d.backup ?? ''} onChange={(e) => set({ backup: (e.target.value || null) as Provider | null })}>
+            <option value="">Wait</option>
+            {TOOLS.filter((t) => t.v !== d.tool).map((t) => <option key={t.v} value={t.v}>Continue on {t.label}</option>)}
+          </select>
+        </label>
+      </div>
+      {d.backup && (
+        <label>When {toolName(d.tool)} has room again
+          <select value={d.returnToMain} onChange={(e) => set({ returnToMain: e.target.value as Draft['returnToMain'] })}>
+            <option value="ticket-end">Stay on {toolName(d.backup)} until the ticket is done</option>
+            <option value="asap">Move back at the next step</option>
+          </select>
+          <span className="note">Moving between tools starts from a short summary of the work so far, not the whole conversation.</span>
+        </label>
+      )}
       <label>Personality
         <textarea rows={5} value={d.personality} onChange={(e) => set({ personality: e.target.value })}
           placeholder="How they work and talk, in a few lines. e.g. Sara is a strict reviewer who asks for tests." />
@@ -96,7 +130,7 @@ function CharactersTab({ characters, errors, accounts, onChanged }: {
           <button key={c.name} className={`settings-item ${c.name === selected ? 'on' : ''}`} onClick={() => setSelected(c.name)}>
             <Avatar name={c.name} />
             <span className="title">{c.name}</span>
-            <span className="note">{c.roles.join(', ')}{c.model ? ` · ${c.model}` : ''}</span>
+            <span className="note">{c.roles.join(', ')} · {c.tool === 'codex' ? 'Codex' : 'Claude'}{c.model ? ` ${c.model}` : ''}{c.backup ? ` → ${c.backup === 'codex' ? 'Codex' : 'Claude'}` : ''}</span>
           </button>
         ))}
         <button className={`settings-item new ${selected === 'new' ? 'on' : ''}`} onClick={() => setSelected('new')}>+ New character</button>
@@ -126,35 +160,47 @@ function Bar({ label, pct, cap }: { label: string; pct: number | null; cap: numb
   );
 }
 
+function AccountRowView({ a, onError }: { a: AccountRow; onError: (m: string) => void }) {
+  const resets = a.usage?.resetsAt ? `resets ${new Date(a.usage.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
+  const who = [a.configDir == null ? 'Terminal login' : '', a.email ?? (a.configDir != null ? 'Not logged in yet' : ''), a.plan ?? ''].filter(Boolean).join(' · ');
+  return (
+    <div className={`account-row ${a.enabled ? '' : 'off'}`}>
+      <div className="account-head">
+        <span className="title">{a.label}</span>
+        <span className="note">{who}</span>
+        <label className="check toggle"><input type="checkbox" checked={a.enabled} onChange={(e) => swarm.updateAccount(a.id, { enabled: e.target.checked })} /> On</label>
+      </div>
+      <Bar label="5-hour" pct={a.usage?.fiveHour ?? null} cap={a.cap} />
+      <Bar label={a.provider === 'codex' ? 'Longer' : 'Weekly'} pct={a.usage?.weekly ?? null} cap={a.cap} />
+      <div className="account-foot">
+        <label>Cap <input type="number" min={10} max={100} step={5} defaultValue={a.cap} key={a.cap}
+          onBlur={(e) => { const n = Number(e.target.value); if (n && n !== a.cap) void swarm.updateAccount(a.id, { cap: n }); }} /> %</label>
+        <span className="note">{resets}</span>
+        {a.configDir != null && <button className="danger-link" onClick={() => swarm.removeAccount(a.id).catch((e) => onError(message(e)))}>Remove</button>}
+      </div>
+    </div>
+  );
+}
+
 function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void }) {
   const [error, setError] = useState<string | null>(null);
-  const resets = (a: AccountRow) => (a.usage?.resetsAt ? `resets ${new Date(a.usage.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '');
+  const add = async (p: Provider) => { const r = await swarm.addAccount(p); onLogin({ accountId: r.account.id, ptyId: r.ptyId, title: r.title }); };
   return (
     <div className="accounts">
-      <p className="note">Agents start on the account with the most room. At an account's cap they move to another one and keep their conversation. The cap applies to both the 5-hour and the weekly limit.</p>
-      {accounts.map((a) => (
-        <div key={a.id} className={`account-row ${a.enabled ? '' : 'off'}`}>
-          <div className="account-head">
-            <span className="title">{a.label}</span>
-            <span className="note">{a.configDir == null ? 'Terminal login' : ''}{a.email ? `${a.configDir == null ? ' · ' : ''}${a.email}` : a.configDir != null ? 'Not logged in yet' : ''}{a.plan ? ` · ${a.plan}` : ''}</span>
-            <label className="check toggle"><input type="checkbox" checked={a.enabled} onChange={(e) => swarm.updateAccount(a.id, { enabled: e.target.checked })} /> On</label>
+      <p className="note">Agents start on the account with the most room. At an account's cap they move to another account of the same tool and keep their conversation; a character with a backup tool continues there when every account of its main tool is full.</p>
+      {TOOLS.map((t) => (
+        <section key={t.v} className="accounts-tool">
+          <h2 className="memory-h2">{t.label}</h2>
+          {accounts.filter((a) => a.provider === t.v).map((a) => <AccountRowView key={a.id} a={a} onError={setError} />)}
+          {!accounts.some((a) => a.provider === t.v) && <p className="note">No {t.label} account yet.</p>}
+          <div className="settings-actions">
+            <button className="primary" onClick={() => add(t.v)}>Add {t.label} account</button>
+            <span className="note">{t.v === 'codex' ? 'Opens a terminal tab: sign in in the browser, then click Done.' : 'Opens a terminal tab: type /login there, sign in, then click Done.'}</span>
           </div>
-          <Bar label="5-hour" pct={a.usage?.fiveHour ?? null} cap={a.cap} />
-          <Bar label="Weekly" pct={a.usage?.weekly ?? null} cap={a.cap} />
-          <div className="account-foot">
-            <label>Cap <input type="number" min={10} max={100} step={5} defaultValue={a.cap} key={a.cap}
-              onBlur={(e) => { const n = Number(e.target.value); if (n && n !== a.cap) void swarm.updateAccount(a.id, { cap: n }); }} /> %</label>
-            <span className="note">{resets(a)}</span>
-            {a.configDir != null && <button className="danger-link" onClick={() => swarm.removeAccount(a.id).catch((e) => setError(message(e)))}>Remove</button>}
-          </div>
-        </div>
+        </section>
       ))}
       {error && <div className="error-row" role="alert">{error}</div>}
-      <div className="settings-actions">
-        <button className="primary" onClick={async () => { const r = await swarm.addAccount(); onLogin({ accountId: r.account.id, ptyId: r.ptyId, title: r.title }); }}>Add account</button>
-        <button onClick={() => swarm.refreshAccounts()}>Check usage now</button>
-        <span className="note">Add account opens a terminal tab below: type <code>/login</code> there, sign in, then click Done.</span>
-      </div>
+      <div className="settings-actions"><button onClick={() => swarm.refreshAccounts()}>Check usage now</button></div>
     </div>
   );
 }
