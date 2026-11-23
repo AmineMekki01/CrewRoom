@@ -2,7 +2,9 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Accounts } from './accounts';
 import { CodexSession, type CodexSessionOpts, type McpServerConfig } from './codexSession';
-import { moveTranscript } from './sessionMove';
+import { execFileSync } from 'node:child_process';
+import { hasThread, moveCodexThread, moveTranscript } from './sessionMove';
+import { handoffBrief, returnBrief } from './handoff';
 import { ClaudeSession, type ClaudeSessionOpts } from './claudeSession';
 import { loadCharacters } from './characters';
 import type { Store } from './store';
@@ -23,6 +25,13 @@ export type SessionSetup = Pick<
    */
   codex?: { sandboxMode: 'workspace-write' | 'read-only'; writable: string[]; crew?: () => { url: string; release(): void }; browser?: McpServerConfig };
 };
+
+const TOOL: Record<Provider, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+const mainTool = (ch: Character): Provider => (ch.tool === 'codex' ? 'codex' : 'claude-code');
+function lastIndex<T>(xs: { event: T }[], f: (e: T) => boolean): number {
+  for (let i = xs.length - 1; i >= 0; i--) if (f(xs[i].event)) return i;
+  return -1;
+}
 
 /** The default model of each tool, used when a character runs on a tool other than its main one. */
 const DEFAULT_MODEL: Record<Provider, string | undefined> = { 'claude-code': undefined, codex: 'gpt-reserve' };
@@ -110,8 +119,9 @@ export class SessionManager extends EventEmitter {
   private dispatch(sessionId: number, text: string): boolean {
     if (this.takenOver.has(sessionId) || !this.store.getSession(sessionId)) return false;
     // A turn is about to start: if the session's account is no longer usable (cap lowered, switched off), move first.
-    const accountId = this.store.getSession(sessionId)?.accountId;
-    if (this.opts.accounts && accountId != null && this.live.has(sessionId) && !this.opts.accounts.usable(accountId)) {
+    const cur = this.store.getSession(sessionId);
+    const accountId = cur?.accountId;
+    if (this.opts.accounts && cur && accountId != null && this.live.has(sessionId) && (!this.opts.accounts.usable(accountId) || this.goesHome(cur))) {
       this.live.get(sessionId)!.close();
       this.live.delete(sessionId);
     }
@@ -145,8 +155,9 @@ export class SessionManager extends EventEmitter {
 
   /** An account has room again: waiting sessions start, with their messages in order. */
   private unpark(): void {
-    if (!this.parked.size || !this.opts.accounts?.pick()) return;
+    if (!this.parked.size) return;
     for (const [sessionId, texts] of [...this.parked]) {
+      if (!this.placeable(sessionId)) continue;
       const projectId = this.store.getSession(sessionId)?.projectId;
       this.unparkSession(sessionId, projectId);
       for (const t of texts) if (!this.dispatch(sessionId, t)) break;
@@ -321,15 +332,52 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * The account a session opens on: its own while usable, else the one with the most room (spec §23). Moving copies
-   * the transcript to the new account; when that fails the session starts fresh with a handoff (resume false).
+   * Where a session opens (spec §23, §24): its own account while usable; else another account of the same tool
+   * (transcript copied, same conversation); else its backup tool, or back to its main tool, with a handoff brief.
+   * Nothing usable: it waits.
    */
   private accountFor(s: Session, ch: Character, cwd: string): { account: Account | null; resume: boolean } {
     const accounts = this.opts.accounts;
     if (!accounts) return { account: null, resume: true };
-    const account = accounts.usable(s.accountId) && accounts.get(s.accountId!)!.provider === s.provider
-      ? accounts.get(s.accountId!)! : accounts.pick(accounts.resolve(ch.account), s.provider);
-    if (!account) throw new AccountsFullError(accounts.earliestReset(s.provider));
+    const main = mainTool(ch);
+    const backup = ch.backup && ch.backup !== main ? ch.backup : null;
+    const cur = accounts.get(s.accountId ?? -1);
+    const home = this.wantsHome(s, ch);
+    if (cur && cur.provider === s.provider && accounts.usable(cur.id) && !home) return { account: cur, resume: true };
+    // Which tools to try, in order: stay on the current tool unless going home; a backup only from the main tool.
+    const order: Provider[] = s.provider === main ? [main, ...(backup ? [backup] : [])] : home ? [main, s.provider] : [s.provider, main];
+    for (const p of order) {
+      const account = accounts.pick(p === main ? accounts.resolve(ch.account) : null, p);
+      if (!account) continue;
+      return p === s.provider ? this.sameTool(s, account, cwd) : this.switchTool(s, account, cwd);
+    }
+    throw new AccountsFullError(accounts.earliestReset(s.provider) ?? accounts.earliestReset(main));
+  }
+
+  /** wantsHome for a stored session (false when its character is gone). */
+  private goesHome(s: Session): boolean {
+    try { return this.wantsHome(s, this.character(s.character)); } catch { return false; }
+  }
+
+  /** Whether some tool the session may use has an account with room. */
+  private placeable(sessionId: number): boolean {
+    const s = this.store.getSession(sessionId);
+    const accounts = this.opts.accounts;
+    if (!s || !accounts) return false;
+    let ch: Character;
+    try { ch = this.character(s.character); } catch { return false; }
+    return [s.provider, mainTool(ch), ...(ch.backup ? [ch.backup] : [])].some((p) => !!accounts.pick(null, p));
+  }
+
+  /** On its backup tool with "move back at the next step", and the main tool has room. */
+  private wantsHome(s: Session, ch: Character): boolean {
+    const main = mainTool(ch);
+    return s.provider !== main && ch.returnToMain === 'asap' && !!this.opts.accounts?.pick(null, main);
+  }
+
+  /** Another account of the same tool: copy the transcript and resume; if that fails, a fresh start with a brief. */
+  private sameTool(s: Session, account: Account, cwd: string): { account: Account; resume: boolean } {
+    const accounts = this.opts.accounts!;
     if (account.id === s.accountId) return { account, resume: true };
     // A session from before accounts existed ran on the terminal login (account 1).
     const prevId = s.accountId ?? accounts.list(s.provider)[0]?.id ?? null;
@@ -338,21 +386,63 @@ export class SessionManager extends EventEmitter {
     const prev = accounts.get(prevId);
     let moved = false;
     try {
-      moved = moveTranscript(accounts.dirOfId(prevId), accounts.dirOf(account), cwd, s.nativeId);
+      moved = s.provider === 'codex' ? moveCodexThread(accounts.dirOfId(prevId), accounts.dirOf(account), s.nativeId)
+        : moveTranscript(accounts.dirOfId(prevId), accounts.dirOf(account), cwd, s.nativeId);
     } catch (e) {
       console.error(`moving session ${s.id} to ${account.label} failed:`, (e as Error).message);
     }
     if (s.accountId != null) this.record(s.id, { kind: 'note', text: `Moved to ${account.label} (${prev?.label ?? 'its old account'} was at its cap).` });
-    if (!moved) this.handoff.set(s.id, this.handoffBrief(s.id));
+    if (!moved) this.handoff.set(s.id, this.brief(s, cwd, TOOL[s.provider]));
     return { account, resume: moved };
   }
 
-  /** What a fresh session needs to carry on: its last 10 messages, from Crewroom's own history. */
-  private handoffBrief(sessionId: number): string {
-    const lines = this.store.listEvents(sessionId).map(({ event: e }) =>
-      e.kind === 'user_text' ? `- Asked: ${e.text}` : e.kind === 'assistant_text' ? `- You said: ${e.text}` : e.kind === 'message_in' ? `- ${e.from} wrote: ${e.text}` : null,
-    ).filter(Boolean).slice(-10).map((l) => l!.slice(0, 1500));
-    return `You are continuing work another session started (it ran on another account and its history couldn't be moved). What happened so far:\n${lines.join('\n')}\n\nCheck the current state of the files before you continue. Now:`;
+  /**
+   * The other tool (spec §24): no conversion. Going back to a tool it ran on resumes that conversation with a short
+   * brief of what happened meanwhile; a first switch starts fresh with the handoff brief.
+   */
+  private switchTool(s: Session, account: Account, cwd: string): { account: Account; resume: boolean } {
+    const accounts = this.opts.accounts!;
+    const from = s.provider;
+    const to = account.provider;
+    const earlier = s.nativeIds[to];
+    let resume = false;
+    if (earlier) {
+      // Its conversation on that tool may sit in another account's folder: bring it over.
+      for (const a of accounts.list(to)) {
+        try {
+          resume = a.id === account.id ? hasThread(to, accounts.dirOf(a), cwd, earlier)
+            : to === 'codex' ? moveCodexThread(accounts.dirOf(a), accounts.dirOf(account), earlier) : moveTranscript(accounts.dirOf(a), accounts.dirOf(account), cwd, earlier);
+        } catch { /* try the next account */ }
+        if (resume) break;
+      }
+    }
+    const events = this.store.listEvents(s.id);
+    this.store.updateSession(s.id, { provider: to, accountId: account.id, nativeId: resume ? earlier! : null });
+    const back = to === mainTool(this.character(s.character));
+    this.record(s.id, { kind: 'note', text: back ? `Back on ${TOOL[to]} (${this.wantsHomeNote(from)}).` : `Continuing on ${TOOL[to]} (every ${TOOL[from]} account is full).` });
+    if (resume) {
+      const left = lastIndex(events, (e) => e.kind === 'note' && e.text.startsWith(`Continuing on ${TOOL[from]}`));
+      this.handoff.set(s.id, returnBrief({ events: events.slice(left + 1), awayTool: TOOL[from] }));
+    } else {
+      this.handoff.set(s.id, this.brief(s, cwd, TOOL[from]));
+    }
+    return { account, resume };
+  }
+
+  private wantsHomeNote(from: Provider): string {
+    return this.opts.accounts?.pick(null, from) ? 'it has room again' : `every ${TOOL[from]} account is full`;
+  }
+
+  /** The handoff brief for this session: ticket, worktree state, open findings, recent messages. */
+  private brief(s: Session, cwd: string, fromTool: string): string {
+    const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
+    const git = (args: string[]) => { try { return execFileSync('git', args, { cwd, timeout: 3000 }).toString().trim(); } catch { return ''; } };
+    const findings = (ticket?.verdicts ?? []).filter((v) => !v.ok).flatMap((v) => [
+      ...(v.findings ?? []).filter((f) => f.severity === 'blocking').map((f) => `${v.by}: ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''} — ` : ''}${f.text}`),
+      ...(v.results ?? []).filter((r) => !r.ok).map((r) => `${v.by}: failed "${r.name}"${r.actual ? ` (got ${r.actual})` : ''}`),
+    ]);
+    return handoffBrief({ ticket, events: this.store.listEvents(s.id), findings, fromTool,
+      worktree: ticket ? { commits: git(['log', '--oneline', '-8']), changed: git(['status', '--short']) } : undefined });
   }
 
   private onEvent(sessionId: number, e: SwarmEvent): void {
@@ -385,7 +475,7 @@ export class SessionManager extends EventEmitter {
     if (this.parked.has(sessionId)) return true; // already waiting for an account: a late turn end changes nothing
     const limited = e.isError && LIMIT_ERROR.test(e.errorText ?? '');
     if (limited) accounts.limitHit(accountId);
-    if (!limited && !accounts.overCap(accountId)) return false;
+    if (!limited && !accounts.overCap(accountId) && !this.goesHome(this.store.getSession(sessionId)!)) return false;
     this.live.get(sessionId)?.close();
     this.live.delete(sessionId);
     const last = this.lastSent.get(sessionId);

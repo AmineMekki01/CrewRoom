@@ -31,3 +31,40 @@ export function moveTranscript(fromDir: string, toDir: string, cwd: string, nati
   fs.copyFileSync(src, dest);
   return true;
 }
+
+/** A Codex thread's log in this CODEX_HOME: sessions/YYYY/MM/DD/rollout-…-<thread id>.jsonl. */
+function findCodexThread(codexHome: string, threadId: string): string | null {
+  const root = path.join(codexHome, 'sessions');
+  const walk = (dir: string, depth: number): string | null => {
+    let names: string[];
+    try { names = fs.readdirSync(dir).sort().reverse(); } catch { return null; }
+    for (const n of names) {
+      const p = path.join(dir, n);
+      if (depth < 3) { const f = walk(p, depth + 1); if (f) return f; } else if (n.endsWith(`${threadId}.jsonl`)) return p;
+    }
+    return null;
+  };
+  return walk(root, 0);
+}
+
+/** Copies a Codex thread's log into another CODEX_HOME (same relative path), so `resume` finds it there. */
+export function moveCodexThread(fromHome: string, toHome: string, threadId: string): boolean {
+  const src = findCodexThread(fromHome, threadId);
+  if (!src) return false;
+  const dest = path.join(toHome, path.relative(fromHome, src));
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(src, dest);
+  return true;
+}
+
+/** Whether this account's folder already has the session's conversation. */
+export function hasThread(provider: 'claude-code' | 'codex', dir: string, cwd: string, nativeId: string): boolean {
+  if (provider === 'codex') return findCodexThread(dir, nativeId) != null;
+  if (fs.existsSync(transcriptPath(dir, cwd, nativeId))) return true;
+  const projects = path.join(dir, 'projects');
+  try {
+    return fs.readdirSync(projects).some((d) => fs.existsSync(path.join(projects, d, `${nativeId}.jsonl`)));
+  } catch {
+    return false;
+  }
+}
