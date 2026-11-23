@@ -54,7 +54,7 @@ describe('meetings: the conversation', () => {
     await settle(c, m.id);
     const lines = said(c, m.id);
     expect(lines.filter((l: string) => !l.startsWith('you') && !l.startsWith('Crewroom'))).toHaveLength(3);
-    expect(lines.at(-1)).toBe('Crewroom: Reply limit reached: write to continue.');
+    expect(lines.at(-1)).toBe('Crewroom: Safety limit reached (3 replies): write to continue.');
   });
 
   test('mentions of people not in the meeting are ignored', async () => {
@@ -254,4 +254,35 @@ describe('meetings: review fixes', () => {
     expect(amine.send.mock.calls.length).toBe(before);
     expect(c.store.listTickets(c.projectId).find((t) => t.title === 'Kai helps')).toMatchObject({ status: 'planned', origin: 'meeting' });
   });
+});
+
+describe('meetings: they decide when to stop', () => {
+  test('the reply limit is only a safety net: 20 by default', async () => {
+    const c = await crew();
+    expect(c.team.meetings.start(c.projectId, { title: 'x', kind: 'free', participants: ['Lea', 'Amine'] }).maxReplies).toBe(20);
+  });
+
+  test('participants are told when to stop, to step back before agreeing, and the host rounds up for the user', async () => {
+    const c = await crew();
+    const m = c.store.addMeeting({ projectId: c.projectId, title: 'x', kind: 'discuss', host: 'Lea', participants: ['Lea', 'Amine'], maxReplies: 20 });
+    const p = (who: string) => c.team.sessionSetup(c.store.createSession({ projectId: c.projectId, character: who, title: 'm', role: 'meeting', cwd: c.proj, meetingId: m.id })).systemPromptAppend as string;
+    const amine = p('Amine');
+    expect(amine).toContain('only when you need their answer');
+    expect(amine).toContain('Before you agree');
+    expect(amine).not.toContain('## You host it');
+    expect(p('Lea')).toContain('round up for the user');
+    expect(p('Lea')).toContain('they are asking the room');
+  });
+});
+
+test('a message to the whole room asks the host to bring people in before deciding', async () => {
+  const sent: Record<string, string[]> = {};
+  const c = await crew({ autoReply: (who, text) => { (sent[who] ??= []).push(text); return 'ok'; } });
+  const m = c.team.meetings.start(c.projectId, { title: 'x', kind: 'free', participants: ['Lea', 'Amine'] });
+  c.team.meetings.say(m.id, 'Tags or folders?');
+  await vi.waitFor(() => expect(c.team.meetings.busy(m.id)).toBe(false));
+  c.team.meetings.say(m.id, '@Lea and you?');
+  await vi.waitFor(() => expect(sent.Lea).toHaveLength(2));
+  expect(sent.Lea[0]).toContain('The user asked the room');
+  expect(sent.Lea[1]).not.toContain('The user asked the room');
 });

@@ -44,6 +44,10 @@ to think through a problem with you. You only read: never edit files or start wo
 read (the code, recall, get_history) but never edit files or start work here.
 - Keep each message short and concrete: a few sentences, a list only when it helps. Say what you think, and why.
 - To ask a teammate something, write @Name in your message: they answer next. Don't @mention yourself.
+  @mention someone only when you need their answer to move on. When your point is made, mention no one: the room
+  then goes quiet and the user decides what's next. Don't hand the word around just to be polite.
+- Before you agree, step back: is there an option nobody raised, an assumption nobody checked, a cost or risk
+  nobody named? Say it if so. Disagree when you have a reason; agreeing fast is not the goal, getting it right is.
 - Cite tickets, PRs and people when you talk about past work. Read the code when a question needs it.`,
   helper: `You are helping explore ideas. Explore the app and the code, then send your 2 to 4 best ideas to the lead
 with send_message (one message, each idea with the user problem and a rough approach). Do not edit any files.`,
@@ -161,7 +165,7 @@ export function buildSystemPrompt(o: PromptInput): string {
   if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'chat' || o.role === 'meeting') parts.push(STYLE);
   if (o.meeting) {
     parts.push(`## This meeting\n${o.meeting}`);
-    if (o.host) parts.push(`## You host it\nWhen the user mentions no one, you answer and bring in the right people with @Name. Keep it on track. When asked to wrap up, call end_meeting with a short summary, the decisions, open questions and action items.`);
+    if (o.host) parts.push(`## You host it\nWhen the user mentions no one, they are asking the room: give your view briefly, then @mention the one or two people whose work or expertise it touches, and decide only after hearing them. Answer alone only a simple factual question. Keep it on track. When the room has settled a point, or someone asks you to decide, round up for the user in a few lines: what's agreed, what's still open, and what you need from them; mention no one. When asked to wrap up, call end_meeting with a short summary, the decisions, open questions and action items.`);
   }
   if (o.chat) {
     parts.push(`## Your work\n${o.chat.work || '(no tickets yet)'}`);
