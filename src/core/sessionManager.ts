@@ -299,7 +299,7 @@ export class SessionManager extends EventEmitter {
     if (!account) throw new AccountsFullError(accounts.earliestReset());
     if (account.id === s.accountId) return { account, resume: true };
     // A session from before accounts existed ran on the terminal login (account 1).
-    const prevId = s.accountId ?? accounts.list()[0]?.id ?? null;
+    const prevId = s.accountId ?? accounts.list(s.provider)[0]?.id ?? null;
     this.store.updateSession(s.id, { accountId: account.id });
     if (prevId == null || prevId === account.id || !s.nativeId) return { account, resume: true };
     const prev = accounts.get(prevId);

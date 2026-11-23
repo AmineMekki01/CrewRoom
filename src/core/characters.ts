@@ -31,7 +31,9 @@ function parseFile(file: string): Character {
     roles: Array.isArray(meta.roles) ? meta.roles.map(String) : ['dev'],
     personality: m[2].trim(),
     file,
-    unsupported: tool !== 'claude-code',
+    unsupported: tool === 'opencode',
+    backup: meta.backup === 'codex' || meta.backup === 'claude-code' ? meta.backup : undefined,
+    returnToMain: meta.return_to_main === 'asap' ? 'asap' : 'ticket-end',
   };
 }
 
@@ -60,7 +62,10 @@ export function ensureDefaultCharacter(dir: string): void {
 const ROLES = ['lead', 'dev', 'reviewer', 'qa'];
 
 /** A character as edited in Settings (spec §23). */
-export interface CharacterInput { name: string; model?: string; roles: string[]; personality: string; account?: number | null }
+export interface CharacterInput {
+  name: string; tool?: 'claude-code' | 'codex'; model?: string; roles: string[]; personality: string; account?: number | null;
+  backup?: 'claude-code' | 'codex' | null; returnToMain?: 'ticket-end' | 'asap';
+}
 
 /**
  * Writes a character file from the Settings form. Files stay the source of truth, so hand-edited ones keep
@@ -80,8 +85,11 @@ export function saveCharacter(dir: string, c: CharacterInput, originalName?: str
   if (!c.personality.trim()) throw new Error('Describe the personality in a line or two.');
   const file = same?.file ?? path.join(dir, `${name}.md`);
   // Written by hand to stay readable; the name is quoted so "007" stays a name, not a number.
-  const header = [`name: ${JSON.stringify(name)}`, 'tool: claude-code', ...(c.model ? [`model: ${c.model}`] : []),
-    `roles: [${c.roles.join(', ')}]`, ...(c.account != null ? [`account: "${c.account}"`] : [])];
+  const tool = c.tool === 'codex' ? 'codex' : 'claude-code';
+  const backup = c.backup && c.backup !== tool ? c.backup : null;
+  const header = [`name: ${JSON.stringify(name)}`, `tool: ${tool}`, ...(c.model ? [`model: ${JSON.stringify(c.model)}`] : []),
+    `roles: [${c.roles.join(', ')}]`, ...(c.account != null ? [`account: "${c.account}"`] : []),
+    ...(backup ? [`backup: ${backup}`] : []), ...(backup && c.returnToMain === 'asap' ? ['return_to_main: asap'] : [])];
   fs.writeFileSync(file, `---\n${header.join('\n')}\n---\n${c.personality.trim()}\n`);
   return parseFile(file);
 }

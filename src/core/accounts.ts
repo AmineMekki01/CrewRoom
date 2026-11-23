@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Db } from './db';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { AsyncQueue } from './asyncQueue';
-import type { Account, SwarmEvent, Usage } from '../shared/types';
+import type { Account, Provider, SwarmEvent, Usage } from '../shared/types';
 
 type RateLimit = Extract<SwarmEvent, { kind: 'rate_limit' }>;
 const HOUR = 60 * 60_000;
@@ -43,16 +43,19 @@ export async function sdkInfo(configDir: string | null): Promise<{ email: string
   }
 }
 
-interface Row { id: number; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number }
+interface Row { id: number; provider: Provider; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number }
 const toAccount = (r: Row): Account => ({
-  id: r.id, label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at,
+  id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at,
 });
+const NAME: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex' };
 const clampCap = (n: number) => Math.min(100, Math.max(10, Math.round(n)));
 
 export interface AccountsOptions {
   home: string;
   /** Where the terminal login keeps its files (default ~/.claude). Tests point it elsewhere. */
   terminalDir?: string;
+  /** Where the terminal's Codex login keeps its files (default ~/.codex). */
+  codexHomeDir?: string;
   /** Usage of the login in this config dir (null = the terminal login). Tests inject it. */
   usageOf?: (configDir: string | null) => Promise<Usage>;
   /** Email and plan of the login in this config dir. */
@@ -158,15 +161,17 @@ export class Accounts {
   }
 
   /** The usable account with the most room (a pinned one first while it's usable); null when every one is full. */
-  pick(pinned?: number | null): Account | null {
-    const usable = this.list().filter((a) => this.usable(a.id));
+  pick(a?: number | null | Provider, b: Provider = 'claude-code'): Account | null {
+    const provider = typeof a === 'string' ? a : b;
+    const pinned = typeof a === 'number' ? a : null;
+    const usable = this.list(provider).filter((x) => this.usable(x.id));
     const p = pinned != null ? usable.find((a) => a.id === pinned) : undefined;
     return p ?? usable.sort((a, b) => this.room(b.id) - this.room(a.id) || a.id - b.id)[0] ?? null;
   }
 
   /** The config folder an account's sessions live in. */
   dirOf(a: Account): string {
-    return a.configDir ?? this.o.terminalDir ?? path.join(os.homedir(), '.claude');
+    return a.configDir ?? this.defaultDir(a.provider);
   }
 
   /** A character's `account:` (an account id or label) → its id, or null. */
@@ -179,7 +184,17 @@ export class Accounts {
   /** Enabled, under its cap, and logged in (an added account counts once its email is known). */
   usable(id: number | null | undefined): boolean {
     const a = id != null ? this.get(id) : undefined;
-    return !!a && a.enabled && (a.configDir == null || !!a.email) && !this.overCap(a.id);
+    return !!a && a.enabled && this.loggedIn(a) && !this.overCap(a.id);
+  }
+
+  /** The terminal logins count as logged in; an added account once Crewroom saw its login. */
+  private loggedIn(a: Account): boolean {
+    if (a.configDir == null) return true;
+    return a.provider === 'codex' ? fs.existsSync(path.join(a.configDir, 'auth.json')) : !!a.email;
+  }
+
+  private defaultDir(provider: Provider): string {
+    return provider === 'codex' ? this.o.codexHomeDir ?? path.join(os.homedir(), '.codex') : this.o.terminalDir ?? path.join(os.homedir(), '.claude');
   }
 
   /** An account's folder by id, also for one that was removed (its folder stays on disk). */
@@ -189,8 +204,8 @@ export class Accounts {
   }
 
   /** The earliest time an enabled account's limit resets, when known. */
-  earliestReset(): number | null {
-    const r = this.list().filter((a) => a.enabled).map((a) => this.usages.get(a.id)?.resetsAt).filter((x): x is number => !!x);
+  earliestReset(provider?: Provider): number | null {
+    const r = this.list(provider).filter((a) => a.enabled).map((a) => this.usages.get(a.id)?.resetsAt).filter((x): x is number => !!x);
     return r.length ? Math.min(...r) : null;
   }
 
@@ -199,8 +214,9 @@ export class Accounts {
     return !a || 100 - this.room(id) >= a.cap;
   }
 
-  list(): Account[] {
-    return (this.db.prepare('SELECT * FROM accounts ORDER BY id').all() as Row[]).map(toAccount);
+  list(provider?: Provider): Account[] {
+    const all = (this.db.prepare('SELECT * FROM accounts ORDER BY id').all() as Row[]).map(toAccount);
+    return provider ? all.filter((a) => a.provider === provider) : all;
   }
 
   get(id: number): Account | undefined {
@@ -209,23 +225,23 @@ export class Accounts {
   }
 
   /** Account 1: the user's terminal login, so a single-account setup works exactly as before. */
-  ensureDefault(): Account {
-    const first = this.list()[0];
+  ensureDefault(provider: Provider = 'claude-code'): Account {
+    const first = this.list(provider)[0];
     if (first) return first;
-    this.db.prepare('INSERT INTO accounts (id, label, config_dir, created_at) VALUES (1, ?, NULL, ?)').run('Claude 1', Date.now());
-    return this.get(1)!;
+    const r = this.db.prepare('INSERT INTO accounts (provider, label, config_dir, created_at) VALUES (?, ?, NULL, ?)').run(provider, `${NAME[provider]} 1`, Date.now());
+    return this.get(Number(r.lastInsertRowid))!;
   }
 
   /** A new account with its own config folder; the user logs in there once. */
-  add(): Account {
-    const n = this.list().length + 1;
-    const r = this.db.prepare('INSERT INTO accounts (label, config_dir, created_at) VALUES (?, NULL, ?)').run(`Claude ${n}`, Date.now());
+  add(provider: Provider = 'claude-code'): Account {
+    const n = this.list(provider).length + 1;
+    const r = this.db.prepare('INSERT INTO accounts (provider, label, config_dir, created_at) VALUES (?, ?, NULL, ?)').run(provider, `${NAME[provider]} ${n}`, Date.now());
     const id = Number(r.lastInsertRowid);
     const dir = path.join(this.o.home, 'accounts', String(id));
     fs.mkdirSync(dir, { recursive: true });
     // The same agents on another account: share the terminal login's Claude settings, instructions and subagents.
-    const terminal = this.o.terminalDir ?? path.join(os.homedir(), '.claude');
-    for (const f of ['settings.json', 'CLAUDE.md', 'agents']) {
+    const terminal = provider === 'codex' ? this.defaultDir('codex') : this.defaultDir('claude-code');
+    for (const f of provider === 'codex' ? ['config.toml', 'AGENTS.md'] : ['settings.json', 'CLAUDE.md', 'agents']) {
       if (fs.existsSync(path.join(terminal, f)) && !fs.existsSync(path.join(dir, f))) fs.symlinkSync(path.join(terminal, f), path.join(dir, f));
     }
     this.db.prepare('UPDATE accounts SET config_dir = ? WHERE id = ?').run(dir, id);

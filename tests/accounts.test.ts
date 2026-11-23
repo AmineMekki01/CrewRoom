@@ -113,3 +113,29 @@ test('I7: a new account shares the terminal login\'s Claude settings', () => {
   expect(fs.readFileSync(path.join(b.configDir!, 'CLAUDE.md'), 'utf8')).toBe('Be brief.');
   expect(fs.existsSync(path.join(b.configDir!, 'agents'))).toBe(false);
 });
+
+test('Codex accounts are separate from Claude accounts', () => {
+  const { accounts } = accountsSetup();
+  const c1 = accounts.ensureDefault();
+  const x1 = accounts.ensureDefault('codex');
+  accounts.ensureDefault('codex');
+  expect(c1.provider).toBe('claude-code');
+  expect(x1).toMatchObject({ provider: 'codex', configDir: null, label: 'Codex 1' });
+  expect(accounts.list('codex').map((a) => a.id)).toEqual([x1.id]);
+  expect(accounts.list('claude-code').map((a) => a.id)).toEqual([c1.id]);
+  expect(accounts.pick('codex')!.id).toBe(x1.id);
+  expect(accounts.pick('claude-code')!.id).toBe(c1.id);
+  const x2 = accounts.add('codex');
+  expect(x2.label).toBe('Codex 2');
+});
+
+test('an added Codex account is usable once it has a login', () => {
+  const codexHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cx-'));
+  const { accounts } = accountsSetup({ codexHomeDir });
+  accounts.ensureDefault('codex');
+  const x2 = accounts.add('codex');
+  expect(accounts.usable(x2.id)).toBe(false);
+  fs.writeFileSync(path.join(x2.configDir!, 'auth.json'), '{}');
+  expect(accounts.usable(x2.id)).toBe(true);
+  expect(accounts.dirOf(accounts.list('codex')[0])).toBe(codexHomeDir);
+});

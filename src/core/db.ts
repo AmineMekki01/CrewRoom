@@ -60,6 +60,9 @@ const migrations: string[] = [
   `CREATE TABLE accounts (id INTEGER PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT, cap INTEGER NOT NULL DEFAULT 90,
      enabled INTEGER NOT NULL DEFAULT 1, email TEXT, plan TEXT, created_at INTEGER NOT NULL);
    ALTER TABLE sessions ADD COLUMN account_id INTEGER;`,
+  `ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude-code';
+   ALTER TABLE sessions ADD COLUMN native_ids TEXT NOT NULL DEFAULT '{}';
+   UPDATE sessions SET native_ids = json_object(provider, native_id) WHERE native_id IS NOT NULL;`,
 ];
 
 export function openDb(file: string): Db {
