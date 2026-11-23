@@ -27,7 +27,11 @@ function ModelSelect({ value, list, onChange, defaultLabel }: { value: string; l
 /** The tools' model lists, loaded once. */
 export function useModels(): Record<Provider, ModelChoice[]> {
   const [models, setModels] = useState<Record<Provider, ModelChoice[]>>({ 'claude-code': [{ value: '', name: 'Default', description: '', more: false }], codex: [{ value: '', name: 'Default', description: '', more: false }], opencode: [{ value: '', name: "OpenCode's default", description: '', more: false }] });
-  useEffect(() => { swarm.listModels().then(setModels).catch(() => undefined); }, []);
+  useEffect(() => {
+    const load = () => { swarm.listModels().then(setModels).catch(() => undefined); };
+    load();
+    return swarm.onSignIn((e) => { if (e.done) load(); }); // a new sign-in can bring other models
+  }, []);
   return models;
 }
 
@@ -189,11 +193,14 @@ type SignInState = { waiting?: boolean; url?: string; error?: string };
 /** A sign-in in progress on an account: the browser is open; a link in case it isn't; a code if the page shows one. */
 function SignInPanel({ a, s }: { a: AccountRow; s: SignInState }) {
   const [code, setCode] = useState('');
+  // OpenCode's device sign-in: the code the page should show, to compare before approving.
+  const code0 = s.url ? new URL(s.url).searchParams.get('user_code') : null;
   if (s.error) return <div className="callout small bad" role="alert">Sign-in didn't finish: {s.error}</div>;
   if (!s.waiting) return null;
   return (
     <div className="signin-panel" role="status">
       <span>Waiting for you in your browser…{a.provider === 'codex' ? ' Sign in with your ChatGPT account.' : a.provider === 'opencode' ? ' Approve the sign-in on opencode.ai, in the workspace agents should use.' : ' Approve the sign-in on claude.ai.'}</span>
+      {code0 && <span>Check that opencode.ai shows the code <b>{code0}</b>.</span>}
       {s.url && <button className="linkish" onClick={() => swarm.openExternal(s.url!)}>Open the sign-in page</button>}
       {a.provider !== 'opencode' && <form className="signin-code" onSubmit={(e) => { e.preventDefault(); if (code.trim()) { void swarm.signInCode(a.id, code); setCode(''); } }}>
         <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code from the page, only if it shows one" aria-label="Sign-in code" />
@@ -243,7 +250,7 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
   useEffect(() => swarm.onSignIn((e) => setSignIns((m) => {
     const next = { ...m };
     if (e.done) delete next[e.accountId];
-    else next[e.accountId] = { ...m[e.accountId], ...(e.waiting ? { waiting: true, error: undefined } : {}), ...(e.url ? { url: e.url } : {}), ...(e.error ? { error: e.error, waiting: false } : {}) };
+    else next[e.accountId] = { ...m[e.accountId], ...(e.waiting ? { waiting: true, error: undefined, url: undefined } : {}), ...(e.url ? { url: e.url } : {}), ...(e.error ? { error: e.error, waiting: false } : {}) };
     return next;
   })), []);
   const add = async (p: Provider, terminal = false) => {

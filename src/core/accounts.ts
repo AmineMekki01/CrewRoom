@@ -120,6 +120,8 @@ export interface AccountsOptions {
   usageOf?: (configDir: string | null) => Promise<Usage>;
   /** Email and plan of the login in this config dir. */
   infoOf?: (configDir: string | null) => Promise<{ email: string; plan: string }>;
+  /** `opencode auth list` in the agents' own OpenCode home: what it's signed in to. */
+  opencodeAuth?: () => Promise<string>;
 }
 
 /** The Claude accounts agents run on, their caps and usage (spec §13, §23). */
@@ -178,7 +180,12 @@ export class Accounts {
   async refreshInfo(id?: number): Promise<void> {
     const infoOf = this.o.infoOf;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
-      if (a.provider === 'opencode' || a.apiKey || (a.provider === 'claude-code' && !infoOf)) return;
+      if (a.provider === 'opencode') {
+        // Read from OpenCode itself, so a sign-in from the browser, the terminal tab or before this run all show.
+        if (this.o.opencodeAuth) await this.o.opencodeAuth().then((out) => this.update(a.id, { email: opencodeSignedIn(out) }), () => undefined);
+        return;
+      }
+      if (a.apiKey || (a.provider === 'claude-code' && !infoOf)) return;
       try {
         const i = a.provider === 'codex' ? codexInfo(this.dirOf(a)) : await infoOf!(a.configDir);
         const now = this.get(a.id)!;
@@ -401,4 +408,14 @@ export class Accounts {
     this.usages.delete(id);
     this.notify();
   }
+}
+
+/** What `opencode auth list` says it's signed in to ("OpenCode Console · Personal"), or null when nothing. */
+export function opencodeSignedIn(out: string): string | null {
+  const seen = new Set<string>();
+  for (const line of out.split('\n')) {
+    const [integration, account] = line.trim().split(/\s{2,}/);
+    if (integration && account && !/^No authenticated/i.test(integration)) seen.add(`${integration} · ${account}`);
+  }
+  return seen.size ? [...seen].join(', ') : null;
 }

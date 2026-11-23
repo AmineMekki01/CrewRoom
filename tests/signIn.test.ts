@@ -43,3 +43,11 @@ test('only the tools\' own sign-in sites count as sign-in pages', () => {
   expect(isSignInPage('https://opencode.ai.evil.com/x')).toBe(false);
   expect(isSignInPage('http://claude.ai/x')).toBe(false);
 });
+
+test('a sign-in address split across two pieces of output is passed on whole, once', async () => {
+  const urls: string[] = [];
+  const run = runSignIn({ command: process.execPath, env: {}, onUrl: (u) => urls.push(u),
+    args: script(`process.stdout.write('●  https://opencode.ai/console/device?user_co'); setTimeout(() => { process.stdout.write('de=ABCD-1234&client_id=opencode-cli\\n'); process.exit(0) }, 100)`) });
+  await run.done;
+  expect(urls).toEqual(['https://opencode.ai/console/device?user_code=ABCD-1234&client_id=opencode-cli']);
+});
