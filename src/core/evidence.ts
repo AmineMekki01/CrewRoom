@@ -45,6 +45,8 @@ export function consoleErrors(dir: string, max = 5): string[] {
     .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n'))
     .map((l) => l.replace(/^\[\s*\d+ms\]\s*/, ''))
     .filter((l) => l.startsWith('[ERROR]') || /^(Uncaught |Unhandled |\w*Error\b:)/.test(l))
+    // A failed request (a missing favicon, an expected 401) is the browser's note, not an error in the app.
+    .filter((l) => !l.startsWith('[ERROR] Failed to load resource'))
     .map((l) => l.slice(0, 200));
   return [...new Set(found)].slice(0, max);
 }
@@ -68,7 +70,9 @@ export function findFfmpeg(): Promise<string | null> {
  */
 export async function shortenVideos(dir: string): Promise<void> {
   if (!fs.existsSync(dir)) return;
-  const videos = fs.readdirSync(dir).filter((f) => f.endsWith('.webm') && !f.endsWith('-short.webm'));
+  // Not one written in the last seconds: Playwright may still be recording it (the agent hasn't stopped the video).
+  const videos = fs.readdirSync(dir).filter((f) => f.endsWith('.webm') && !f.endsWith('-short.webm')
+    && Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > 5000);
   const bin = videos.length ? await findFfmpeg() : null;
   if (!bin) return;
   for (const v of videos) {
@@ -76,6 +80,7 @@ export async function shortenVideos(dir: string): Promise<void> {
     try {
       await promisify(execFile)(bin, ['-v', 'error', '-y', '-i', path.join(dir, v), '-vf', 'mpdecimate=max=8,setpts=N/FRAME_RATE/TB', '-an',
         '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', out], { timeout: 180_000 });
+      if (!(fs.statSync(out).size > 1000)) throw new Error('the shortened video came out empty');
       fs.rmSync(path.join(dir, v));
     } catch (e) {
       fs.rmSync(out, { force: true }); // keep the original

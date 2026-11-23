@@ -89,9 +89,9 @@ export class Pipeline {
     const { team } = this;
     let t = team.assignReviewers(team.store.getTicket(ticketId)!);
     const p = team.store.getProject(t.projectId)!;
+    await shortenVideos(evidenceDir(this.o.home, t, 'dev')); // outside the git lock: nothing here needs it
     try {
       const pr = await team.lock(p.id).run(async () => {
-        await shortenVideos(evidenceDir(this.o.home, t, 'dev'));
         const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path, repo: p.githubRepo!, ticketId: t.id,
           round: t.round, role: 'dev', proofs: listProof(evidenceDir(this.o.home, t, 'dev')) });
         const body = prBody(t, done, proofs);
@@ -132,7 +132,10 @@ export class Pipeline {
     }
     const published = await team.lock(p.id).run(() => publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path,
       repo: p.githubRepo!, ticketId: t.id, round: t.round, role: step, proofs }));
-    if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published);
+    // Spec §29: errors the app logged while QA used it are reported whatever QA concluded, in either verdict form.
+    const errors = step === 'qa' ? consoleErrors(evidenceDir(this.o.home, t, 'qa')) : [];
+    const errorsText = errors.length ? `\n\n**Errors in the app's console during QA**\n${errors.map((x) => `- ${x}`).join('\n')}` : '';
+    if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published, errors, errorsText);
     const structured = step === 'review' && (v.summary != null || v.findings != null);
     const findings = v.findings ?? [];
     const ok = structured ? !findings.some((f) => f.severity === 'blocking') : v.ok ?? true;
@@ -145,15 +148,15 @@ export class Pipeline {
       await team.github.review(p.path, p.githubRepo!, t.pr!, { body, comments })
         .catch(() => team.github.comment(p.path, t.pr!, body)).catch(postFailed);
     } else {
-      await team.github.comment(p.path, t.pr!, verdictComment(step, from.character, { ...v, ok, notes }) + unverifiedText(v.unverified)).catch(postFailed);
+      await team.github.comment(p.path, t.pr!, verdictComment(step, from.character, { ...v, ok, notes }) + unverifiedText(v.unverified) + errorsText).catch(postFailed);
     }
-    const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published, unverified: v.unverified,
+    const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published, unverified: v.unverified, ...(step === 'qa' ? { consoleErrors: errors } : {}),
       ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}) };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
     if (!ok) {
       const forDev = structured ? findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n') || notes : notes;
-      return this.fail(updated, from.character, step, forDev);
+      return this.fail(updated, from.character, step, forDev + (errors.length ? `\nErrors in the app's console during QA:\n- ${errors.join('\n- ')}` : ''));
     }
     if (step !== 'review') return this.ready(updated, p);
     const next = await this.afterReview(updated, p);
@@ -161,15 +164,12 @@ export class Pipeline {
     return next;
   }
 
-  private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[]): Promise<Ticket> {
+  private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[], errors: string[], errorsText: string): Promise<Ticket> {
     const { team } = this;
     const results = v.results ?? [];
     const ok = v.ok !== false && results.every((r) => r.ok);
     const summary = v.summary ?? v.notes ?? '';
-    // Spec §29: errors the app logged while QA used it are reported whatever QA concluded.
-    const errors = consoleErrors(evidenceDir(this.o.home, t, 'qa'));
-    const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs) + unverifiedText(v.unverified)
-      + (errors.length ? `\n\n**Errors in the app's console during QA**\n${errors.map((x) => `- ${x}`).join('\n')}` : '');
+    const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs) + unverifiedText(v.unverified) + errorsText;
     await team.github.comment(p.path, t.pr!, body).catch((e) =>
       team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` }));
     const scenarios = { passed: results.filter((r) => r.ok).length, total: results.length };
@@ -179,7 +179,7 @@ export class Pipeline {
     team.apps.stop(`${t.id}-qa`);
     if (!ok) {
       const failed = results.filter((r) => !r.ok).map((r) => `${r.name}: ${r.steps ?? ''} → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}`);
-      return this.fail(updated, from.character, 'qa', failed.join('\n') || summary);
+      return this.fail(updated, from.character, 'qa', (failed.join('\n') || summary) + (errors.length ? `\nErrors in the app's console during QA:\n- ${errors.join('\n- ')}` : ''));
     }
     return this.ready(updated, p);
   }

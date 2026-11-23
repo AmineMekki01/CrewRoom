@@ -111,7 +111,7 @@ const PROOF: Partial<Record<Role, [string, string]>> = {
    what differs (stored data, a value) in the scenario instead of another identical screenshot.
    A crash, an error screen or an error in the console is always a finding, even when your test data caused it: report
    it as a failed scenario with the data you used, and say whether real users could hit it (old or edited data, slow
-   network, unusual input).
+   network, unusual input). A failed request your check expected (a 401 for a wrong password) is not one.
 4. Run the repo's tests and the dev's browser tests if there are any. Then stop_app.`,
     `2. Run the plan by reading the code and running the repo's tests and the dev's tests, if there are any.`,
   ],
