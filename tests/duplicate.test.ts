@@ -7,3 +7,9 @@ test("a duplicate's personality speaks of the new name, whole words only", () =>
   expect(personalityFor('Kai checks the Kaiser roll and the kai-test.', 'Kai', 'Rio')).toBe('Rio checks the Kaiser roll and the kai-test.');
   expect(personalityFor('Nothing about them.', 'Amine', 'Sam')).toBe('Nothing about them.');
 });
+
+test('names next to accented letters are not cut into', () => {
+  expect(personalityFor('Ana and Anaïs', 'Ana', 'Sam')).toBe('Sam and Anaïs');
+  expect(personalityFor('Élia and Lia', 'Lia', 'Sam')).toBe('Élia and Sam');
+  expect(personalityFor('LÉA reviews; léa approves', 'Léa', 'Ines')).toBe('Ines reviews; Ines approves');
+});
