@@ -137,8 +137,20 @@ A broken file shows its error in the sidebar instead of stopping the app.
 and proposals to review, work ready to merge. Each one also shows a Mac notification; clicking it opens the
 right place. Agent chat never notifies.
 
-**Team chat** shows every message between agents and with you. Pick an agent and write to them: they read it at
-their next step. In a session, **Stop & send** interrupts the agent first.
+**Talking with characters.** Click a character in the sidebar:
+- **Their work:** every ticket they built, reviewed or tested here, newest first, with status, PR and the review or
+  QA result, plus what they're working on right now. Built from Crewroom's records, so it costs nothing.
+- **Their chat:** ask what they did and why, or think through a problem together. They only read here (the code,
+  and the full history of this project's sessions through `recall` and `get_history`) and say where their answers
+  come from. When you agree on new work, they put it on the Board as a planned ticket for you to approve; when you
+  want to change something they're building, they pass it to that work. One chat per day; the next day's starts
+  with the end of the last. What you tell them there feeds the crew's memory.
+
+**Overlapping work:** tickets whose branches change the same files show a warning on the Board ("Overlaps #8
+(App.js)"), so you can expect a merge conflict before it happens.
+
+**Team chat** shows every message between agents and with you. Write to a character and the message goes to their chat; their
+answer appears here too. To reach their live work on purpose, pick "Name · #7 work". In a session, **Stop & send** interrupts the agent first.
 
 If two agents trade 6 messages without editing or running anything, both pause and the inbox offers
 **Resume both**.
