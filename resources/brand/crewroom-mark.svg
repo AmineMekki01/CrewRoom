@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Crewroom</title>
+  <defs>
+    <radialGradient id="person" cx="0.38" cy="0.32" r="0.8">
+      <stop offset="0" stop-color="#3A4556"/>
+      <stop offset="1" stop-color="#151B24"/>
+    </radialGradient>
+    <radialGradient id="lead" cx="0.38" cy="0.32" r="0.8">
+      <stop offset="0" stop-color="#6E8BF7"/>
+      <stop offset="1" stop-color="#2443C4"/>
+    </radialGradient>
+  </defs>
+  <!-- Six people in a C; the blue one is you, leading. Centred optically on the visible dots. -->
+  <g transform="translate(1.9 0)">
+    <path d="M74.5 29.4A32 32 0 1 0 74.5 70.6" fill="none" stroke="#1D2530" stroke-opacity="0.08" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="46.7" cy="18.2" r="8.5" fill="url(#person)"/>
+    <circle cx="21.7" cy="35" r="8.5" fill="url(#person)"/>
+    <circle cx="21.7" cy="65" r="8.5" fill="url(#person)"/>
+    <circle cx="46.7" cy="81.8" r="8.5" fill="url(#person)"/>
+    <circle cx="74.5" cy="70.6" r="8.5" fill="url(#person)"/>
+    <circle cx="74.5" cy="29.4" r="8.5" fill="url(#lead)"/>
+  </g>
+</svg>
