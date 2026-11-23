@@ -730,3 +730,29 @@ test("an approval with checks the reviewer or QA couldn't run says so on the PR 
   expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({ kind: 'review',
     text: expect.stringMatching(/⚠ couldn't verify: npm run test:e2e: the browser would not start \(Lea\); offline mode: no way to cut the network \((Kai|Nora)\)/) })]);
 });
+
+test("review and QA copies get the dev's own dependencies, refreshed every round", async () => {
+  const c = await ghCrew();
+  fs.mkdirSync(path.join(c.proj, 'node_modules', 'old-dep'), { recursive: true }); // the main checkout: before this ticket
+  const [t0] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+  await c.team.approvePlan(c.projectId);
+  await c.team.tick(c.projectId);
+  const wt = c.store.getTicket(t0.id)!.worktree!;
+  fs.appendFileSync(path.join(c.proj, '.git', 'info', 'exclude'), '\n/node_modules\n'); // as a real project ignores it
+  const dep = (dir: string, name: string) => fs.existsSync(path.join(dir, 'node_modules', name, 'package.json'));
+  const add = (name: string) => { fs.mkdirSync(path.join(wt, 'node_modules', name), { recursive: true }); fs.writeFileSync(path.join(wt, 'node_modules', name, 'package.json'), '{}'); };
+  add('@playwright/test'); // the ticket adds a dependency
+  const commit = (f: string) => { fs.writeFileSync(path.join(wt, f), f); git(wt, ['add', f]); git(wt, ['commit', '-qm', f]); };
+  commit('a.txt');
+  let t = await c.team.setTicketStatus(t0.id, 'in_review', '', 'Amine', { what: 'Built it.', howTested: 'By hand.' }).then(() => c.store.getTicket(t0.id)!);
+  const review = c.sessionOf(t.id, 'reviewer')!.cwd!;
+  expect(dep(review, '@playwright/test')).toBe(true);
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'Needs one more.', findings: [{ severity: 'blocking', text: 'x' }] });
+  add('zod-extra'); // round 2 adds another
+  commit('b.txt');
+  await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Fixed.', howTested: 'By hand.' });
+  expect(dep(review, 'zod-extra')).toBe(true);
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, c.store.getTicket(t.id)), { summary: 'ok', findings: [] });
+  const qaCopy = c.sessionOf(t.id, 'qa')!.cwd!;
+  expect(dep(qaCopy, '@playwright/test') && dep(qaCopy, 'zod-extra')).toBe(true);
+});
