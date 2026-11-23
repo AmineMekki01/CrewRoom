@@ -47,6 +47,7 @@ const api: SwarmApi = {
   characterTimeline: invoke('characterTimeline'),
   characterChat: invoke('characterChat'),
   addAccount: invoke('addAccount'),
+  signIn: invoke('signIn'),
   loginDone: invoke('loginDone'),
   updateAccount: invoke('updateAccount'),
   removeAccount: invoke('removeAccount'),

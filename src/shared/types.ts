@@ -222,6 +222,8 @@ export interface SwarmApi {
   listAccounts(): Promise<(Account & { usage: Usage | null; notice?: string | null })[]>;
   /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
   addAccount(provider?: Provider): Promise<{ account: Account; ptyId: string; title: string }>;
+  /** Signs one of Crewroom's own accounts in, in its own folder. */
+  signIn(accountId: number): Promise<{ account: Account; ptyId: string; title: string }>;
   /** The login tab is done: closes it and reads the account's email, plan and usage. */
   loginDone(accountId: number, ptyId: string): Promise<void>;
   updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string }): Promise<Account>;
@@ -303,6 +305,8 @@ export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
 /** A Claude Code login Crewroom can run agents on (spec §23). configDir null = the terminal login (~/.claude). */
 export interface Account {
   id: number; provider: Provider; label: string; configDir: string | null; cap: number; enabled: boolean; email: string | null; plan: string | null; createdAt: number;
+  /** A terminal login Crewroom no longer uses (replaced by an account of its own); kept to find old conversations. */
+  retired?: boolean;
 }
 /** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
 export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }
