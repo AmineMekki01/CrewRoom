@@ -60,7 +60,7 @@ export class Meetings extends EventEmitter {
     if (!participants.length) throw new Error('Pick at least one character for the meeting.');
     const host = o.host && participants.includes(o.host) ? o.host
       : participants.find((n) => chars.find((c) => c.name === n)?.roles.includes('lead')) ?? participants[0];
-    const m = this.t.store.addMeeting({ projectId, title: o.title.trim() || 'Meeting', kind: o.kind, host, participants, maxReplies: o.maxReplies ?? 6 });
+    const m = this.t.store.addMeeting({ projectId, title: o.title.trim() || 'Meeting', kind: o.kind, host, participants, maxReplies: o.maxReplies ?? 20 });
     this.emit('meeting', m);
     const others = participants.filter((n) => n !== host);
     // The opening depends on the template; "free" waits for the user.
@@ -80,7 +80,11 @@ export class Meetings extends EventEmitter {
     if (m.status !== 'open') throw new Error('This meeting has ended.');
     const msg = this.post(m.id, USER, text);
     const asked = mentions(text, m.participants);
-    this.enqueue(m.id, (asked.length ? asked : [m.host]).map((speaker) => ({ speaker })), m.maxReplies, true);
+    // No @mention: the user is asking the room. The host hears the people concerned before deciding.
+    const room = m.participants.length > 1
+      ? 'The user asked the room. Give your view in a few lines, then @mention the one or two people whose work or expertise it touches; decide only after hearing them (alone only for a simple factual question).'
+      : undefined;
+    this.enqueue(m.id, asked.length ? asked.map((speaker) => ({ speaker })) : [{ speaker: m.host, extra: room }], m.maxReplies, true);
     return msg;
   }
 
@@ -126,7 +130,7 @@ export class Meetings extends EventEmitter {
         if (count >= next.limit) {
           // Over the limit: drop the rest of this exchange and wait for the user.
           this.queue.set(meetingId, q.filter((t) => (t as Turn & { fresh: boolean }).fresh));
-          this.post(meetingId, SYSTEM, 'Reply limit reached: write to continue.');
+          this.post(meetingId, SYSTEM, `Safety limit reached (${this.meeting(meetingId).maxReplies} replies): write to continue.`);
           continue;
         }
         this.replies.set(meetingId, count + 1);
