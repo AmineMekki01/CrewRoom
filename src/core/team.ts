@@ -614,7 +614,18 @@ export class Team extends EventEmitter implements TeamPort {
     if (!m?.outcome) throw new Error('This meeting has no outcome yet.');
     const o = m.outcome;
     const applied = new Set(m.applied);
-    const once = (key: string, fn: () => void) => { if (applied.has(key)) return; fn(); applied.add(key); };
+    const failed: string[] = [];
+    // Each item on its own: saved as soon as it's done, so a later failure never makes a retry repeat it.
+    const once = (key: string, fn: () => void) => {
+      if (applied.has(key)) return;
+      try {
+        fn();
+        applied.add(key);
+        this.store.updateMeeting(m.id, { applied: [...applied] });
+      } catch (e) {
+        failed.push(`${key}: ${(e as Error).message}`);
+      }
+    };
     for (const i of choice.tickets) {
       const a = o.actions[i];
       if (a) once(`ticket:${i}`, () => this.proposeTicket(m.projectId, m.host, { title: a.title, spec: `${a.detail}\n\n(From the meeting "${m.title}".)`, acceptance: [a.detail.split('\n')[0]], assignee: a.assignee }, 'meeting'));
@@ -627,7 +638,8 @@ export class Team extends EventEmitter implements TeamPort {
       if (!a) continue;
       once(`help:${i}`, () => {
         const t = a.ticket != null ? this.store.getTicket(a.ticket) : undefined;
-        const work = t && t.projectId === m.projectId && OPEN_WORK.includes(t.status)
+        // Only work that isn't in review or QA yet: a change now would skip the review (same rule as tell_ticket).
+        const work = t && t.projectId === m.projectId && ['in_progress', 'changes_needed', 'blocked'].includes(t.status)
           ? this.store.listSessions(m.projectId).find((s) => s.ticketId === t.id && s.role === 'dev') : undefined;
         // Into the live work when there is some; otherwise it becomes a planned ticket for the helper.
         if (work) this.mgr.deliver(work.id, `the meeting "${m.title}"`, a.detail, { wake: true });
@@ -645,6 +657,7 @@ export class Team extends EventEmitter implements TeamPort {
     }
     const done = this.store.updateMeeting(m.id, { applied: [...applied] });
     this.meetings.emit('meeting', done);
+    if (failed.length) throw new Error(`Some items couldn't be kept (the rest were): ${failed.join('; ')}`);
     return done;
   }
 

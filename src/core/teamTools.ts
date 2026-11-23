@@ -178,6 +178,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     return ctx.team.rosterText(ctx.projectId) || 'Nobody is working right now.';
   },
   async send_message(ctx, { to, text, ticket }: { to: string; text: string; ticket?: number }) {
+    if (ctx.role === 'meeting') return 'Error: in a meeting, say it in the room; the user keeps what matters at wrap-up.';
     try {
       ctx.team.sendMessage(ctx.projectId, ctx.character, to, text, ticket ?? ctx.ticketId ?? undefined);
       return to === 'you' ? 'Sent to the user (shown in the team chat).' : `Sent to ${to}.`;
@@ -186,10 +187,12 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     }
   },
   async read_messages(ctx) {
+    if (ctx.role === 'meeting') return 'Error: in a meeting, say it in the room; the user keeps what matters at wrap-up.';
     const unread = ctx.team.readMessages(ctx.projectId, ctx.character);
     return unread.length ? unread.map((m) => `${m.from}${m.ticketId ? ` (#${m.ticketId})` : ''}: ${m.text}`).join('\n') : 'No new messages.';
   },
   async ask_human(ctx, { text, options }: { text: string; options?: string[] }) {
+    if (ctx.role === 'meeting') return 'Error: in a meeting, say it in the room; the user keeps what matters at wrap-up.';
     ctx.team.askHuman(ctx.projectId, ctx.sessionId, ctx.character, text, options);
     return 'Asked. The answer will arrive as a message from you.';
   },
@@ -234,6 +237,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     return ctx.team.appLogs(ctx) || '(no output yet)';
   },
   async remember(ctx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }) {
+    if (ctx.role === 'meeting') return 'Error: in a meeting, say it in the room; the user keeps what matters at wrap-up.';
     try {
       return `Saved as n${ctx.team.remember(ctx, i).id}.`;
     } catch (e) {

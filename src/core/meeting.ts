@@ -14,8 +14,7 @@ export interface MeetingTeam {
 
 const USER = 'you';
 const SYSTEM = 'Crewroom';
-const TURN_LIMIT_MS = 10 * 60_000;
-interface Turn { speaker: string; extra?: string }
+interface Turn { speaker: string; extra?: string; wrap?: boolean }
 
 /** `@Name` mentions in a text that name meeting participants, in order, without repeats. */
 export function mentions(text: string, participants: string[]): string[] {
@@ -41,9 +40,14 @@ export class Meetings extends EventEmitter {
   private waiting = new Map<number, (text: string | null, error?: string) => void>();
   private said = new Map<number, string>();
 
+  /** How long a reply may take before the meeting moves on (the turn is then stopped). */
+  turnLimitMs = 10 * 60_000;
+
   constructor(private t: MeetingTeam) {
     super();
     t.mgr.on('event', (se: StoredEvent) => this.onEvent(se));
+    // A wrap-up cut off by a restart: the meeting is open again (the queue didn't survive).
+    t.store.db.prepare("UPDATE meetings SET status = 'open' WHERE status = 'wrapping'").run();
   }
 
   busy(meetingId: number): boolean {
@@ -72,6 +76,7 @@ export class Meetings extends EventEmitter {
   /** The user speaks: shown at once; the people they @mention answer (else the host), after anyone answering now. */
   say(meetingId: number, text: string): MeetingMessage {
     const m = this.meeting(meetingId);
+    if (m.status === 'wrapping') throw new Error('The host is wrapping up; write again once the outcome is in.');
     if (m.status !== 'open') throw new Error('This meeting has ended.');
     const msg = this.post(m.id, USER, text);
     const asked = mentions(text, m.participants);
@@ -82,11 +87,11 @@ export class Meetings extends EventEmitter {
   /** The user asks to wrap up: the host writes the outcome with end_meeting (spec §26). */
   wrapUp(meetingId: number): Meeting {
     const m = this.meeting(meetingId);
-    if (m.status === 'ended') return m;
+    if (m.status === 'ended' || (m.status === 'wrapping' && this.busy(m.id))) return m;
     const w = this.t.store.updateMeeting(m.id, { status: 'wrapping' });
     this.emit('meeting', w);
     this.queue.set(m.id, []); // nothing else is said once the user asks to wrap up
-    this.enqueue(m.id, [{ speaker: m.host, extra: 'Wrap up the meeting now: call end_meeting with a short summary, the decisions, the open questions and the action items (ticket: new work, with who should build it; help: someone helping a teammate on a live ticket, with its number). Then say one line.' }], 1, true);
+    this.enqueue(m.id, [{ speaker: m.host, wrap: true, extra: 'Wrap up the meeting now: call end_meeting with a short summary, the decisions, the open questions and the action items (ticket: new work, with who should build it; help: someone helping a teammate on a live ticket, with its number). Then say one line.' }], 1, true);
     return w;
   }
 
@@ -125,7 +130,14 @@ export class Meetings extends EventEmitter {
           continue;
         }
         this.replies.set(meetingId, count + 1);
-        await this.turn(meetingId, next, next.limit);
+        try {
+          await this.turn(meetingId, next, next.limit);
+        } catch (e) {
+          // One turn going wrong (project removed, session taken over…) never stops the meeting for good.
+          if (!this.t.store.getMeeting(meetingId)) { this.queue.delete(meetingId); break; }
+          this.post(meetingId, SYSTEM, `${next.speaker} can't answer right now: ${(e as Error).message}`);
+          if (next.wrap && this.meeting(meetingId).status === 'wrapping') this.emit('meeting', this.t.store.updateMeeting(meetingId, { status: 'open' }));
+        }
       }
     } finally {
       this.running.delete(meetingId);
@@ -162,31 +174,36 @@ export class Meetings extends EventEmitter {
     } else {
       this.post(m.id, SYSTEM, `${turn.speaker} can't answer right now: ${reply.error ?? 'no answer'}`);
     }
-    // A wrap-up turn that ended without end_meeting: back to open, the user can try again.
+    // The wrap-up turn ended without end_meeting: back to open, the user can try again.
     const after = this.meeting(m.id);
-    if (after.status === 'wrapping' && turn.speaker === after.host) {
+    if (turn.wrap && after.status === 'wrapping') {
       this.emit('meeting', this.t.store.updateMeeting(m.id, { status: 'open' }));
       this.post(m.id, SYSTEM, `${after.host} didn't write the outcome. Try Wrap up again.`);
     }
   }
 
-  /** Sends a turn and waits for its end: the last words of the turn, or why there are none. */
-  private ask(sessionId: number, text: string): Promise<{ text: string | null; error?: string }> {
+  /**
+   * Sends a turn and waits for its end: the last words of the turn, or why there are none. A turn the meeting gives
+   * up on is stopped, so its answer can never arrive later as the answer to another question.
+   */
+  private async ask(sessionId: number, text: string): Promise<{ text: string | null; error?: string }> {
+    if (this.t.store.getSession(sessionId)?.status === 'running') await this.t.mgr.stop(sessionId);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => finish(null, 'no answer in 10 minutes'), TURN_LIMIT_MS);
+      const timer = setTimeout(() => giveUp(`no answer in ${Math.round(this.turnLimitMs / 60_000) || 1} minutes`), this.turnLimitMs);
       const finish = (t: string | null, error?: string) => {
         clearTimeout(timer);
         this.waiting.delete(sessionId);
         this.said.delete(sessionId);
         resolve({ text: t, error });
       };
+      const giveUp = (why: string) => { finish(null, why); void this.t.mgr.stop(sessionId); };
       this.waiting.set(sessionId, finish);
       this.t.mgr.send(sessionId, text);
       // It couldn't start (no account, folder, …): the session says why.
       const st = this.t.store.getSession(sessionId)?.status;
       if (this.waiting.has(sessionId) && (st === 'waiting' || st === 'error')) {
         const why = [...this.t.store.listEvents(sessionId)].reverse().find((e) => e.event.kind === 'error' || e.event.kind === 'note')?.event as { text?: string } | undefined;
-        finish(null, why?.text ?? (st === 'waiting' ? 'its accounts are full' : 'it failed to start'));
+        giveUp(why?.text ?? (st === 'waiting' ? 'its accounts are full' : 'it failed to start'));
       }
     });
   }
@@ -196,10 +213,15 @@ export class Meetings extends EventEmitter {
     if (!done) return;
     const e = se.event;
     if (e.kind === 'assistant_text') this.said.set(se.sessionId, e.text);
-    if (e.kind === 'turn_done') {
-      if (e.isError) done(null, e.errorText ?? 'the turn failed');
-      else done(this.said.get(se.sessionId) ?? null, 'it said nothing');
-    }
+    if (e.kind !== 'turn_done' || e.stopped) return; // a stopped turn is an older one being cut off
+    if (!e.isError) { done(this.said.get(se.sessionId) ?? null, 'it said nothing'); return; }
+    // A limit error may move the session to another account and resend the same turn: then keep waiting.
+    setTimeout(() => {
+      if (this.waiting.get(se.sessionId) !== done) return;
+      if (this.t.store.getSession(se.sessionId)?.status === 'running') return;
+      done(null, e.errorText ?? 'the turn failed');
+      void this.t.mgr.stop(se.sessionId);
+    }, 0);
   }
 
   /** The participant's session for this meeting (created on first use). */

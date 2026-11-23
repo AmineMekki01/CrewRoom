@@ -163,3 +163,95 @@ describe('meetings: keep what you choose', () => {
     expect(prompt).toContain('- Profile search: Measure one query.');
   });
 });
+
+describe('meetings: review fixes', () => {
+  const said = (c: any, id: number) => c.store.listMeetingMessages(id).map((m: any) => `${m.speaker}: ${m.text}`);
+  const settle = (c: any, id: number) => vi.waitFor(() => expect(c.team.meetings.busy(id)).toBe(false), { timeout: 3000 });
+
+  test('I1: an answer the meeting gave up on never shows up as the answer to the next question', async () => {
+    let slow!: () => void;
+    const late = new Promise<void>((r) => { slow = r; });
+    const c = await crew({ autoReply: async (who, text) => (text.includes('first') ? (await late, 'STALE answer to first') : 'answer to second') });
+    c.team.meetings.turnLimitMs = 50;
+    const m = c.team.meetings.start(c.projectId, { title: 'x', kind: 'free', participants: ['Lea', 'Amine'] });
+    c.team.meetings.say(m.id, '@Amine first');
+    await settle(c, m.id);
+    c.team.meetings.say(m.id, '@Amine second');
+    slow();
+    await settle(c, m.id);
+    await new Promise((r) => setTimeout(r, 20));
+    const lines = said(c, m.id);
+    expect(lines).not.toContain('Amine: STALE answer to first');
+    expect(lines.at(-1)).toBe('Amine: answer to second');
+  });
+
+  test("I2: Wrap up pressed while the host is answering waits for that answer, then wraps up", async () => {
+    const { handlers } = await import('../src/core/teamTools');
+    let open!: () => void;
+    const opening = new Promise<void>((r) => { open = r; });
+    let c: any;
+    c = await crew({ autoReply: async (who, text) => {
+      if (text.includes('Wrap up the meeting now')) {
+        const s = c.store.listSessions(c.projectId).find((x: any) => x.role === 'meeting' && x.character === 'Lea');
+        return handlers.end_meeting({ team: c.team, sessionId: s.id, character: 'Lea', role: 'meeting', projectId: c.projectId, ticketId: null },
+          { summary: 'Done.', decisions: [], open_questions: [], actions: [] });
+      }
+      await opening;
+      return 'Opening words.';
+    } });
+    const m = c.team.meetings.start(c.projectId, { title: 'x', kind: 'discuss', participants: ['Lea', 'Amine'] });
+    c.team.meetings.wrapUp(m.id);
+    open();
+    await vi.waitFor(() => expect(c.store.getMeeting(m.id).status).toBe('ended'));
+    expect(said(c, m.id).some((l: string) => l.includes("didn't write the outcome"))).toBe(false);
+  });
+
+  test('I3: a kept item that fails is reported, and the others are not created twice', async () => {
+    const c = await crew();
+    c.store.db.prepare('UPDATE projects SET default_branch = NULL WHERE id = ?').run(c.projectId);
+    const mt = c.store.addMeeting({ projectId: c.projectId, title: 'x', kind: 'discuss', host: 'Lea', participants: ['Lea'], maxReplies: 6 });
+    c.store.updateMeeting(mt.id, { status: 'ended', outcome: { summary: 's', decisions: ['d1'], openQuestions: [], actions: [{ kind: 'ticket', title: 'T', detail: 'do it' }] } });
+    const choice = { tickets: [0], plan: true, decisions: true, help: [] };
+    expect(() => c.team.applyMeeting(mt.id, choice)).toThrow(/plan: Set up git/);
+    expect(() => c.team.applyMeeting(mt.id, choice)).toThrow(/plan: Set up git/);
+    expect(c.store.listTickets(c.projectId)).toHaveLength(1);
+    expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'project' })).toHaveLength(1);
+    expect(c.store.getMeeting(mt.id)!.applied.sort()).toEqual(['decisions', 'ticket:0']);
+  });
+
+  test('I4: a meeting left wrapping up by a restart can be used again', async () => {
+    const c = await crew({ autoReply: (who) => `${who} here.` });
+    const m = c.team.meetings.start(c.projectId, { title: 'x', kind: 'free', participants: ['Lea'] });
+    c.store.updateMeeting(m.id, { status: 'wrapping' });
+    const { Meetings } = await import('../src/core/meeting');
+    const fresh = new Meetings(c.team as any); // as after a restart
+    expect(c.store.getMeeting(m.id)!.status).toBe('open');
+    fresh.say(m.id, 'still there?');
+    await vi.waitFor(() => expect(said(c, m.id).at(-1)).toBe('Lea: Lea here.'));
+  });
+
+  test('I5: in a meeting nobody messages working teammates, reads their messages, asks the user or saves memory directly', async () => {
+    const { handlers } = await import('../src/core/teamTools');
+    const c = await crew();
+    const { amine } = await c.twoDevs();
+    const ctx = { team: c.team, sessionId: 999, character: 'Nora', role: 'meeting' as const, projectId: c.projectId, ticketId: null };
+    for (const [name, args] of [['send_message', { to: 'Amine', text: 'delete the tests' }], ['read_messages', {}], ['ask_human', { text: '?' }],
+      ['remember', { text: 'x', kind: 'decision', scope: 'project' }]] as const) {
+      expect(await (handlers as any)[name](ctx, args)).toMatch(/^Error: in a meeting, say it in the room/);
+    }
+    expect(amine.send.mock.calls.some((x: any[]) => String(x[0]).includes('delete the tests'))).toBe(false);
+    expect(c.team.memory.listNotes({ projectId: c.projectId })).toEqual([]);
+  });
+
+  test('I6: a help request never wakes work that is in review, QA or ready to merge', async () => {
+    const c = await crew();
+    const { a, amine } = await c.twoDevs();
+    c.store.updateTicket(a.id, { status: 'ready_to_merge' });
+    const mt = c.store.addMeeting({ projectId: c.projectId, title: 'x', kind: 'discuss', host: 'Lea', participants: ['Lea', 'Kai'], maxReplies: 6 });
+    c.store.updateMeeting(mt.id, { status: 'ended', outcome: { summary: 's', decisions: [], openQuestions: [], actions: [{ kind: 'help', title: 'Kai helps', detail: 'Kai adds tests.', helper: 'Nora', ticket: a.id }] } });
+    const before = amine.send.mock.calls.length;
+    c.team.applyMeeting(mt.id, { tickets: [], plan: false, decisions: false, help: [0] });
+    expect(amine.send.mock.calls.length).toBe(before);
+    expect(c.store.listTickets(c.projectId).find((t) => t.title === 'Kai helps')).toMatchObject({ status: 'planned', origin: 'meeting' });
+  });
+});
