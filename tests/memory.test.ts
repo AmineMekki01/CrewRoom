@@ -162,3 +162,24 @@ test('deleting a replacing note keeps the old one replaced', () => {
   memory.deleteNote(n2.id);
   expect(memory.listNotes({ projectId: p }).map((n) => n.id)).not.toContain(n1.id);
 });
+
+test('a note says how it was made and who saved it; your edits are marked', () => {
+  const { memory } = setup();
+  const auto = memory.addNote({ scope: 'character', kind: 'lesson', text: 'Run the app before saying done', character: 'Amine' });
+  expect(auto).toMatchObject({ origin: 'auto', author: null, editedAt: null });
+  const saved = memory.addNote({ scope: 'character', kind: 'lesson', text: 'Check the board', character: 'Amine', origin: 'agent', author: 'Amine' });
+  expect(saved).toMatchObject({ origin: 'agent', author: 'Amine' });
+  const edited = memory.editByYou(auto.id, 'Run the app and the tests before saying done');
+  expect(edited.text).toBe('Run the app and the tests before saying done');
+  expect(edited.editedAt).toEqual(expect.any(Number));
+  expect(memory.updateNote(saved.id, { text: 'Check the board first' }).editedAt).toBeNull();
+});
+
+test("a character's notes are theirs in every project; a note you add is yours", () => {
+  const { memory, p } = setup();
+  memory.addNote({ scope: 'character', kind: 'lesson', text: 'Lea lesson', character: 'Lea' });
+  memory.addNote({ scope: 'project', kind: 'decision', text: 'project fact', projectId: p });
+  const mine = memory.addNote({ scope: 'character', kind: 'convention', text: 'Amine writes tests first', character: 'Amine', origin: 'you' });
+  expect(memory.listNotes({ scope: 'character', character: 'Amine' }).map((n) => [n.text, n.origin])).toEqual([['Amine writes tests first', 'you']]);
+  expect(memory.yours(mine.id)).toBe(true);
+});

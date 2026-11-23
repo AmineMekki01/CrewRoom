@@ -129,7 +129,7 @@ export function applyOps(memory: Memory, ops: NoteOp[], i: LearnInput): MemoryNo
   };
   const mayChange = (id?: number, quote?: string): boolean => {
     const n = id != null ? memory.getNote(id) : undefined;
-    if (!n || n.supersededBy != null) return false;
+    if (!n || n.supersededBy != null || memory.yours(n.id)) return false; // your own notes are yours to change
     if (n.scope === 'user') return quoted(quote);
     if (n.scope === 'project') return n.projectId === i.projectId;
     return !!n.character && i.participants.includes(n.character);

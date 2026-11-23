@@ -61,6 +61,8 @@ const api: SwarmApi = {
   memoryList: invoke('memoryList'),
   memorySearch: invoke('memorySearch'),
   memoryUpdate: invoke('memoryUpdate'),
+  memoryCharacter: invoke('memoryCharacter'),
+  memoryAdd: invoke('memoryAdd'),
   memoryDelete: invoke('memoryDelete'),
   eventSession: invoke('eventSession'),
   retryTicket: invoke('retryTicket'),

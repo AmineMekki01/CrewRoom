@@ -101,3 +101,17 @@ test('the note prompt works without a ticket (a chat)', () => {
   expect(prompt).toContain('A conversation with the user');
   expect(prompt).not.toContain('Acceptance criteria');
 });
+
+test("the writer never changes or replaces a note you wrote or edited", () => {
+  const { memory, input } = setup();
+  const yours = memory.addNote({ scope: 'project', kind: 'convention', text: 'Use tabs', projectId: input.projectId, origin: 'you' });
+  const edited = memory.addNote({ scope: 'project', kind: 'convention', text: 'Version from app.json', projectId: input.projectId });
+  memory.editByYou(edited.id, 'Version from app.json, never a literal');
+  const out = applyOps(memory, ops([
+    { op: 'update', id: yours.id, text: 'Use spaces' },
+    { op: 'replace', id: edited.id, kind: 'convention', text: 'Version is hardcoded' },
+  ]), input);
+  expect(out).toEqual([]);
+  expect(memory.getNote(yours.id)!.text).toBe('Use tabs');
+  expect(memory.getNote(edited.id)!.supersededBy).toBeNull();
+});
