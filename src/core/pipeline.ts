@@ -73,6 +73,8 @@ export function verdictComment(step: 'review' | 'qa', name: string, v: VerdictIn
 export const qaWorktree = (home: string, t: Ticket) => path.join(home, 'worktrees', String(t.projectId), `${t.id}-qa`);
 export const reviewWorktree = (home: string, t: Ticket) => path.join(home, 'worktrees', String(t.projectId), `${t.id}-review`);
 export const REVIEW_PORT_OFFSET = 7;
+/** Where a review or QA copy takes its node_modules from: the dev's worktree (with the ticket's own dependencies), else the project. */
+const depsOf = (t: Ticket, p: Project) => (t.worktree && fs.existsSync(path.join(t.worktree, 'node_modules')) ? t.worktree : p.path);
 export const scratchDir = (home: string, t: Ticket, suffix = '') => path.join(home, 'tmp', String(t.projectId), `${t.id}${suffix}`);
 
 /**
@@ -291,7 +293,7 @@ export class Pipeline {
     const wt = reviewWorktree(this.o.home, t);
     try {
       await team.lock(p.id).run(() => createDetachedWorktree(p.path, wt, t.branch!));
-      await shareNodeModules(p.path, wt);
+      await shareNodeModules(depsOf(t, p), wt, { replace: true });
       fs.mkdirSync(scratchDir(this.o.home, t, '-review'), { recursive: true });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't prepare the reviewer's copy of the branch: ${(e as Error).message}`);
@@ -348,7 +350,7 @@ export class Pipeline {
     const wt = qaWorktree(this.o.home, t);
     try {
       await team.lock(p.id).run(() => createDetachedWorktree(p.path, wt, t.branch!));
-      await shareNodeModules(p.path, wt);
+      await shareNodeModules(depsOf(t, p), wt, { replace: true });
       fs.mkdirSync(scratchDir(this.o.home, t, '-qa'), { recursive: true });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't prepare QA's copy of the branch: ${(e as Error).message}`);

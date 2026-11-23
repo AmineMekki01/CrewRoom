@@ -71,10 +71,13 @@ export async function createWorktree(repo: string, wt: string, branch: string, b
  * no extra disk until files change), falling back to a plain copy. Not a symlink: bundlers like Metro resolve the link
  * back into the project folder and import the wrong files. Kept out of git status. Returns true when it copied.
  */
-export async function shareNodeModules(projectPath: string, worktree: string): Promise<boolean> {
+export async function shareNodeModules(projectPath: string, worktree: string, o: { replace?: boolean } = {}): Promise<boolean> {
   const src = path.join(projectPath, 'node_modules');
   const dst = path.join(worktree, 'node_modules');
-  if (!fs.existsSync(src) || fs.existsSync(dst) || isLink(dst)) return false;
+  if (!fs.existsSync(src)) return false;
+  // A review or QA copy gets the dev's current dependencies each round (a ticket can add some).
+  if (o.replace && (fs.existsSync(dst) || isLink(dst))) fs.rmSync(dst, { recursive: true, force: true, maxRetries: 3 });
+  if (fs.existsSync(dst) || isLink(dst)) return false;
   await promisify(execFile)('cp', ['-cR', src, dst]).catch(() => promisify(execFile)('cp', ['-R', src, dst]));
   const common = path.resolve(worktree, await git(worktree, ['rev-parse', '--git-common-dir']));
   const exclude = path.join(common, 'info', 'exclude');
