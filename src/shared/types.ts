@@ -223,7 +223,7 @@ export interface SwarmApi {
   resume(itemId: number): Promise<void>;
   listMessages(projectId: number): Promise<Message[]>;
   /** The user messages an agent from the team chat. */
-  userMessage(i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect' }): Promise<Message>;
+  userMessage(i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect'; target?: { sessionId: number } }): Promise<Message>;
   /** Interrupt the session now, then send this message. */
   redirect(sessionId: number, text: string): Promise<void>;
   onInbox(cb: (i: InboxItem) => void): Unsubscribe;

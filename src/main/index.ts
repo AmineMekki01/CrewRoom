@@ -223,7 +223,7 @@ function setup(): SessionManager {
     listProposals: (projectId: number) => team.listProposals(projectId),
     acceptProposal: (id: number, picked: number[], note?: string) => team.acceptProposal(id, picked, note),
     dismissProposal: (id: number) => team.dismissProposal(id),
-    userMessage: (i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect' }) => team.userMessage(i.projectId, i.to, i.text, i.mode),
+    userMessage: (i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect'; target?: { sessionId: number } }) => team.userMessage(i.projectId, i.to, i.text, i.mode, i.target),
     redirect: async (sessionId: number, text: string) => {
       await mgr.stop(sessionId);
       mgr.send(sessionId, text);

@@ -108,6 +108,10 @@ export class Team extends EventEmitter implements TeamPort {
       const at = x.resetsAt ? ` The first resets at ${new Date(x.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : '';
       this.addItem({ projectId: x.projectId, kind: 'alert', text: `${head}.${at}` });
     });
+    mgr.on('session-gone', (x: { projectId: number; sessionId: number; character: string; text: string }) => {
+      const s = this.store.getSession(x.sessionId);
+      this.addItem({ projectId: x.projectId, kind: 'alert', sessionIds: [x.sessionId], ticketId: s?.ticketId ?? null, text: `${x.character}'s session can't open: ${x.text}` });
+    });
     mgr.on('accounts-missing', (x: { projectId: number; sessionId: number; text: string }) => {
       const s = this.store.getSession(x.sessionId);
       this.addItem({ projectId: x.projectId, kind: 'alert', sessionIds: [x.sessionId], ticketId: s?.ticketId ?? null, text: `${s?.character ?? 'An agent'} can't start: ${x.text}` });
@@ -212,9 +216,14 @@ export class Team extends EventEmitter implements TeamPort {
    * The user writing to an agent from the team chat. Nudge: delivered at its next step (waking it if idle).
    * Redirect: interrupt now, then send.
    */
-  async userMessage(projectId: number, to: string, text: string, mode: 'nudge' | 'redirect'): Promise<Message> {
-    const s = this.sessionOf(projectId, to);
-    if (!s) throw new Error(`${to} has no session in this project yet.`);
+  /**
+   * The user writing to a character from Team chat (spec §25): to their chat, or with `target` to one of their work
+   * sessions on purpose. Their answer to it comes back into Team chat.
+   */
+  async userMessage(projectId: number, to: string, text: string, mode: 'nudge' | 'redirect', target?: { sessionId: number }): Promise<Message> {
+    const s = target ? this.store.getSession(target.sessionId) : this.chatFor(projectId, to);
+    if (!s || s.projectId !== projectId || s.character !== to) throw new Error(`${to} has no such session in this project.`);
+    this.awaitingReply.add(s.id);
     const m = this.store.addMessage({ projectId, ticketId: s.ticketId, from: USER, to, text });
     this.store.markRead([m.id]);
     const stored = this.store.getMessage(m.id)!;
@@ -525,6 +534,10 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   private learned = new Set<number>();
+
+  /** Sessions the user just wrote to: their next answer goes to Team chat too. */
+  private awaitingReply = new Set<number>();
+  private replyText = new Map<number, string>();
 
   private overlapCache = new Map<number, { at: number; value: { ticketId: number; with: number; files: string[] }[] }>();
 
@@ -962,6 +975,14 @@ export class Team extends EventEmitter implements TeamPort {
   private watch(se: StoredEvent): void {
     const e = se.event;
     if (e.kind === 'assistant_text') this.lastSaid.set(se.sessionId, e.text);
+    if (e.kind === 'assistant_text' && this.awaitingReply.has(se.sessionId)) this.replyText.set(se.sessionId, e.text);
+    if (e.kind === 'turn_done' && this.awaitingReply.delete(se.sessionId)) {
+      // The answer to the user's message: its last words of the turn, in Team chat too (spec §25).
+      const s = this.store.getSession(se.sessionId);
+      const text = this.replyText.get(se.sessionId);
+      this.replyText.delete(se.sessionId);
+      if (s && text) this.emit('message', this.store.addMessage({ projectId: s.projectId, ticketId: s.ticketId, from: s.character, to: USER, text }));
+    }
     if (e.kind === 'turn_done') {
       const s = this.store.getSession(se.sessionId);
       if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
