@@ -120,7 +120,7 @@ test('three failures block the ticket and alert', async () => {
     }
   }
   expect(t).toMatchObject({ status: 'blocked', failures: 3 });
-  expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({ kind: 'alert', text: expect.stringMatching(/failed review or QA 3 times\. Last notes: round 3/) })]);
+  expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({ kind: 'alert', text: expect.stringMatching(/failed review, design check or QA 3 times\. Last notes: round 3/) })]);
 });
 
 test('push or PR failure blocks the ticket with the error', async () => {

@@ -10,7 +10,7 @@ import { timeline, timelineText } from './timeline';
 import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
-import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
+import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type Finding, type VerdictInput } from './pipeline';
 import { buildSystemPrompt, readAgentsMd } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
@@ -982,8 +982,12 @@ export class Team extends EventEmitter implements TeamPort {
       };
     }
     if (s.role === 'designer') {
-      return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        codex: { sandboxMode: 'read-only', writable: [], crew } };
+      // The check looks at this round's screenshots from the dev and the reviewer.
+      const dirs = ticket?.status === 'in_design_check' ? (['dev', 'review'] as const).map((r) => evidenceDir(this.o.home, ticket, r)).filter((d) => fs.existsSync(d)) : [];
+      const shots = dirs.flatMap((d) => listProof(d)).filter((x) => x.kind === 'image').map((x) => `- ${x.local}`);
+      const seen = shots.length ? `\n\n## Screenshots of this round\n${shots.join('\n')}` : dirs.length || ticket?.status === 'in_design_check' ? '\n\n## Screenshots of this round\n(none: judge from the code and say what you could not see)' : '';
+      return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt + seen, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        additionalDirectories: dirs, codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
@@ -1176,7 +1180,7 @@ export class Team extends EventEmitter implements TeamPort {
   private async startTicket(p: Project, t: Ticket, tickets: Ticket[]): Promise<void> {
     // Spec §27: work users will see gets the designer's brief first (when there is a designer).
     if (t.needsDesign && !t.designBrief) {
-      const designer = this.pickDesigner(t);
+      const designer = this.designerFor(t);
       if (designer) { this.startDesign(p, t, designer); return; }
     }
     const used = new Set(tickets.filter((x) => x.port != null && ACTIVE.includes(x.status)).map((x) => (x.port! - PORT_BASE) / PORT_STEP));
@@ -1203,7 +1207,8 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** The ticket's designer if still available, else the designer with the fewest open design tickets; ties by name. */
-  private pickDesigner(t: Ticket): string | null {
+  /** @internal */
+  designerFor(t: Ticket): string | null {
     const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
     if (t.designer && designers.includes(t.designer)) return t.designer;
     const load = (n: string) => this.store.listTickets(t.projectId).filter((x) => x.designer === n && x.status !== 'merged').length;
@@ -1218,6 +1223,12 @@ export class Team extends EventEmitter implements TeamPort {
     } catch (e) {
       this.blockTicket(t.id, `Could not start the designer ${designer}: ${(e as Error).message}`);
     }
+  }
+
+  /** Spec §27: the designer's check of the built work. */
+  submitDesignCheck(ctx: ToolCtx, v: { summary: string; findings: Finding[] }): Promise<Ticket> {
+    if (ctx.role !== 'designer' || ctx.ticketId == null) return Promise.reject(new Error('only the designer of a ticket checks its design.'));
+    return this.pipeline.designVerdict(ctx.ticketId, { sessionId: ctx.sessionId, character: ctx.character }, v);
   }
 
   /** Spec §27: the designer's brief. The ticket goes back to the queue and its dev starts from the brief. */
