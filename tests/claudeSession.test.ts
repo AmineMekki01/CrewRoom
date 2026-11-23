@@ -157,3 +157,19 @@ test("shell commands in a sandbox with no escape are allowed without asking; Cre
   expect((await loose('Bash', { command: 'ls' }, { signal })).behavior).toBe('deny');
   expect(onPermission).toHaveBeenCalledTimes(2);
 });
+
+test("shell commands still ask when the user's own rules want a prompt, or their settings take commands out of the sandbox", async () => {
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const signal = new AbortController().signal;
+  const strict = { enabled: true, allowUnsandboxedCommands: false } as any;
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-'));
+  const excluding = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-'));
+  fs.writeFileSync(path.join(excluding, 'settings.json'), JSON.stringify({ sandbox: { excludedCommands: ['docker:*'] } }));
+  const onPermission = vi.fn(async () => 'deny' as const);
+  const can = make({ onPermission, sandbox: strict, configDir: plain }).q.calls[0].options.canUseTool;
+  expect((await can('Bash', { command: 'ls' }, { signal, matchedAskRule: { source: 'userSettings', toolName: 'Bash' } })).behavior).toBe('deny');
+  expect((await can('Bash', { command: 'ls' }, { signal })).behavior).toBe('allow');
+  const ex = make({ onPermission, sandbox: strict, configDir: excluding }).q.calls[0].options.canUseTool;
+  expect((await ex('Bash', { command: 'docker ps' }, { signal })).behavior).toBe('deny');
+  expect(onPermission).toHaveBeenCalledTimes(2);
+});

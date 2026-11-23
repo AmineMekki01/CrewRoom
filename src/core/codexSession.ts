@@ -17,6 +17,8 @@ export interface McpServerConfig {
   url?: string; command?: string; args?: string[]; env?: Record<string, string>;
   /** "approve": Codex runs this server's tools without asking (it can't ask: approval policy is never). */
   default_tools_approval_mode?: 'approve';
+  /** Seconds Codex waits for one tool call (its default is 60). */
+  tool_timeout_sec?: number;
 }
 
 export interface CodexSessionOpts {

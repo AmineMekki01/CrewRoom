@@ -912,6 +912,9 @@ export class Team extends EventEmitter implements TeamPort {
     return url;
   }
 
+  /** Folders with a run_tests going (one at a time each). */
+  private testing = new Set<string>();
+
   /** A ticket's own folders: the dev worktree and the reviewer's and QA's copies. */
   private ticketFolders(ctx: ToolCtx): string[] {
     const t = this.store.getTicket(ctx.ticketId!)!;
@@ -922,9 +925,19 @@ export class Team extends EventEmitter implements TeamPort {
   async runTests(ctx: ToolCtx, script: string, installBrowsers = false): Promise<string> {
     if (!['dev', 'reviewer', 'qa'].includes(ctx.role)) throw new Error('only devs, reviewers and QA run tests.');
     const { key, cwd, port } = this.appFor(ctx);
+    if (this.testing.has(key)) throw new Error('a run is already going in your folder; wait for its result.');
+    this.testing.add(key);
+    try {
+      return await this.runTestsIn(ctx, key, cwd, port, script, installBrowsers);
+    } finally {
+      this.testing.delete(key);
+    }
+  }
+
+  private async runTestsIn(ctx: ToolCtx, key: string, cwd: string, port: number, script: string, installBrowsers: boolean): Promise<string> {
     let scripts: Record<string, string> = {};
     try { scripts = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package.json */ }
-    if (!/^[\w:.-]+$/.test(script) || !scripts[script]) throw new Error(`no script "${script}" in package.json. Scripts: ${Object.keys(scripts).join(', ') || '(none)'}`);
+    if (!/^[\w:.-]+$/.test(script) || !Object.hasOwn(scripts, script)) throw new Error(`no script "${script}" in package.json. Scripts: ${Object.keys(scripts).join(', ') || '(none)'}`);
     this.apps.stop(key); // the tests start their own server on this port
     const busy = await freeOwnPort(port, this.ticketFolders(ctx));
     const cache = this.agentCache();

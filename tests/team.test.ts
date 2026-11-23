@@ -423,6 +423,7 @@ describe('Codex characters', () => {
     expect(x.opts.mcpServers.crew.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f]{64}$/);
     // Codex refuses MCP calls that need approval when it can't ask: Crewroom's own servers are trusted.
     expect(x.opts.mcpServers.crew.default_tools_approval_mode).toBe('approve');
+    expect(x.opts.mcpServers.crew.tool_timeout_sec).toBeGreaterThanOrEqual(600); // run_tests can take up to 10 minutes
     expect(x.opts.instructions).toContain('Version line');
     expect(x.opts.env!.CREWROOM_AGENT_BRANCH).toBe(c.store.getTicket(t.id)!.branch);
     const common = fs.realpathSync(path.join(c.proj, '.git'));
