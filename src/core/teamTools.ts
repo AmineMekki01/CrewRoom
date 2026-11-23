@@ -17,6 +17,7 @@ export interface TeamPort {
   proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal;
   submitVerdict(ctx: ToolCtx, v: VerdictInput): Promise<Ticket>;
   submitDesignBrief(ctx: ToolCtx, brief: string): Ticket;
+  submitDesignCheck(ctx: ToolCtx, v: { summary: string; findings: Finding[] }): Promise<Ticket>;
   /** Starts the caller's app on its port; resolves with the URL. */
   startApp(ctx: ToolCtx): Promise<string>;
   stopApp(ctx: ToolCtx): void;
@@ -91,6 +92,10 @@ export const shapes = {
     scenarios_passed: z.number().optional().describe('QA: scenarios that passed'),
     scenarios_total: z.number().optional().describe('QA: scenarios you ran'),
   },
+  submit_design_check: {
+    summary: z.string().describe('One line: does the build match the brief and work for users?'),
+    findings: z.array(z.object({ severity: z.enum(['blocking', 'should_fix', 'nit']), text: z.string() })).describe('Only real findings; empty when none'),
+  },
   start_app: {},
   stop_app: {},
   app_logs: {},
@@ -132,6 +137,7 @@ export const describe: Record<keyof typeof shapes, string> = {
   ask_human: 'Ask the user a question. It goes to their inbox and does not block you: keep working on what you can; the answer arrives as a message.',
   propose_features: 'Lead of an Improve run only: propose the ranked features once. The user picks which to build.',
   submit_review: 'Reviewer or QA only: give your verdict on the ticket\'s PR, once. Crewroom posts it on the PR.',
+  submit_design_check: 'Designer only, during a design check: your verdict on the built design, once. Crewroom posts it on the PR.',
   start_app: 'Start the app from your folder on your own port and get its URL (open it with the browser tools).',
   stop_app: 'Stop your app.',
   app_logs: 'The last lines of your app\'s output (errors, build problems).',
@@ -228,6 +234,14 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
           ? { ok: a.verdict !== 'changes_needed', summary: a.summary ?? a.notes ?? '', results: a.scenarios, skipped: a.skipped }
           : { ok: a.verdict === 'approved', notes: a.notes ?? '', ...(scenarios ? { scenarios } : {}) });
       return 'Your verdict was posted on the PR. You are done with this ticket.';
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async submit_design_check(ctx, { summary, findings }: { summary: string; findings: Finding[] }) {
+    try {
+      await ctx.team.submitDesignCheck(ctx, { summary, findings: findings ?? [] });
+      return 'Your design check was posted on the PR. You are done with this ticket.';
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }
