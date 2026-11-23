@@ -78,8 +78,8 @@ function CharacterForm({ original, copyOf, initial, accounts, onSaved, onDeleted
       <label>Name
         <input value={d.name} onChange={(e) => set({ name: e.target.value })} disabled={!!original} placeholder="e.g. Sara" autoFocus={!original} />
         <span className="note">{original
-          ? 'Names are permanent: sessions, tickets and memory use them. To use another name, duplicate this character.'
-          : `${copyOf ? `A copy of ${copyOf}: everything is copied but the name and their history. ` : ''}Pick the name carefully: it's permanent, because sessions, tickets and memory use it.`}</span>
+          ? 'Names are permanent: sessions, tickets and memory use them. To use another name, duplicate this character (the copy starts without its history).'
+          : `${copyOf ? `Copy of ${copyOf}: same settings and personality, new name, no history. ${copyOf} in the personality becomes the new name. ` : ''}Pick the name carefully: it's permanent, because sessions, tickets and memory use it.`}</span>
       </label>
       <fieldset>
         <legend>Roles</legend>
@@ -138,8 +138,8 @@ function CharacterForm({ original, copyOf, initial, accounts, onSaved, onDeleted
       {error && <div className="error-row" role="alert">{error}</div>}
       <div className="settings-actions">
         <button type="submit" className="primary">{original ? 'Save' : 'Create character'}</button>
-        {saved && <span className="note">Saved.</span>}
         {original && onDuplicate && <button type="button" onClick={onDuplicate}>Duplicate</button>}
+        {saved && <span className="note">Saved.</span>}
         {original && (
           <button type="button" className="danger-link" onClick={async () => {
             try { await swarm.deleteCharacter(original.name); onDeleted(); } catch (e) { setError(message(e)); }
