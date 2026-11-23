@@ -19,7 +19,7 @@ import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { codexBinary } from '../core/codexSession';
 import { timeline } from '../core/timeline';
 import { agentOpencodeModels, claudeModels, codexModels } from '../core/models';
-import type { Account, MeetingKind, ModelChoice, Provider } from '../shared/types';
+import type { Account, MeetingKind, ModelChoice, NoteKind, Provider } from '../shared/types';
 
 let claudeList: Promise<ModelChoice[]> | null = null;
 let opencodeList: Promise<ModelChoice[]> | null = null;
@@ -376,7 +376,20 @@ function setup(): SessionManager {
     refreshAccounts: async () => { await accounts.refreshInfo(); await accounts.refresh(); },
     memoryList: (projectId: number, includeReplaced?: boolean) => team.memory.listNotes({ projectId, includeReplaced }),
     memorySearch: (projectId: number, query: string) => team.memory.search(query, { projectId, limit: 20 }),
-    memoryUpdate: (id: number, text: string) => team.memory.updateNote(id, { text }),
+    memoryUpdate: (id: number, text: string) => {
+      const n = team.memory.editByYou(id, text);
+      void team.memory.embedPending().catch(() => undefined);
+      return n;
+    },
+    memoryCharacter: (name: string) => team.memory.listNotes({ scope: 'character', character: name }),
+    memoryAdd: (n: { character: string; kind: NoteKind; text: string }) => {
+      const text = n.text.trim();
+      if (!text || text.length > 300) throw new Error('Keep a note to one fact, under 300 characters.');
+      if (n.kind !== 'lesson' && n.kind !== 'convention') throw new Error('A character note is a lesson or a convention.');
+      const note = team.memory.addNote({ scope: 'character', kind: n.kind, text, character: n.character, origin: 'you' });
+      void team.memory.embedPending().catch(() => undefined);
+      return note;
+    },
     memoryDelete: (id: number) => team.memory.deleteNote(id),
     eventSession: (eventId: number) => (store.db.prepare('SELECT e.session_id AS sessionId, s.project_id AS projectId FROM events e JOIN sessions s ON s.id = e.session_id WHERE e.id = ?').get(eventId) as { sessionId: number; projectId: number } | undefined) ?? null,
     ticketProof: (ticketId: number) => {

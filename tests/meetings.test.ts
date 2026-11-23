@@ -139,7 +139,7 @@ describe('meetings: keep what you choose', () => {
     c.team.applyMeeting(m.id, { tickets: [0], plan: false, decisions: true, help: [] });
     const tickets = c.store.listTickets(c.projectId);
     expect(tickets.map((t: any) => [t.title, t.status, t.origin, t.assignee])).toEqual([['Profile search', 'planned', 'meeting', 'Nora']]);
-    expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'project' }).map((n: any) => n.text).sort()).toEqual(['Keep one file', 'Profile before changing search']);
+    expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'project' }).map((n: any) => [n.text, n.origin]).sort()).toEqual([['Keep one file', 'meeting'], ['Profile before changing search', 'meeting']]);
     expect(c.store.getMeeting(m.id)!.applied.sort()).toEqual(['decisions', 'ticket:0']);
   });
 

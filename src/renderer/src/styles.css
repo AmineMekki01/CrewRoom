@@ -311,6 +311,10 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 .memory-actions { display: flex; gap: 6px; opacity: 0; transition: opacity 120ms; }
 .memory-note:hover .memory-actions, .memory-note:focus-within .memory-actions { opacity: 1; }
 .memory-note.replaced p { text-decoration: line-through; color: var(--muted); }
+/* On a character's page the column is narrow: kind, text, then the details, stacked. */
+.character-work .memory-note { grid-template-columns: 1fr; gap: 4px; }
+.character-work .memory-edit textarea { width: 100%; box-sizing: border-box; }
+.character-work .memory-edit .row { display: flex; gap: 6px; margin-top: 6px; }
 .memory-edit { display: flex; flex-direction: column; gap: 8px; }
 .memory-edit textarea { width: 100%; font: inherit; }
 .memory-edit .row { display: flex; gap: 6px; }

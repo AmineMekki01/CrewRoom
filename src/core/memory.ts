@@ -1,15 +1,17 @@
 import type { Db } from './db';
 import type { Embedder } from './embedder';
-import type { HistoryHit, MemoryNote, NoteInput, NoteKind, NoteScope, RecallResult, StoredEvent } from '../shared/types';
+import type { HistoryHit, MemoryNote, NoteInput, NoteKind, NoteOrigin, NoteScope, RecallResult, StoredEvent } from '../shared/types';
 
 interface NoteRow {
   id: number; project_id: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
   sources: string; ticket_id: number | null; superseded_by: number | null; created_at: number; updated_at: number;
+  origin: NoteOrigin; author: string | null; edited_at: number | null;
 }
 
 const toNote = (r: NoteRow): MemoryNote => ({
   id: r.id, projectId: r.project_id, character: r.character, scope: r.scope, kind: r.kind, text: r.text,
   sources: JSON.parse(r.sources), ticketId: r.ticket_id, supersededBy: r.superseded_by, createdAt: r.created_at, updatedAt: r.updated_at,
+  origin: r.origin, author: r.author, editedAt: r.edited_at,
 });
 
 const toBlob = (v: Float32Array) => Buffer.from(v.buffer, v.byteOffset, v.byteLength);
@@ -196,9 +198,9 @@ export class Memory {
 
   addNote(n: NoteInput): MemoryNote {
     const now = Date.now();
-    const r = this.db.prepare(`INSERT INTO memory_notes (project_id, character, scope, kind, text, sources, ticket_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(n.scope === 'project' ? n.projectId ?? null : null, n.scope === 'character' ? n.character ?? null : null,
-      n.scope, n.kind, n.text.trim(), JSON.stringify(n.sources ?? []), n.ticketId ?? null, now, now);
+    const r = this.db.prepare(`INSERT INTO memory_notes (project_id, character, scope, kind, text, sources, ticket_id, created_at, updated_at, origin, author)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(n.scope === 'project' ? n.projectId ?? null : null, n.scope === 'character' ? n.character ?? null : null,
+      n.scope, n.kind, n.text.trim(), JSON.stringify(n.sources ?? []), n.ticketId ?? null, now, now, n.origin ?? 'auto', n.author ?? null);
     return this.getNote(Number(r.lastInsertRowid))!;
   }
 
@@ -213,6 +215,21 @@ export class Memory {
     this.db.prepare('UPDATE memory_notes SET text = ?, kind = ?, embedding = NULL, updated_at = ? WHERE id = ?')
       .run(patch.text?.trim() ?? n.text, patch.kind ?? n.kind, Math.max(Date.now(), n.updatedAt + 1), id);
     return this.getNote(id)!;
+  }
+
+  /** You changed a note: it becomes yours, so Crewroom's writer and the agents leave it alone from then on. */
+  editByYou(id: number, text: string, kind?: NoteKind): MemoryNote {
+    const n = this.getNote(id);
+    if (n && n.text === text.trim() && (kind ?? n.kind) === n.kind) return n; // saved unchanged: still not the user's
+    this.updateNote(id, { text, kind });
+    this.db.prepare('UPDATE memory_notes SET edited_at = ? WHERE id = ?').run(Date.now(), id);
+    return this.getNote(id)!;
+  }
+
+  /** A note you wrote or edited: your word, which only you change. */
+  yours(id: number): boolean {
+    const n = this.getNote(id);
+    return !!n && (n.origin === 'you' || n.editedAt != null);
   }
 
   /** A newer note takes over; the old one is kept, marked, and never shown to agents again. */
@@ -264,6 +281,12 @@ export class Memory {
     };
     const preferences = (this.db.prepare(`SELECT * FROM memory_notes WHERE scope = 'user' AND superseded_by IS NULL ORDER BY updated_at DESC LIMIT 30`)
       .all() as NoteRow[]).map(toNote);
-    return { preferences, lessons: pick("scope = 'character'", 5), project: pick("scope = 'project'", 15) };
+    // The user's own notes for this character always come first: they asked for them; the rest fill up to the cap.
+    const lessons = (() => {
+      const yours = (this.db.prepare(`SELECT * FROM memory_notes WHERE ${VISIBLE} AND scope = 'character' AND (origin = 'you' OR edited_at IS NOT NULL)
+        ORDER BY updated_at DESC, id DESC LIMIT 5`).all({ projectId: o.projectId, character: o.character }) as NoteRow[]).map(toNote);
+      return [...yours, ...pick("scope = 'character'", 5).filter((n) => !yours.some((y) => y.id === n.id))].slice(0, 5);
+    })();
+    return { preferences, lessons, project: pick("scope = 'project'", 15) };
   }
 }

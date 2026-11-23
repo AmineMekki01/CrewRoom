@@ -68,9 +68,10 @@ ${i.userWords.map((w) => `- ${w}`).join('\n') || '(none)'}
 ${i.transcript.map((s) => `### ${s.character} (${s.role})\n${lines(s)}`).join('\n\n') || '(nothing)'}
 
 ## Existing notes
-${i.existing.map((n) => `[n${n.id}] (${n.scope}/${n.kind}${n.character ? ` ${n.character}` : ''}) ${n.text}`).join('\n') || '(none)'}
+${i.existing.map((n) => `[n${n.id}] (${n.scope}/${n.kind}${n.character ? ` ${n.character}` : ''}${n.origin === 'you' || n.editedAt != null ? ", the user's" : ''}) ${n.text}`).join('\n') || '(none)'}
 
 ## Rules
+- Notes marked "the user's" were written or corrected by the user: never update or replace them, and never add a note that contradicts one.
 - One fact per note, under ${MAX_TEXT} characters, specific (file names, values, commands). At most ${MAX_ADDS} new notes.
 - Kinds: work (what was built), fix (a bug and how it was fixed), decision (and why), convention (how this code
   base does things), preference (what the user wants), lesson (a blocking review finding or failed QA scenario
@@ -129,7 +130,7 @@ export function applyOps(memory: Memory, ops: NoteOp[], i: LearnInput): MemoryNo
   };
   const mayChange = (id?: number, quote?: string): boolean => {
     const n = id != null ? memory.getNote(id) : undefined;
-    if (!n || n.supersededBy != null) return false;
+    if (!n || n.supersededBy != null || memory.yours(n.id)) return false; // your own notes are yours to change
     if (n.scope === 'user') return quoted(quote);
     if (n.scope === 'project') return n.projectId === i.projectId;
     return !!n.character && i.participants.includes(n.character);

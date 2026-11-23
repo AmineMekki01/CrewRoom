@@ -76,7 +76,10 @@ const migrations: string[] = [
    ALTER TABLE tickets ADD COLUMN designer TEXT;
    ALTER TABLE tickets ADD COLUMN design_brief TEXT;`,
   `ALTER TABLE accounts ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;`,
-  `ALTER TABLE accounts ADD COLUMN api_key TEXT;`
+  `ALTER TABLE accounts ADD COLUMN api_key TEXT;`,
+  `ALTER TABLE memory_notes ADD COLUMN origin TEXT NOT NULL DEFAULT 'auto';
+   ALTER TABLE memory_notes ADD COLUMN author TEXT;
+   ALTER TABLE memory_notes ADD COLUMN edited_at INTEGER;`
 ];
 
 export function openDb(file: string): Db {

@@ -271,7 +271,8 @@ export function App() {
     const chat = sessions.find((s) => s.id === sessionId && s.role === 'chat');
     body = <CharacterView project={project} character={characters.find((c) => c.name === characterName)!} chat={chat}
       events={chat ? events : []} permissions={permissions.filter((p) => p.sessionId === chat?.id)}
-      onOpenSession={openSession} onOpenTicket={(id) => { setTicketId(id); setView('board'); }} onStartChat={(t) => startChat(characterName, t)} />;
+      onOpenSession={openSession} onOpenTicket={(id) => { setTicketId(id); setView('board'); }} onStartChat={(t) => startChat(characterName, t)}
+      onOpenEvent={openEvent} onOpenMemory={() => setView('memory')} />;
   } else if (view === 'settings') {
     body = <SettingsView tab={settingsTab} onTab={setSettingsTab} characters={characters} characterErrors={characterErrors}
       onCharactersChanged={reloadCharacters} onLogin={(t) => setTakeOvers((list) => [...list, t])} />;
