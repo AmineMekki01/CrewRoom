@@ -535,6 +535,48 @@ export class Team extends EventEmitter implements TeamPort {
 
   private learned = new Set<number>();
 
+  /** Quiet time after which a chat is read for memory notes (spec §25). */
+  chatQuietMs = 10 * 60_000;
+  private chatTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private chatLearned = new Map<number, number>();
+
+  /**
+   * Spec §25: the new part of a chat (after what was already learned) becomes memory notes. The user's chat
+   * messages are their own words, so preferences may come from them (quote rule, §22). Never throws.
+   */
+  async learnFromChat(sessionId: number): Promise<MemoryNote[]> {
+    const s = this.store.getSession(sessionId);
+    if (!s || s.role !== 'chat' || !this.o.complete) return [];
+    const after = this.chatLearned.get(sessionId) ?? 0;
+    const events = this.store.listEvents(sessionId).filter((e) => e.id > after);
+    const userWords = events.flatMap(({ event: e }) => (e.kind === 'user_text' ? [e.text] : []));
+    if (!events.length || !userWords.length) return [];
+    this.chatLearned.set(sessionId, events[events.length - 1].id);
+    try {
+      const existing = [...this.memory.keywordNotes(userWords.join(' '), s.projectId, undefined, 20),
+        ...this.memory.listNotes({ scope: 'character', character: s.character }).slice(0, 5)];
+      const input: LearnInput = { projectId: s.projectId, userWords, participants: [s.character],
+        transcript: [{ sessionId, character: s.character, role: 'chat', events }], existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
+      const notes = applyOps(this.memory, parseOps(await this.o.complete(notePrompt(input))), input);
+      if (notes.length) {
+        this.addItem({ projectId: s.projectId, kind: 'memory', sessionIds: [sessionId],
+          text: `The crew learned ${notes.length} thing${notes.length === 1 ? '' : 's'} from your chat with ${s.character}` });
+      }
+      return notes;
+    } catch (e) {
+      console.error(`memory: learning from the chat with ${s.character} failed:`, (e as Error).message);
+      return [];
+    }
+  }
+
+  /** Chats still waiting for their quiet-time learning (app quit). */
+  async learnFromChats(): Promise<void> {
+    const ids = [...this.chatTimers.keys()];
+    for (const id of ids) clearTimeout(this.chatTimers.get(id)!);
+    this.chatTimers.clear();
+    await Promise.all(ids.map((id) => this.learnFromChat(id)));
+  }
+
   /** Sessions the user just wrote to: their next answer goes to Team chat too. */
   private awaitingReply = new Set<number>();
   private replyText = new Map<number, string>();
@@ -985,6 +1027,11 @@ export class Team extends EventEmitter implements TeamPort {
     }
     if (e.kind === 'turn_done') {
       const s = this.store.getSession(se.sessionId);
+      if (s?.role === 'chat') {
+        // Read the chat for memory once it has been quiet for a while (each turn restarts the wait).
+        clearTimeout(this.chatTimers.get(s.id));
+        this.chatTimers.set(s.id, setTimeout(() => { this.chatTimers.delete(s.id); void this.learnFromChat(s.id); }, this.chatQuietMs));
+      }
       if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
       if ((s?.role === 'reviewer' || s?.role === 'qa') && s.ticketId != null) this.checkVerdictGiven(s);
       return;
