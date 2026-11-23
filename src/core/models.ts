@@ -12,9 +12,10 @@ export const CODEX_DEFAULT = 'gpt-reserve';
 type ClaudeModel = { value: string; displayName: string; description: string };
 
 /** Claude Code's own list (same names and order as its model picker), with no prompt and no tokens. */
-async function sdkModels(): Promise<ClaudeModel[]> {
+async function sdkModels(configDir?: string): Promise<ClaudeModel[]> {
   const input = new AsyncQueue<never>();
-  const q = query({ prompt: input, options: { settingSources: [], persistSession: false, tools: [] } });
+  const q = query({ prompt: input, options: { settingSources: [], persistSession: false, tools: [],
+    ...(configDir ? { env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } as Record<string, string> } : {}) } });
   try {
     return await Promise.race([q.supportedModels(), new Promise<never>((_, no) => setTimeout(() => no(new Error('model list timed out')), 10_000))]);
   } finally {
@@ -24,7 +25,8 @@ async function sdkModels(): Promise<ClaudeModel[]> {
 }
 
 /** The models Claude Code offers, as it names them; "default" is stored as no model (Claude Code decides). */
-export async function claudeModels(list: () => Promise<ClaudeModel[]> = sdkModels): Promise<ModelChoice[]> {
+export async function claudeModels(list?: () => Promise<ClaudeModel[]>, configDir?: string): Promise<ModelChoice[]> {
+  list ??= () => sdkModels(configDir);
   return (await list()).map((m, i) => ({ value: m.value === 'default' ? '' : m.value, name: m.displayName, description: m.description, more: i >= MAIN }));
 }
 

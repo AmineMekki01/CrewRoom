@@ -75,6 +75,7 @@ const migrations: string[] = [
   `ALTER TABLE tickets ADD COLUMN needs_design INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE tickets ADD COLUMN designer TEXT;
    ALTER TABLE tickets ADD COLUMN design_brief TEXT;`,
+  `ALTER TABLE accounts ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;`
 ];
 
 export function openDb(file: string): Db {
