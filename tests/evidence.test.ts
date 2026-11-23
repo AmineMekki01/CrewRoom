@@ -1,3 +1,4 @@
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmp, git } from './harness';
@@ -71,4 +72,48 @@ test('proofMarkdown: images inline, videos linked, local-only named', () => {
     { name: 'local.png', kind: 'image', local: '/x/local.png', url: null },
   ];
   expect(proofMarkdown(p)).toBe('![home.png](https://u/home.png)\n[▶ flow.webm](https://u/flow.webm)\n`local.png` (in Crewroom)');
+});
+
+describe('proof that is easy to read', () => {
+  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
+
+  test('identical screenshots are shown once, with how many checks they cover', async () => {
+    const { listProof: list, proofMarkdown: md } = await import('../src/core/evidence');
+    const d = dir();
+    for (const n of ['a.png', 'b.png', 'c.png']) fs.writeFileSync(path.join(d, n), 'same pixels');
+    fs.writeFileSync(path.join(d, 'd.png'), 'other pixels');
+    const p = list(d);
+    expect(p.map((x) => [x.name, x.repeats ?? 1])).toEqual([['a.png', 3], ['d.png', 1]]);
+    expect(md(p.map((x) => ({ ...x, url: `https://x/${x.name}` })))).toBe('![a.png](https://x/a.png) (same screen for 3 checks)\n![d.png](https://x/d.png)');
+  });
+
+  test("errors in the app's console are picked out of the saved logs", async () => {
+    const { consoleErrors } = await import('../src/core/evidence');
+    const d = dir();
+    fs.writeFileSync(path.join(d, 'console-1.log'), [
+      '[      81ms] [WARNING] "shadow*" style props are deprecated. Use "boxShadow". @ http://localhost:4105/x.bundle:33144',
+      '[      95ms] TypeError: Cannot read properties of undefined (reading \'0\')',
+      '[      99ms] TypeError: Cannot read properties of undefined (reading \'0\')',
+      '[     100ms] [ERROR] The above error occurred in the <NoteCard> component:',
+      '    at AppErrorBoundary (http://localhost:4105/x.bundle:50350:7)',
+    ].join('\n'));
+    fs.writeFileSync(path.join(d, 'console-2.log'), '[ 5ms] [LOG] fine\n');
+    expect(consoleErrors(d)).toEqual(["TypeError: Cannot read properties of undefined (reading '0')", '[ERROR] The above error occurred in the <NoteCard> component:']);
+  });
+
+  test('videos keep every change but skip the still stretches (when a full ffmpeg is installed)', async () => {
+    const { shortenVideos, findFfmpeg } = await import('../src/core/evidence');
+    const ff = await findFfmpeg();
+    if (!ff) return; // nothing to trim with: the original stays
+    const d = dir();
+    const { execFileSync } = await import('node:child_process');
+    execFileSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:d=6:r=20', '-f', 'lavfi', '-i', 'testsrc=s=160x120:d=1:r=20',
+      '-filter_complex', '[0][1]concat=n=2', '-c:v', 'libvpx', path.join(d, 'video-1.webm')]);
+    await shortenVideos(d);
+    expect(fs.readdirSync(d)).toEqual(['video-1-short.webm']);
+    const secs = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path.join(d, 'video-1-short.webm')]).toString());
+    expect(secs).toBeLessThan(3);
+    await shortenVideos(d); // never twice
+    expect(fs.readdirSync(d)).toEqual(['video-1-short.webm']);
+  }, 60000);
 });

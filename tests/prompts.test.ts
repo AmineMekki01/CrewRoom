@@ -109,3 +109,8 @@ test('devs find the cause and push back with evidence; reviewers and QA check it
     expect(p).toContain("## Latest note on this ticket\nKai's port error comes from the sandbox");
   }
 });
+
+test('QA reports crashes even from odd test data; devs record their change being used', () => {
+  expect(buildSystemPrompt({ character: ch('Kai'), role: 'qa', project, ticket, devs: [], roster: [], canProve: true })).toContain('A crash, an error screen or an error in the console is always a finding');
+  expect(buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], canProve: true })).toContain('your change being used');
+});
