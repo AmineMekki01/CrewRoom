@@ -94,15 +94,18 @@ test('the user can nudge any agent from the team chat, even an idle one', async 
 
 test('stop & send interrupts first, then sends', async () => {
   const { team, projectId, twoDevs } = await crew();
-  const { nora } = await twoDevs();
-  await team.userMessage(projectId, 'Nora', 'Stop, keep the old sort.', 'redirect');
+  const { b, nora } = await twoDevs();
+  const work = (team as any).store.listSessions(projectId).find((s: any) => s.ticketId === b.id && s.role === 'dev');
+  await team.userMessage(projectId, 'Nora', 'Stop, keep the old sort.', 'redirect', { sessionId: work.id }); // to her work, on purpose
   expect(nora.interrupt).toHaveBeenCalled();
   expect(nora.send).toHaveBeenLastCalledWith('Stop, keep the old sort.');
 });
 
-test('messaging a character with no session here is an error', async () => {
-  const { team, projectId } = await crew();
-  await expect(team.userMessage(projectId, 'Lea', 'hi', 'nudge')).rejects.toThrow(/Lea has no session in this project/);
+test('messaging a character who does not exist is an error; anyone else gets their chat', async () => {
+  const { team, projectId, store } = await crew();
+  await expect(team.userMessage(projectId, 'Nobody', 'hi', 'nudge')).rejects.toThrow(/no character Nobody/);
+  await team.userMessage(projectId, 'Lea', 'hi', 'nudge');
+  expect(store.listSessions(projectId).some((s) => s.role === 'chat' && s.character === 'Lea')).toBe(true);
 });
 
 test('two devs on different tickets trip the loop guard at 6, and the 6th message is held back', async () => {

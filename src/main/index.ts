@@ -12,6 +12,7 @@ import { charactersDir, dbPath, swarmHome } from '../core/paths';
 import { Memory } from '../core/memory';
 import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { codexBinary } from '../core/codexSession';
+import { timeline } from '../core/timeline';
 import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
 import { localEmbedder } from '../core/embedder';
 import { haikuComplete } from '../core/noteWriter';
@@ -98,7 +99,16 @@ function setup(): SessionManager {
   const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
   void team.refreshProjects().catch((e) => console.error('project check failed:', e)).then(pollGitHub);
   setInterval(pollGitHub, 60_000);
-  app.on('before-quit', () => { team.apps.stopAll(); crewMcp.stop(); });
+  // On quit, finish learning from chats that went quiet (at most 8 s), then quit for real.
+  let quitting = false;
+  app.on('before-quit', (e) => {
+    if (quitting) return;
+    quitting = true;
+    e.preventDefault();
+    team.apps.stopAll();
+    crewMcp.stop();
+    void Promise.race([team.learnFromChats(), new Promise((r) => setTimeout(r, 8000))]).finally(() => app.quit());
+  });
   for (const p of store.listProjects()) {
     if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
     void crewReady.then(() => team.tick(p.id));
@@ -223,7 +233,7 @@ function setup(): SessionManager {
     listProposals: (projectId: number) => team.listProposals(projectId),
     acceptProposal: (id: number, picked: number[], note?: string) => team.acceptProposal(id, picked, note),
     dismissProposal: (id: number) => team.dismissProposal(id),
-    userMessage: (i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect' }) => team.userMessage(i.projectId, i.to, i.text, i.mode),
+    userMessage: (i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect'; target?: { sessionId: number } }) => team.userMessage(i.projectId, i.to, i.text, i.mode, i.target),
     redirect: async (sessionId: number, text: string) => {
       await mgr.stop(sessionId);
       mgr.send(sessionId, text);
@@ -232,6 +242,13 @@ function setup(): SessionManager {
     setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
+    overlaps: (projectId: number) => team.overlaps(projectId),
+    characterTimeline: (projectId: number, name: string) => ({
+      items: timeline(store, projectId, name),
+      running: store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.status === 'running')
+        .map((s) => ({ sessionId: s.id, title: s.title, role: s.role })),
+    }),
+    characterChat: (projectId: number, name: string, create = true) => (create ? team.chatFor(projectId, name) : team.chatFor(projectId, name, { create: false })),
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id) })),
     addAccount: (provider: 'claude-code' | 'codex' = 'claude-code') => {
       const account = accounts.add(provider);

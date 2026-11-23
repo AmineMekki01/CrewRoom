@@ -23,6 +23,8 @@ interface Props {
   onCycleTheme: () => void;
   view: View;
   onBoard: () => void;
+  onCharacter: (name: string) => void;
+  characterName: string | null;
   onMemory: () => void;
   openTickets: number;
 }
@@ -73,7 +75,9 @@ export function Sidebar(p: Props) {
       <section>
         <h2>Characters <button onClick={p.onOpenCharacters}>Manage</button></h2>
         {p.characters.map((c) => (
-          <div key={c.name} className="item" title={c.unsupported ? `${c.tool} arrives in a later stage` : c.personality}>
+          <div key={c.name} className={`item ${p.characterName === c.name ? 'selected' : ''}`} title={c.unsupported ? `${c.tool} arrives in a later stage` : `${c.personality}\n\nClick to see their work and chat with them.`}
+            role="button" tabIndex={0} onClick={() => p.projectId != null && !c.unsupported && p.onCharacter(c.name)}
+            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && p.projectId != null && !c.unsupported && p.onCharacter(c.name)}>
             <Avatar name={c.name} />
             <span className="title">{c.name}</span>
             <span className="note">{c.unsupported ? c.tool : c.roles.join(', ')}</span>
@@ -86,7 +90,7 @@ export function Sidebar(p: Props) {
 
       <section>
         <h2>Sessions <button onClick={p.onNewSession} disabled={p.projectId == null}>New</button></h2>
-        {p.sessions.map((s) => (
+        {p.sessions.filter((s) => s.role !== 'chat').map((s) => ( /* chats live on the character page */
           <div key={s.id} className={`item ${s.id === p.sessionId ? 'selected' : ''}`} onClick={() => p.onSession(s.id)}
             role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && p.onSession(s.id)}>
             <span className={`dot ${s.status}`} title={s.status} />

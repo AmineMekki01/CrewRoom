@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Accounts } from './accounts';
@@ -68,6 +69,13 @@ const LIMIT_ERROR = /usage limit|rate limit|limit reached|quota|429/i;
 export class AccountsFullError extends Error {
   constructor(readonly resetsAt: number | null, readonly tool: Provider = 'claude-code') {
     super(`All ${SHORT[tool]} accounts are at their cap`);
+  }
+}
+
+/** The session's folder no longer exists (its ticket was merged or removed): it can't run there. */
+export class SessionGoneError extends Error {
+  constructor(character: string) {
+    super(`This session's folder is gone (its ticket was merged or removed). Talk to ${character} in their chat instead.`);
   }
 }
 
@@ -159,6 +167,13 @@ export class SessionManager extends EventEmitter {
           this.emit('accounts-full', { sessionId, projectId: s.projectId, resetsAt: e.resetsAt, tool: e.tool });
         }
         this.parked.set(sessionId, [...queue, text]);
+        return false;
+      }
+      if (e instanceof SessionGoneError) {
+        const s = this.store.getSession(sessionId)!;
+        this.record(sessionId, { kind: 'error', text: e.message });
+        this.setStatus(sessionId, 'error');
+        this.emit('session-gone', { sessionId, projectId: s.projectId, character: s.character, text: e.message });
         return false;
       }
       if (e instanceof NoAccountError) {
@@ -318,10 +333,15 @@ export class SessionManager extends EventEmitter {
     const s = this.store.getSession(sessionId)!;
     const ch = this.character(s.character);
     const project = this.store.getProject(s.projectId)!;
+    // A session started in a folder that no longer exists can't run (spec §25): say so, don't fail silently.
+    if (s.cwd && !fs.existsSync(s.cwd)) throw new SessionGoneError(s.character);
     const setup: SessionSetup = this.opts.sessionSetup?.(s) ?? { cwd: s.cwd ?? project.path, systemPromptAppend: ch.personality };
     const { account, resume } = this.accountFor(s, ch, setup.cwd);
     const provider = this.store.getSession(sessionId)!.provider;
-    const model = ch.tool === provider ? ch.model ?? DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
+    // Chats (spec §25) talk rather than build: a cheaper model unless the character sets one.
+    const model = s.role === 'chat'
+      ? (ch.tool === provider ? ch.chatModel : undefined) ?? (provider === 'claude-code' ? 'haiku' : DEFAULT_MODEL[provider])
+      : ch.tool === provider ? ch.model ?? DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
     const resumeId = resume ? this.store.getSession(sessionId)!.nativeId ?? undefined : undefined;
     let release = () => {};
     const onEnd = (err?: string) => {

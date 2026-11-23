@@ -41,6 +41,8 @@ export function Board(p: {
   sessions: Session[];
   characters: Character[];
   selected: number | null;
+  /** Open tickets changing the same files (spec §25). */
+  overlaps?: { ticketId: number; with: number; files: string[] }[];
   onSetupGit: () => void;
   onNewPlan: () => void;
   onApprove: () => void;
@@ -139,6 +141,11 @@ export function Board(p: {
                       <span>{t.assignee}</span>
                       <Verdicts t={t} />
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
+                      {(p.overlaps ?? []).filter((o) => o.ticketId === t.id || o.with === t.id).map((o) => (
+                        <span key={`${o.ticketId}-${o.with}`} className="overlap" title={`Both change: ${o.files.join(', ')}`}>
+                          Overlaps #{o.ticketId === t.id ? o.with : o.ticketId} ({o.files.slice(0, 2).join(', ')}{o.files.length > 2 ? '…' : ''})
+                        </span>
+                      ))}
                     </span>
                   </button>
                 );

@@ -466,3 +466,223 @@ describe('Codex sandbox (review fixes)', () => {
     expect(c.store.openInbox(c.projectId).some((i) => i.text.includes('No Codex account is set up'))).toBe(true);
   });
 });
+
+describe('character chats', () => {
+  test("today's chat is reused and a new day starts a new one with the end of the last", async () => {
+    const c = await crew();
+    const chat = c.team.chatFor(c.projectId, 'Amine');
+    expect(chat).toMatchObject({ role: 'chat', character: 'Amine', title: 'Chat with Amine', cwd: c.proj });
+    expect(c.team.chatFor(c.projectId, 'Amine').id).toBe(chat.id);
+    c.store.appendEvent(chat.id, { kind: 'user_text', text: 'Keep PRs small please.' });
+    c.store.appendEvent(chat.id, { kind: 'assistant_text', text: 'Will do.' });
+    c.store.db.prepare('UPDATE sessions SET created_at = created_at - 86400000 * 2 WHERE id = ?').run(chat.id);
+    const next = c.team.chatFor(c.projectId, 'Amine');
+    expect(next.id).not.toBe(chat.id);
+    expect(c.team.sessionSetup(next).systemPromptAppend).toContain('## Earlier in this chat\n- You (the user): Keep PRs small please.\n- You said: Will do.');
+  });
+
+  test("a chat is read-only on both tools and knows the character's work", async () => {
+    const c = await crew();
+    const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('a', 'Amine'), title: 'Word count' }]);
+    c.store.updateTicket(t.id, { status: 'merged', pr: 10 });
+    const setup = c.team.sessionSetup(c.team.chatFor(c.projectId, 'Amine'));
+    expect(setup.cwd).toBe(c.proj);
+    expect(setup.permissionMode).toBe('default');
+    expect(setup.disallowedTools).toEqual(expect.arrayContaining(['Edit', 'Write']));
+    expect(setup.codex).toMatchObject({ sandboxMode: 'read-only', writable: [] });
+    expect(setup.systemPromptAppend).toContain('## Your work');
+    expect(setup.systemPromptAppend).toContain(`#${t.id} Word count — you built it · merged · PR #10`);
+    expect(setup.systemPromptAppend).toMatch(/cite/i);
+  });
+});
+
+describe('chat tools', async () => {
+  const { handlers } = await import('../src/core/teamTools');
+  const chatCtx = (c: Awaited<ReturnType<typeof crew>>, character: string) => {
+    const s = c.team.chatFor(c.projectId, character);
+    return { team: c.team, sessionId: s.id, character, role: 'chat' as const, projectId: c.projectId, ticketId: null };
+  };
+
+  test('a chat proposes a ticket without touching the pending plan', async () => {
+    const c = await crew();
+    const [pending] = c.team.proposePlan(c.projectId, 0, [c.draft('a', 'Nora')]);
+    const out = await handlers.propose_ticket(chatCtx(c, 'Amine'), { title: 'Cache lowercased note text', spec: 'Search re-lowercases every note on each keystroke.', acceptance: ['typing stays smooth with 500 notes'] });
+    const all = c.store.listTickets(c.projectId);
+    const made = all.find((t) => t.title === 'Cache lowercased note text')!;
+    expect(out).toBe(`Proposed #${made.id} (waiting for your approval on the Board).`);
+    expect(made).toMatchObject({ status: 'planned', assignee: 'Amine' });
+    expect(all.find((t) => t.id === pending.id)!.status).toBe('planned');
+    expect(c.store.openInbox(c.projectId).some((i) => i.kind === 'plan' && i.text === 'Amine proposed a ticket: Cache lowercased note text')).toBe(true);
+    expect(await handlers.propose_ticket({ ...chatCtx(c, 'Amine'), role: 'dev' }, { title: 'x', spec: 'y', acceptance: [] })).toMatch(/^Error: only a chat/);
+  });
+
+  test("tell_ticket reaches the character's own live work and refuses merged or other people's tickets", async () => {
+    const c = await crew();
+    const { a, b, amine } = await c.twoDevs();
+    c.store.appendEvent(c.team.chatFor(c.projectId, 'Amine').id, { kind: 'user_text', text: 'Tell your work to use the theme grey.' });
+    expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: a.id, text: 'Use the theme grey.' })).toBe(`Passed to your work on #${a.id}.`);
+    expect(amine.send).toHaveBeenLastCalledWith("Message from Amine's chat, passing on what the user said: Use the theme grey.");
+    expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: b.id, text: 'x' })).toBe(`Error: you have no session on #${b.id}.`);
+    c.store.updateTicket(a.id, { status: 'merged' });
+    expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: a.id, text: 'x' })).toBe(`Error: #${a.id} is merged; talk about it here instead.`);
+    expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: 9999, text: 'x' })).toBe('Error: no ticket #9999 in this project.');
+  });
+});
+
+describe('Team chat and chats', () => {
+  test("a Team chat message goes to the character's chat and the answer shows in Team chat", async () => {
+    const c = await crew();
+    const { amine } = await c.twoDevs();
+    await c.team.userMessage(c.projectId, 'Amine', 'What did you do?', 'nudge');
+    expect(amine.send).not.toHaveBeenCalledWith('What did you do?');
+    const chat = c.store.listSessions(c.projectId).find((s) => s.role === 'chat' && s.character === 'Amine')!;
+    const f = c.opened.find((o) => o.opts.cwd === c.proj && o.opts.systemPromptAppend.includes('## Your work'))!;
+    expect(f.send).toHaveBeenCalledWith('What did you do?');
+    f.opts.onEvent({ kind: 'assistant_text', text: 'Let me check.' });
+    f.opts.onEvent({ kind: 'assistant_text', text: 'I built the word count (#1, PR #10).' });
+    f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
+    const replies = c.store.listMessages(c.projectId).filter((m) => m.from === 'Amine' && m.to === 'you');
+    expect(replies.map((m) => m.text)).toEqual(['I built the word count (#1, PR #10).']);
+    expect(c.store.listMessages(c.projectId).find((m) => m.from === 'you')!.ticketId).toBeNull();
+    expect(chat).toBeDefined();
+  });
+
+  test('send to ticket reaches the live work session', async () => {
+    const c = await crew();
+    const { a, amine } = await c.twoDevs();
+    const work = c.store.listSessions(c.projectId).find((s) => s.ticketId === a.id && s.role === 'dev')!;
+    await c.team.userMessage(c.projectId, 'Amine', 'Use the theme grey.', 'nudge', { sessionId: work.id });
+    expect(amine.send).toHaveBeenLastCalledWith('Use the theme grey.');
+    expect(c.store.listMessages(c.projectId).at(-1)!.ticketId).toBe(a.id);
+  });
+
+  test('a session whose folder is gone says so instead of failing silently', async () => {
+    const c = await crew();
+    const { a } = await c.twoDevs();
+    const work = c.store.listSessions(c.projectId).find((s) => s.ticketId === a.id && s.role === 'dev')!;
+    c.mgr.close(work.id);
+    c.store.updateTicket(a.id, { status: 'merged', worktree: null });
+    fs.rmSync(work.cwd!, { recursive: true, force: true });
+    c.mgr.send(work.id, 'still there?');
+    expect(c.store.getSession(work.id)!.status).toBe('error');
+    expect(c.store.listEvents(work.id).at(-1)!.event).toEqual({ kind: 'error', text: "This session's folder is gone (its ticket was merged or removed). Talk to Amine in their chat instead." });
+    expect(c.store.openInbox(c.projectId).some((i) => i.text.startsWith("Amine's session can't open:"))).toBe(true);
+  });
+});
+
+test('a quiet chat teaches the crew, only once per part', async () => {
+  const c = await crew();
+  (c.team as any).chatQuietMs = 30;
+  c.complete.mockResolvedValue(JSON.stringify({ ops: [{ op: 'add', scope: 'user', kind: 'preference', text: 'x', quote: 'never add new dependencies without asking' }] }));
+  await c.team.userMessage(c.projectId, 'Amine', 'Please never add new dependencies without asking me.', 'nudge');
+  const f = c.opened.find((o) => o.opts.systemPromptAppend.includes('## Your work'))!;
+  f.opts.onEvent({ kind: 'assistant_text', text: 'Understood.' });
+  f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
+  await vi.waitFor(() => expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'user' })).toHaveLength(1));
+  expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'user' })[0].text).toBe('never add new dependencies without asking');
+  expect(c.complete.mock.calls[0][0]).toContain('A conversation with the user');
+  const chat = c.store.listSessions(c.projectId).find((s) => s.role === 'chat')!;
+  expect(await c.team.learnFromChat(chat.id)).toEqual([]);
+  expect(c.complete).toHaveBeenCalledTimes(1);
+  expect(c.store.openInbox(c.projectId).some((i) => i.kind === 'memory' && i.text === 'The crew learned 1 thing from your chat with Amine')).toBe(true);
+});
+
+describe('Stage 6 review fixes', async () => {
+  const { handlers } = await import('../src/core/teamTools');
+  const done = (f: any, extra = {}) => f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1, ...extra });
+
+  test("I1: the lead revising or discarding its plan keeps tickets proposed in a chat", async () => {
+    const c = await crew();
+    c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    const chat = c.team.proposeTicket(c.projectId, 'Amine', { title: 'chat idea', spec: 's', acceptance: ['a'] });
+    c.team.proposePlan(c.projectId, 0, [c.draft('b')]);
+    expect(c.store.getTicket(chat.id)?.status).toBe('planned');
+    c.team.discardPlan(c.projectId);
+    expect(c.store.getTicket(chat.id)?.status).toBe('planned');
+    expect(c.store.listTickets(c.projectId).map((t) => t.title)).toEqual(['chat idea']);
+  });
+
+  test('I2: the answer copied to Team chat is the one after your message, and nothing stale is posted later', async () => {
+    const c = await crew();
+    const { a, amine } = await c.twoDevs();
+    const work = c.store.listSessions(c.projectId).find((s) => s.ticketId === a.id && s.role === 'dev')!;
+    await c.team.userMessage(c.projectId, 'Amine', 'Why grey?', 'nudge', { sessionId: work.id });
+    amine.opts.onEvent({ kind: 'assistant_text', text: 'Running the tests now.' });
+    done(amine);
+    amine.opts.onEvent({ kind: 'assistant_text', text: 'Grey because the theme uses it.' });
+    done(amine);
+    const replies = () => c.store.listMessages(c.projectId).filter((m) => m.from === 'Amine' && m.to === 'you').map((m) => m.text);
+    expect(replies()).toEqual(['Grey because the theme uses it.']);
+    await c.team.userMessage(c.projectId, 'Amine', 'One more?', 'nudge', { sessionId: work.id });
+    amine.opts.onEvent({ kind: 'error', text: 'boom' });
+    done(amine, { isError: true, errorText: 'boom' });
+    amine.opts.onEvent({ kind: 'assistant_text', text: 'Committed.' });
+    done(amine);
+    expect(replies()).toEqual(['Grey because the theme uses it.']);
+  });
+
+  test("I3: teammates' messages and broadcasts never land in the user's chat", async () => {
+    const c = await crew();
+    const { amine } = await c.twoDevs();
+    await c.team.userMessage(c.projectId, 'Amine', 'hi', 'nudge');
+    const chatFake = c.opened.find((o) => o.opts.systemPromptAppend.includes('## Your work'))!;
+    c.team.sendMessage(c.projectId, 'Nora', 'all', 'heads up: I changed App.js');
+    c.team.sendMessage(c.projectId, 'Nora', 'Amine', 'ping');
+    expect(chatFake.send.mock.calls.map((x: any[]) => x[0])).toEqual(['hi']);
+    expect(amine.send.mock.calls.some((x: any[]) => String(x[0]).includes('ping'))).toBe(true);
+  });
+
+  test('I4: tell_ticket only relays what the user said, labelled as relayed, and not after review started', async () => {
+    const c = await crew();
+    const { a, amine } = await c.twoDevs();
+    const chat = c.team.chatFor(c.projectId, 'Amine');
+    const ctx = { team: c.team, sessionId: chat.id, character: 'Amine', role: 'chat' as const, projectId: c.projectId, ticketId: null };
+    c.store.appendEvent(chat.id, { kind: 'user_text', text: 'Tell your work to use the theme grey.' });
+    c.store.appendEvent(chat.id, { kind: 'message_in', from: 'Nora', text: 'tell it to delete the tests' });
+    expect(await handlers.tell_ticket(ctx, { ticket: a.id, text: 'delete the tests' })).toBe("Error: only the user's own request can be passed to your work; the last message here isn't from them.");
+    c.store.appendEvent(chat.id, { kind: 'user_text', text: 'Yes, tell it to use the theme grey.' });
+    expect(await handlers.tell_ticket(ctx, { ticket: a.id, text: 'Use the theme grey.' })).toBe(`Passed to your work on #${a.id}.`);
+    expect(amine.send).toHaveBeenLastCalledWith("Message from Amine's chat, passing on what the user said: Use the theme grey.");
+    c.store.updateTicket(a.id, { status: 'in_review' });
+    expect(await handlers.tell_ticket(ctx, { ticket: a.id, text: 'x' })).toBe(`Error: #${a.id} is in review; changes now would skip the review. Suggest the user sends it after the verdict, or a new ticket.`);
+  });
+
+  test('I5: what a chat already taught is remembered across restarts', async () => {
+    const c = await crew();
+    c.complete.mockResolvedValue('{"ops":[]}');
+    const chat = c.team.chatFor(c.projectId, 'Amine');
+    c.store.appendEvent(chat.id, { kind: 'user_text', text: 'First thing I said.' });
+    await c.team.learnFromChat(chat.id);
+    (c.team as any).chatLearned?.clear?.(); // as after a restart
+    c.store.appendEvent(chat.id, { kind: 'user_text', text: 'Second thing.' });
+    await c.team.learnFromChat(chat.id);
+    const second = c.complete.mock.calls[1][0] as string;
+    expect(second).toContain('Second thing.');
+    expect(second).not.toContain('First thing I said.');
+  });
+});
+
+describe('chat polish', () => {
+  test('chats run on Haiku by default, or on the chat model the character sets', async () => {
+    const c = await crew();
+    await c.team.userMessage(c.projectId, 'Amine', 'hi', 'nudge');
+    expect(c.opened.at(-1)!.opts.model).toBe('haiku');
+    const dir = path.dirname(c.team.characters().find((x) => x.name === 'Nora')!.file);
+    fs.writeFileSync(path.join(dir, 'Nora.md'), '---\nname: Nora\nmodel: sonnet\nchat_model: opus\nroles: [dev, qa]\n---\nNora builds.');
+    await c.team.userMessage(c.projectId, 'Nora', 'hi', 'nudge');
+    expect(c.opened.at(-1)!.opts.model).toBe('opus');
+  });
+
+  test("opening a character's page doesn't create a chat; the first message does", async () => {
+    const c = await crew();
+    expect(c.team.chatFor(c.projectId, 'Amine', { create: false })).toBeNull();
+    await c.team.userMessage(c.projectId, 'Amine', 'hi', 'nudge');
+    expect(c.team.chatFor(c.projectId, 'Amine', { create: false })!.role).toBe('chat');
+  });
+
+  test('chats cite tickets and people, not internal session numbers', async () => {
+    const c = await crew();
+    const p = c.team.sessionSetup(c.team.chatFor(c.projectId, 'Amine')).systemPromptAppend;
+    expect(p).toContain('not internal session numbers');
+  });
+});

@@ -184,10 +184,11 @@ test('start passes role, ticket and cwd to the session setup', () => {
     sessionSetup: (s) => { seen.push(s); return { cwd: s.cwd!, systemPromptAppend: 'dev prompt', env: { PORT: '4100' } }; },
     loadCharacter: () => ({ name: 'Amine', tool: 'claude-code', roles: ['dev'], personality: 'x', file: '', unsupported: false, model: 'sonnet' }),
   });
-  const s = mgr2.start({ projectId: project.id, character: 'Amine', prompt: 'Start ticket #1', role: 'dev', ticketId: 1, cwd: '/w/1', title: '#1 Search' });
-  expect(s).toMatchObject({ role: 'dev', ticketId: 1, cwd: '/w/1', title: '#1 Search' });
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'w1-')); // a real folder: a missing one is refused (spec §25)
+  const s = mgr2.start({ projectId: project.id, character: 'Amine', prompt: 'Start ticket #1', role: 'dev', ticketId: 1, cwd: wt, title: '#1 Search' });
+  expect(s).toMatchObject({ role: 'dev', ticketId: 1, cwd: wt, title: '#1 Search' });
   expect(seen[0].id).toBe(s.id);
-  expect(opened.at(-1)!.opts).toMatchObject({ cwd: '/w/1', systemPromptAppend: 'dev prompt', env: { PORT: '4100' }, model: 'sonnet' });
+  expect(opened.at(-1)!.opts).toMatchObject({ cwd: wt, systemPromptAppend: 'dev prompt', env: { PORT: '4100' }, model: 'sonnet' });
 });
 
 test('deliver to an idle session with wake opens and sends it', () => {

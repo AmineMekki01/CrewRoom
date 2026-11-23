@@ -63,6 +63,8 @@ const migrations: string[] = [
   `ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude-code';
    ALTER TABLE sessions ADD COLUMN native_ids TEXT NOT NULL DEFAULT '{}';
    UPDATE sessions SET native_ids = json_object(provider, native_id) WHERE native_id IS NOT NULL;`,
+  `ALTER TABLE tickets ADD COLUMN origin TEXT NOT NULL DEFAULT 'plan';
+   ALTER TABLE sessions ADD COLUMN learned_event INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDb(file: string): Db {
