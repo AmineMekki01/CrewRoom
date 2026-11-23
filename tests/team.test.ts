@@ -408,3 +408,30 @@ test('I5: after a restart an old "accounts full" alert is cleared and waiting wo
   c.team.recover();
   expect(c.store.openInbox(c.projectId).filter((i) => i.text.startsWith('All Claude accounts'))).toHaveLength(0);
 });
+
+describe('Codex characters', () => {
+  test("a Codex character's session runs on Codex with the crew tools", async () => {
+    const c = await crew({ codexCharacter: true });
+    const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('a', 'Lina'), title: 'Version line' }]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    const wt = c.store.getTicket(t.id)!.worktree!;
+    expect(c.opened.some((o) => o.opts.cwd === wt)).toBe(false);
+    const x = c.codexOpened.find((o) => o.opts.cwd === wt)!;
+    expect(x).toBeDefined();
+    expect(x.opts.sandboxMode).toBe('workspace-write');
+    expect(x.opts.mcpServers.crew.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f]{64}$/);
+    expect(x.opts.instructions).toContain('Version line');
+    expect(x.opts.env!.CREWROOM_AGENT_BRANCH).toBe(c.store.getTicket(t.id)!.branch);
+    const common = fs.realpathSync(path.join(c.proj, '.git'));
+    expect(x.opts.additionalDirectories).toEqual(expect.arrayContaining([common]));
+    expect(x.send).toHaveBeenCalled();
+    expect(c.store.listSessions(c.projectId).find((s) => s.character === 'Lina')!.provider).toBe('codex');
+  });
+
+  test('a Codex lead only reads', async () => {
+    const c = await crew({ codexCharacter: true });
+    c.team.startPlan(c.projectId, 'Lina', 'Add a settings page');
+    expect(c.codexOpened.at(-1)!.opts.sandboxMode).toBe('read-only');
+  });
+});

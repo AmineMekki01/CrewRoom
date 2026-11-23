@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Accounts } from './accounts';
+import { CodexSession, type CodexSessionOpts, type McpServerConfig } from './codexSession';
 import { moveTranscript } from './sessionMove';
 import { ClaudeSession, type ClaudeSessionOpts } from './claudeSession';
 import { loadCharacters } from './characters';
 import type { Store } from './store';
-import type { Account, Character, PermissionRequest, Role, Session, SessionStatus, SwarmEvent } from '../shared/types';
+import type { Account, Character, PermissionRequest, Provider, Role, Session, SessionStatus, SwarmEvent } from '../shared/types';
 
 export type { PermissionRequest };
 
@@ -15,7 +16,16 @@ type Live = Pick<ClaudeSession, 'send' | 'interrupt' | 'close'>;
 export type SessionSetup = Pick<
   ClaudeSessionOpts,
   'cwd' | 'systemPromptAppend' | 'env' | 'mcpServers' | 'allowedTools' | 'disallowedTools' | 'permissionMode' | 'sandbox' | 'preCheck' | 'additionalDirectories'
->;
+> & {
+  /**
+   * The same session on Codex (spec §24): its sandbox (writable = extra folders besides cwd), the crew tools over
+   * the local MCP server, and the browser server.
+   */
+  codex?: { sandboxMode: 'workspace-write' | 'read-only'; writable: string[]; crew?: () => { url: string; release(): void }; browser?: McpServerConfig };
+};
+
+/** The default model of each tool, used when a character runs on a tool other than its main one. */
+const DEFAULT_MODEL: Record<Provider, string | undefined> = { 'claude-code': undefined, codex: 'gpt-reserve' };
 
 export interface SessionManagerOpts {
   charactersDir: string;
@@ -24,6 +34,7 @@ export interface SessionManagerOpts {
   loadCharacter?: (name: string) => Character | undefined;
   /** Several Claude accounts (spec §23); without it every session runs on the terminal login. */
   accounts?: Accounts;
+  createCodexSession?: (o: CodexSessionOpts) => Live;
 }
 
 const WAITING = 'Waiting: all Claude accounts are at their cap.';
@@ -145,7 +156,8 @@ export class SessionManager extends EventEmitter {
   start(i: { projectId: number; character: string; prompt: string; role?: Role; ticketId?: number; cwd?: string; title?: string }): Session {
     this.character(i.character);
     const title = i.title ?? i.prompt.trim().split('\n')[0].slice(0, 60);
-    const s = this.store.createSession({ projectId: i.projectId, character: i.character, title, role: i.role, ticketId: i.ticketId, cwd: i.cwd });
+    const provider: Provider = this.character(i.character).tool === 'codex' ? 'codex' : 'claude-code';
+    const s = this.store.createSession({ projectId: i.projectId, character: i.character, title, role: i.role, ticketId: i.ticketId, cwd: i.cwd, provider });
     this.emit('session', s);
     this.send(s.id, i.prompt);
     return this.store.getSession(s.id)!;
@@ -269,21 +281,41 @@ export class SessionManager extends EventEmitter {
     const project = this.store.getProject(s.projectId)!;
     const setup: SessionSetup = this.opts.sessionSetup?.(s) ?? { cwd: s.cwd ?? project.path, systemPromptAppend: ch.personality };
     const { account, resume } = this.accountFor(s, ch, setup.cwd);
-    const live = this.createSession({
-      ...setup,
-      ...(account?.configDir ? { configDir: account.configDir } : {}),
-      model: ch.model,
-      resumeId: resume ? s.nativeId ?? undefined : undefined,
-      onEvent: (e) => this.onEvent(sessionId, e),
-      onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),
-      onEnd: (err) => {
-        // A closed session ends on a later tick: by then a new one may already be live for this id. Leave that one alone.
-        if (this.live.get(sessionId) !== live) return;
-        this.live.delete(sessionId);
-        if (err) this.setStatus(sessionId, 'error');
-        else if (this.store.getSession(sessionId)?.status === 'running') this.setStatus(sessionId, 'idle');
-      },
-    });
+    const provider = this.store.getSession(sessionId)!.provider;
+    const model = ch.tool === provider ? ch.model ?? DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
+    const resumeId = resume ? this.store.getSession(sessionId)!.nativeId ?? undefined : undefined;
+    let release = () => {};
+    const onEnd = (err?: string) => {
+      release();
+      // A closed session ends on a later tick: by then a new one may already be live for this id. Leave that one alone.
+      if (this.live.get(sessionId) !== live) return;
+      this.live.delete(sessionId);
+      if (err) this.setStatus(sessionId, 'error');
+      else if (this.store.getSession(sessionId)?.status === 'running') this.setStatus(sessionId, 'idle');
+    };
+    let live: Live;
+    if (provider === 'codex') {
+      const cx = setup.codex ?? { sandboxMode: 'read-only' as const, writable: [] };
+      const crew = cx.crew?.();
+      if (crew) release = crew.release;
+      const { type: _t, ...browser } = (cx.browser ?? {}) as McpServerConfig & { type?: string };
+      live = (this.opts.createCodexSession ?? ((o) => new CodexSession(o)))({
+        cwd: setup.cwd, model, resumeId, codexHome: account?.configDir ?? undefined, instructions: setup.systemPromptAppend,
+        sandboxMode: cx.sandboxMode, additionalDirectories: [...(setup.additionalDirectories ?? []), ...cx.writable], env: setup.env,
+        mcpServers: { ...(crew ? { crew: { url: crew.url } } : {}), ...(cx.browser ? { playwright: browser } : {}) },
+        onEvent: (e) => this.onEvent(sessionId, e), onEnd,
+      });
+    } else {
+      const { codex: _c, ...claude } = setup;
+      live = this.createSession({
+        ...claude,
+        ...(account?.configDir ? { configDir: account.configDir } : {}),
+        model, resumeId,
+        onEvent: (e) => this.onEvent(sessionId, e),
+        onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),
+        onEnd,
+      });
+    }
     this.live.set(sessionId, live);
     return live;
   }
@@ -295,8 +327,9 @@ export class SessionManager extends EventEmitter {
   private accountFor(s: Session, ch: Character, cwd: string): { account: Account | null; resume: boolean } {
     const accounts = this.opts.accounts;
     if (!accounts) return { account: null, resume: true };
-    const account = accounts.usable(s.accountId) ? accounts.get(s.accountId!)! : accounts.pick(accounts.resolve(ch.account));
-    if (!account) throw new AccountsFullError(accounts.earliestReset());
+    const account = accounts.usable(s.accountId) && accounts.get(s.accountId!)!.provider === s.provider
+      ? accounts.get(s.accountId!)! : accounts.pick(accounts.resolve(ch.account), s.provider);
+    if (!account) throw new AccountsFullError(accounts.earliestReset(s.provider));
     if (account.id === s.accountId) return { account, resume: true };
     // A session from before accounts existed ran on the terminal login (account 1).
     const prevId = s.accountId ?? accounts.list(s.provider)[0]?.id ?? null;
@@ -333,7 +366,12 @@ export class SessionManager extends EventEmitter {
     }
     this.record(sessionId, e);
     if (e.kind === 'session_started') this.emit('session', this.store.updateSession(sessionId, { nativeId: e.nativeId, model: e.model }));
-    if (e.kind === 'turn_done' && !this.checkAccount(sessionId, e)) this.setStatus(sessionId, e.isError ? 'error' : 'idle');
+    if (e.kind === 'turn_done') {
+      // Codex reports usage in its own logs, not in its events: read them after every turn (no tokens).
+      const s = this.store.getSession(sessionId);
+      if (s?.provider === 'codex' && s.accountId != null) void this.opts.accounts?.refresh(s.accountId);
+      if (!this.checkAccount(sessionId, e)) this.setStatus(sessionId, e.isError ? 'error' : 'idle');
+    }
   }
 
   /**

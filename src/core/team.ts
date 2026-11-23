@@ -5,6 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Memory } from './memory';
+import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
 import { buildSystemPrompt, readAgentsMd } from './prompts';
@@ -85,7 +86,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** Long-term memory (spec §10, §22). */
   readonly memory: Memory;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
@@ -747,8 +748,11 @@ export class Team extends EventEmitter implements TeamPort {
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
     const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd });
     const mcpServers = { crew: crewServer(ctx) };
+    // Codex reaches the same crew tools over the local MCP server (spec §24).
+    const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
-      return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
+      return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'reviewer' && ticket?.worktree) {
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
@@ -770,6 +774,9 @@ export class Team extends EventEmitter implements TeamPort {
           ...this.agentCacheEnv(), ...(review ? { CREWROOM_PROOF_DIR: review.proofDir } : {}),
         },
         ...(review ? { mcpServers: { ...mcpServers, ...review.mcpServers }, allowedTools: review.allowedTools } : {}),
+        // On Codex: writes only in its own copy (cwd), its git data and scratch; an old reviewer reads only.
+        codex: ownCopy ? { sandboxMode: 'workspace-write', writable: [own!.own], crew, browser: review?.mcpServers.playwright }
+          : { sandboxMode: 'read-only', writable: [], crew },
       };
     }
     if (s.role === 'qa' && ticket && s.cwd) {
@@ -786,6 +793,7 @@ export class Team extends EventEmitter implements TeamPort {
         env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...this.agentCacheEnv(), ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
         mcpServers: { ...mcpServers, ...qaBrowser?.mcpServers },
         allowedTools: qaBrowser?.allowedTools ?? [],
+        codex: { sandboxMode: 'workspace-write', writable: [dirs.own], crew, browser: qaBrowser?.mcpServers.playwright },
       };
     }
     if (s.role === 'dev' && ticket?.worktree) {
@@ -797,14 +805,14 @@ export class Team extends EventEmitter implements TeamPort {
         PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...this.agentCacheEnv(), ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
       };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
+      const dirs = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
       return {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
-        sandbox: (() => {
-          const dirs = gitDirsSync(ticket.worktree!, p.defaultBranch ?? 'main');
-          return devSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache() });
-        })(),
+        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache() }),
+        // On Codex: commits need the worktree's and the repo's git data; the git hooks still refuse other branches.
+        codex: { sandboxMode: 'workspace-write', writable: [dirs.own, dirs.common, this.agentCache()], crew, browser: devBrowser?.mcpServers.playwright },
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
@@ -814,7 +822,7 @@ export class Team extends EventEmitter implements TeamPort {
       };
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.
-    return { cwd: s.cwd ?? p.path, systemPromptAppend: ch.personality };
+    return { cwd: s.cwd ?? p.path, systemPromptAppend: ch.personality, codex: { sandboxMode: 'workspace-write', writable: [] } };
   }
 
   /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
