@@ -123,3 +123,41 @@ describe('meetings: wrap up', () => {
     expect(await handlers.end_meeting({ team: c.team, sessionId: amineS.id, character: 'Amine', role: 'meeting', projectId: c.projectId, ticketId: null }, outcome)).toMatch(/^Error: only the host/);
   });
 });
+
+describe('meetings: keep what you choose', () => {
+  const ended = (c: any, actions: any[]) => {
+    const m = c.store.addMeeting({ projectId: c.projectId, title: 'Search', kind: 'discuss', host: 'Lea', participants: ['Lea', 'Amine', 'Nora'], maxReplies: 6 });
+    return c.store.updateMeeting(m.id, { status: 'ended', outcome: { summary: 'We profile search first.', decisions: ['Profile before changing search', 'Keep one file'], openQuestions: [], actions } });
+  };
+
+  test('tickets and decisions you tick are created once', async () => {
+    const c = await crew();
+    const m = ended(c, [{ kind: 'ticket', title: 'Profile search', detail: 'Measure one query with 500 notes.', assignee: 'Nora' }, { kind: 'ticket', title: 'Not kept', detail: 'x' }]);
+    c.team.applyMeeting(m.id, { tickets: [0], plan: false, decisions: true, help: [] });
+    c.team.applyMeeting(m.id, { tickets: [0], plan: false, decisions: true, help: [] });
+    const tickets = c.store.listTickets(c.projectId);
+    expect(tickets.map((t: any) => [t.title, t.status, t.origin, t.assignee])).toEqual([['Profile search', 'planned', 'meeting', 'Nora']]);
+    expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'project' }).map((n: any) => n.text).sort()).toEqual(['Keep one file', 'Profile before changing search']);
+    expect(c.store.getMeeting(m.id)!.applied.sort()).toEqual(['decisions', 'ticket:0']);
+  });
+
+  test('a help request reaches the right live work, labelled as from the meeting', async () => {
+    const c = await crew();
+    const { a, amine } = await c.twoDevs();
+    const m = ended(c, [{ kind: 'help', title: 'Nora helps with tests', detail: 'Nora will pair on the failing search tests.', helper: 'Nora', ticket: a.id }]);
+    c.team.applyMeeting(m.id, { tickets: [], plan: false, decisions: false, help: [0] });
+    expect(amine.send).toHaveBeenLastCalledWith('Message from the meeting "Search": Nora will pair on the failing search tests.');
+  });
+
+  test('starting a plan from the meeting gives the lead its summary', async () => {
+    const c = await crew();
+    const m = ended(c, [{ kind: 'ticket', title: 'Profile search', detail: 'Measure one query.' }]);
+    c.team.applyMeeting(m.id, { tickets: [], plan: true, decisions: false, help: [] });
+    const lead = c.store.listSessions(c.projectId).find((s: any) => s.role === 'lead')!;
+    expect(lead.character).toBe('Lea');
+    const prompt = c.opened.at(-1)!.send.mock.calls[0][0] as string;
+    expect(prompt).toContain('From the meeting "Search"');
+    expect(prompt).toContain('We profile search first.');
+    expect(prompt).toContain('- Profile search: Measure one query.');
+  });
+});

@@ -104,7 +104,7 @@ export class Store {
   }
 
   /** Adds a lead's ticket plan in one transaction, resolving dependency keys to ticket ids. */
-  createTickets(projectId: number, drafts: TicketDraft[], origin: 'plan' | 'chat' = 'plan'): Ticket[] {
+  createTickets(projectId: number, drafts: TicketDraft[], origin: Ticket['origin'] = 'plan'): Ticket[] {
     return this.db.transaction(() => {
       const now = Date.now();
       const ids = new Map<string, number>();
