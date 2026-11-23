@@ -466,3 +466,32 @@ describe('Codex sandbox (review fixes)', () => {
     expect(c.store.openInbox(c.projectId).some((i) => i.text.includes('No Codex account is set up'))).toBe(true);
   });
 });
+
+describe('character chats', () => {
+  test("today's chat is reused and a new day starts a new one with the end of the last", async () => {
+    const c = await crew();
+    const chat = c.team.chatFor(c.projectId, 'Amine');
+    expect(chat).toMatchObject({ role: 'chat', character: 'Amine', title: 'Chat with Amine', cwd: c.proj });
+    expect(c.team.chatFor(c.projectId, 'Amine').id).toBe(chat.id);
+    c.store.appendEvent(chat.id, { kind: 'user_text', text: 'Keep PRs small please.' });
+    c.store.appendEvent(chat.id, { kind: 'assistant_text', text: 'Will do.' });
+    c.store.db.prepare('UPDATE sessions SET created_at = created_at - 86400000 * 2 WHERE id = ?').run(chat.id);
+    const next = c.team.chatFor(c.projectId, 'Amine');
+    expect(next.id).not.toBe(chat.id);
+    expect(c.team.sessionSetup(next).systemPromptAppend).toContain('## Earlier in this chat\n- You (the user): Keep PRs small please.\n- You said: Will do.');
+  });
+
+  test("a chat is read-only on both tools and knows the character's work", async () => {
+    const c = await crew();
+    const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('a', 'Amine'), title: 'Word count' }]);
+    c.store.updateTicket(t.id, { status: 'merged', pr: 10 });
+    const setup = c.team.sessionSetup(c.team.chatFor(c.projectId, 'Amine'));
+    expect(setup.cwd).toBe(c.proj);
+    expect(setup.permissionMode).toBe('default');
+    expect(setup.disallowedTools).toEqual(expect.arrayContaining(['Edit', 'Write']));
+    expect(setup.codex).toMatchObject({ sandboxMode: 'read-only', writable: [] });
+    expect(setup.systemPromptAppend).toContain('## Your work');
+    expect(setup.systemPromptAppend).toContain(`#${t.id} Word count — you built it · merged · PR #10`);
+    expect(setup.systemPromptAppend).toMatch(/cite/i);
+  });
+});

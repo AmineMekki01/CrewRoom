@@ -26,7 +26,7 @@ export interface Verdict {
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
 }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
-export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa';
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'chat';
 
 export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
 
