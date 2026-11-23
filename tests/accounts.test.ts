@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from 'vitest';
 import { openDb } from '../src/core/db';
-import { Accounts } from '../src/core/accounts';
+import { Accounts, opencodeSignedIn } from '../src/core/accounts';
 
 export function accountsSetup(o: Partial<ConstructorParameters<typeof Accounts>[1]> = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acc-'));
@@ -248,4 +248,22 @@ test('an API-key account needs no sign-in, has no usage limits to poll, and show
   expect(accounts.apiKey(a.id)).toBe('sealed-secret');
   await accounts.refresh();
   expect(polled).toBe(0);
+});
+
+test("the OpenCode account shows what the agents' own OpenCode is signed in to, however it was signed in, and notices a sign-out", async () => {
+  let listed = 'OpenCode Console  Personal                    stored\n';
+  const { accounts } = accountsSetup({ opencodeAuth: async () => listed });
+  const a = accounts.ensureDefault('opencode');
+  await accounts.refreshInfo();
+  expect(accounts.get(a.id)!.email).toBe('OpenCode Console · Personal');
+  listed = 'No authenticated integrations\n';
+  await accounts.refreshInfo(a.id);
+  expect(accounts.get(a.id)!.email).toBeNull();
+});
+
+test('opencodeSignedIn reads `opencode auth list`: each integration once, with its account', () => {
+  expect(opencodeSignedIn('OpenCode Console  Personal                    stored\nOpenCode Console  Personal                    stored\nAnthropic  API key  stored\n'))
+    .toBe('OpenCode Console · Personal, Anthropic · API key');
+  expect(opencodeSignedIn('No authenticated integrations')).toBeNull();
+  expect(opencodeSignedIn('')).toBeNull();
 });

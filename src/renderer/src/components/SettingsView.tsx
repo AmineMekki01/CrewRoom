@@ -27,7 +27,11 @@ function ModelSelect({ value, list, onChange, defaultLabel }: { value: string; l
 /** The tools' model lists, loaded once. */
 export function useModels(): Record<Provider, ModelChoice[]> {
   const [models, setModels] = useState<Record<Provider, ModelChoice[]>>({ 'claude-code': [{ value: '', name: 'Default', description: '', more: false }], codex: [{ value: '', name: 'Default', description: '', more: false }], opencode: [{ value: '', name: "OpenCode's default", description: '', more: false }] });
-  useEffect(() => { swarm.listModels().then(setModels).catch(() => undefined); }, []);
+  useEffect(() => {
+    const load = () => { swarm.listModels().then(setModels).catch(() => undefined); };
+    load();
+    return swarm.onSignIn((e) => { if (e.done) load(); }); // a new sign-in can bring other models
+  }, []);
   return models;
 }
 
@@ -189,16 +193,19 @@ type SignInState = { waiting?: boolean; url?: string; error?: string };
 /** A sign-in in progress on an account: the browser is open; a link in case it isn't; a code if the page shows one. */
 function SignInPanel({ a, s }: { a: AccountRow; s: SignInState }) {
   const [code, setCode] = useState('');
+  // OpenCode's device sign-in: the code the page should show, to compare before approving.
+  const code0 = s.url ? new URL(s.url).searchParams.get('user_code') : null;
   if (s.error) return <div className="callout small bad" role="alert">Sign-in didn't finish: {s.error}</div>;
   if (!s.waiting) return null;
   return (
     <div className="signin-panel" role="status">
-      <span>Waiting for you in your browser…{a.provider === 'codex' ? ' Sign in with your ChatGPT account.' : ' Approve the sign-in on claude.ai.'}</span>
+      <span>Waiting for you in your browser…{a.provider === 'codex' ? ' Sign in with your ChatGPT account.' : a.provider === 'opencode' ? ' Approve the sign-in on opencode.ai, in the workspace agents should use.' : ' Approve the sign-in on claude.ai.'}</span>
+      {code0 && <span>Check that opencode.ai shows the code <b>{code0}</b>.</span>}
       {s.url && <button className="linkish" onClick={() => swarm.openExternal(s.url!)}>Open the sign-in page</button>}
-      <form className="signin-code" onSubmit={(e) => { e.preventDefault(); if (code.trim()) { void swarm.signInCode(a.id, code); setCode(''); } }}>
+      {a.provider !== 'opencode' && <form className="signin-code" onSubmit={(e) => { e.preventDefault(); if (code.trim()) { void swarm.signInCode(a.id, code); setCode(''); } }}>
         <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code from the page, only if it shows one" aria-label="Sign-in code" />
         <button type="submit" disabled={!code.trim()}>Send code</button>
-      </form>
+      </form>}
       <button className="linkish" onClick={() => swarm.cancelSignIn(a.id)}>Cancel</button>
     </div>
   );
@@ -206,14 +213,14 @@ function SignInPanel({ a, s }: { a: AccountRow; s: SignInState }) {
 
 function AccountRowView({ a, onError, signIn: s }: { a: AccountRow; onError: (m: string) => void; signIn?: SignInState }) {
   const resets = a.usage?.resetsAt ? `resets ${new Date(a.usage.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
-  const who = [a.configDir == null ? 'Terminal login (follows whatever your terminal is signed in to)' : '', a.email ?? (a.configDir != null ? 'Not signed in yet' : ''), a.plan ?? ''].filter(Boolean).join(' · ');
+  const who = [a.configDir == null && a.provider !== 'opencode' ? 'Terminal login (follows whatever your terminal is signed in to)' : '', a.email ?? (a.configDir != null ? 'Not signed in yet' : a.provider === 'opencode' ? 'Free models only (not signed in)' : ''), a.plan ?? ''].filter(Boolean).join(' · ');
   const signIn = async () => { try { await swarm.signIn(a.id); } catch (e) { onError(message(e)); } };
   return (
     <div className={`account-row ${a.enabled ? '' : 'off'}`}>
       <div className="account-head">
         <span className="title">{a.label}</span>
         <span className="note">{who}</span>
-        {a.provider !== 'opencode' && a.configDir != null && !a.email && !s?.waiting && <button className="primary" onClick={signIn}>Sign in</button>}
+        {(a.provider === 'opencode' || a.configDir != null) && !a.email && !s?.waiting && <button className="primary" onClick={signIn}>Sign in</button>}
         <label className="check toggle"><input type="checkbox" checked={a.enabled} onChange={(e) => swarm.updateAccount(a.id, { enabled: e.target.checked })} /> On</label>
       </div>
       {a.notice && <div className="callout small bad" role="alert">{a.notice}</div>}
@@ -243,12 +250,12 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
   useEffect(() => swarm.onSignIn((e) => setSignIns((m) => {
     const next = { ...m };
     if (e.done) delete next[e.accountId];
-    else next[e.accountId] = { ...m[e.accountId], ...(e.waiting ? { waiting: true, error: undefined } : {}), ...(e.url ? { url: e.url } : {}), ...(e.error ? { error: e.error, waiting: false } : {}) };
+    else next[e.accountId] = { ...m[e.accountId], ...(e.waiting ? { waiting: true, error: undefined, url: undefined } : {}), ...(e.url ? { url: e.url } : {}), ...(e.error ? { error: e.error, waiting: false } : {}) };
     return next;
   })), []);
-  const add = async (p: Provider) => {
+  const add = async (p: Provider, terminal = false) => {
     try {
-      const r = await swarm.addAccount(p, p === 'claude-code' && sso ? { sso: true } : {});
+      const r = await swarm.addAccount(p, p === 'claude-code' && sso ? { sso: true } : terminal ? { terminal: true } : {});
       if (r.ptyId) onLogin({ accountId: r.account.id, ptyId: r.ptyId, title: r.title ?? '' }); // OpenCode: its terminal sign-in
     } catch (e) { setError(message(e)); }
   };
@@ -265,8 +272,9 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
           {!accounts.some((a) => a.provider === t.v) && <p className="note">No {t.label} account yet.</p>}
           {t.v === 'opencode' ? (
             <div className="settings-actions">
-              <button className="primary" onClick={() => add('opencode')}>Sign in OpenCode for agents</button>
-              <span className="note">Agents use their own OpenCode, separate from yours. Free models work without signing in; sign in for paid providers. Agents only reach model providers and package registries, never GitHub.</span>
+              {!accounts.some((a) => a.provider === 'opencode') && <button className="primary" onClick={() => add('opencode')}>Sign in OpenCode for agents</button>}
+              <button onClick={() => add('opencode', true)}>Use another provider…</button>
+              <span className="note">Sign in opens your OpenCode Console in the browser: agents then get your account's models. Another provider (your own API key) uses OpenCode's sign-in in a terminal tab. Agents use their own OpenCode, separate from yours, and only reach model providers and package registries, never GitHub.</span>
             </div>
           ) : (
             <>
