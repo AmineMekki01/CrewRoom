@@ -144,6 +144,8 @@ export class Meetings extends EventEmitter {
       turn.extra ?? '', 'Your turn.'].filter(Boolean).join('\n\n');
     this.emit('meetingTyping', { meetingId, speaker: turn.speaker });
     const reply = await this.ask(s.id, text);
+    // The host's words after end_meeting aren't posted: the outcome already says it.
+    if (reply.text && this.meeting(m.id).status === 'ended') return;
     if (reply.text) {
       this.post(m.id, turn.speaker, reply.text);
       const now = this.meeting(m.id);
