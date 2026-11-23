@@ -19,7 +19,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -101,6 +101,9 @@ export class Team extends EventEmitter implements TeamPort {
     this.pipeline = new Pipeline(this, { home: o.home });
     this.memory = o.memory ?? new Memory(store.db, null);
     this.meetings = new Meetings(this);
+    this.meetings.on('summary', (x: { meeting: Meeting; text: string }) => {
+      this.emit('message', this.store.addMessage({ projectId: x.meeting.projectId, from: x.meeting.host, to: USER, text: x.text }));
+    });
     mgr.on('event', (se: StoredEvent) => {
       if (se.event.kind === 'turn_done') this.memory.queueIndex(se.sessionId);
       this.watch(se);
@@ -600,6 +603,16 @@ export class Team extends EventEmitter implements TeamPort {
     const value = findOverlaps(changes);
     this.overlapCache.set(projectId, { at: Date.now(), value });
     return value;
+  }
+
+  /** Spec §26: the host's end_meeting; only the host of that meeting, from its meeting session. */
+  endMeeting(ctx: ToolCtx, outcome: MeetingOutcome): void {
+    const s = this.store.getSession(ctx.sessionId);
+    const m = s?.meetingId != null ? this.store.getMeeting(s.meetingId) : undefined;
+    if (!m) throw new Error('this session is not in a meeting.');
+    if (m.host !== ctx.character) throw new Error(`only the host (${m.host}) ends the meeting.`);
+    if (m.status === 'ended') throw new Error('the meeting already ended.');
+    this.meetings.end(m.id, outcome);
   }
 
   /** Spec §25: from a chat, one planned ticket next to any pending plan (nothing planned is replaced). */

@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { Store } from './store';
 import type { SessionManager } from './sessionManager';
 import { timeline, timelineText } from './timeline';
-import type { Character, Meeting, MeetingKind, MeetingMessage, Project, Session, StoredEvent } from '../shared/types';
+import type { Character, Meeting, MeetingKind, MeetingMessage, MeetingOutcome, Project, Session, StoredEvent } from '../shared/types';
 
 /** What the meeting engine needs from the team (Team provides it). */
 export interface MeetingTeam {
@@ -79,6 +79,27 @@ export class Meetings extends EventEmitter {
     return msg;
   }
 
+  /** The user asks to wrap up: the host writes the outcome with end_meeting (spec §26). */
+  wrapUp(meetingId: number): Meeting {
+    const m = this.meeting(meetingId);
+    if (m.status === 'ended') return m;
+    const w = this.t.store.updateMeeting(m.id, { status: 'wrapping' });
+    this.emit('meeting', w);
+    this.queue.set(m.id, []); // nothing else is said once the user asks to wrap up
+    this.enqueue(m.id, [{ speaker: m.host, extra: 'Wrap up the meeting now: call end_meeting with a short summary, the decisions, the open questions and the action items (ticket: new work, with who should build it; help: someone helping a teammate on a live ticket, with its number). Then say one line.' }], 1, true);
+    return w;
+  }
+
+  /** end_meeting from the host: the outcome is kept, posted in the meeting and in Team chat. */
+  end(meetingId: number, outcome: MeetingOutcome): Meeting {
+    const m = this.meeting(meetingId);
+    const done = this.t.store.updateMeeting(m.id, { status: 'ended', outcome, endedAt: Date.now() });
+    this.post(m.id, m.host, `Outcome: ${outcome.summary}`);
+    this.emit('meeting', done);
+    this.emit('summary', { meeting: done, text: `Meeting "${m.title}": ${outcome.summary}` });
+    return done;
+  }
+
   /** Who answers, in order. `fresh` = a user message: the reply count starts again. */
   private enqueue(meetingId: number, turns: Turn[], limit: number, fresh = false): void {
     const q = this.queue.get(meetingId) ?? [];
@@ -138,6 +159,12 @@ export class Meetings extends EventEmitter {
       }
     } else {
       this.post(m.id, SYSTEM, `${turn.speaker} can't answer right now: ${reply.error ?? 'no answer'}`);
+    }
+    // A wrap-up turn that ended without end_meeting: back to open, the user can try again.
+    const after = this.meeting(m.id);
+    if (after.status === 'wrapping' && turn.speaker === after.host) {
+      this.emit('meeting', this.t.store.updateMeeting(m.id, { status: 'open' }));
+      this.post(m.id, SYSTEM, `${after.host} didn't write the outcome. Try Wrap up again.`);
     }
   }
 
