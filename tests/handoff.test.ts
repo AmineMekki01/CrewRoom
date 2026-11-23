@@ -149,3 +149,32 @@ test('ticket-end: it stays until the session ends', async () => {
   const s2 = c.mgr.start({ projectId: c.project.id, character: 'Bea', prompt: 'New ticket.' });
   expect(c.store.getSession(s2.id)!.provider).toBe('claude-code');
 });
+
+test('I3: messages queued behind a running turn move with the session', () => {
+  const c = setup();
+  const s = c.mgr.start({ projectId: c.project.id, character: 'Bea', prompt: 'A' });
+  const f = c.claudeOpened[0] as any;
+  f.pending = () => ['B'];
+  f.current = () => 'A';
+  c.mgr.deliver(s.id, 'Lea', 'B', { wake: true });
+  c.full(c.claude.id);
+  f.opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'usage limit reached' });
+  const x = c.codexOpened[0];
+  const sent = x.send.mock.calls.map((a: any[]) => a[0] as string);
+  expect(sent[0].endsWith('A')).toBe(true);
+  expect(sent[1]).toBe('B');
+});
+
+test('I5: a message arriving during a turn waits for the turn to end before the session moves', async () => {
+  const c = setup();
+  const s = c.mgr.start({ projectId: c.project.id, character: 'Cal', prompt: 'Start.' });
+  c.claudeOpened[0].opts.onEvent({ kind: 'session_started', nativeId: 'claude-1', model: 'm' });
+  c.full(c.claude.id);
+  done(c.claudeOpened[0]);
+  c.mgr.send(s.id, 'Long task.');
+  const x = c.codexOpened[0];
+  await c.free(c.claude.id);
+  c.mgr.deliver(s.id, 'Lea', 'FYI', { wake: true });
+  expect(x.close).not.toHaveBeenCalled();
+  expect(x.send).toHaveBeenLastCalledWith('Message from Lea: FYI');
+});

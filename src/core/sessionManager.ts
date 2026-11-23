@@ -12,7 +12,8 @@ import type { Account, Character, PermissionRequest, Provider, StoredEvent, Role
 
 export type { PermissionRequest };
 
-type Live = Pick<ClaudeSession, 'send' | 'interrupt' | 'close'>;
+/** A running agent. Codex sessions also report their queue, so a session that moves takes it along. */
+type Live = Pick<ClaudeSession, 'send' | 'interrupt' | 'close'> & { pending?(): string[]; current?(): string | null };
 
 /** How a session runs: where, with which prompt, tools and limits. Team provides this per role. */
 export type SessionSetup = Pick<
@@ -56,15 +57,24 @@ export interface SessionManagerOpts {
   createCodexSession?: (o: CodexSessionOpts) => Live;
 }
 
-const WAITING = 'Waiting: all Claude accounts are at their cap.';
+const SHORT: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex' };
+const waitingNote = (tool: Provider) => `Waiting: all ${SHORT[tool]} accounts are at their cap.`;
+const isWaitingNote = (text: string) => /^Waiting: all \w+ accounts are at their cap\.$/.test(text);
 
 /** A turn that failed because the account hit its usage limit. */
 const LIMIT_ERROR = /usage limit|rate limit|limit reached|quota|429/i;
 
-/** No Claude account has room: the session waits (spec §23). */
+/** No account of the session's tool has room: the session waits (spec §23). */
 export class AccountsFullError extends Error {
-  constructor(readonly resetsAt: number | null) {
-    super('All Claude accounts are at their cap');
+  constructor(readonly resetsAt: number | null, readonly tool: Provider = 'claude-code') {
+    super(`All ${SHORT[tool]} accounts are at their cap`);
+  }
+}
+
+/** The tool has no account set up (or none logged in): waiting would never end, so it's an error (spec §24). */
+export class NoAccountError extends Error {
+  constructor(readonly tool: Provider) {
+    super(`No ${SHORT[tool]} account is set up. Add one in Settings → Accounts.`);
   }
 }
 interface Pending { sessionId: number; request: PermissionRequest; resolve: (d: 'allow' | 'deny') => void }
@@ -113,14 +123,14 @@ export class SessionManager extends EventEmitter {
       for (const s of this.store.listSessions(p.id)) {
         const events = this.store.listEvents(s.id).map((x) => x.event);
         const lastIndex = (f: (e: SwarmEvent, i: number) => boolean) => { for (let i = events.length - 1; i >= 0; i--) if (f(events[i], i)) return i; return -1; };
-        const waitAt = lastIndex((e) => e.kind === 'note' && e.text === WAITING);
+        const waitAt = lastIndex((e) => e.kind === 'note' && isWaitingNote(e.text));
         if (waitAt < 0 || events.slice(waitAt).some((e) => e.kind === 'turn_done' || e.kind === 'assistant_text')) continue;
         const from = lastIndex((e, i) => i < waitAt && e.kind === 'turn_done') + 1;
         const texts = events.slice(from).flatMap((e) => (e.kind === 'user_text' ? [e.text] : e.kind === 'message_in' ? [`Message from ${e.from}: ${e.text}`] : []));
         if (!texts.length) continue;
         this.parked.set(s.id, texts);
         this.setStatus(s.id, 'waiting');
-        this.emit('accounts-full', { sessionId: s.id, projectId: s.projectId, resetsAt: this.opts.accounts?.earliestReset() ?? null });
+        this.emit('accounts-full', { sessionId: s.id, projectId: s.projectId, resetsAt: this.opts.accounts?.earliestReset(s.provider) ?? null, tool: s.provider });
       }
     }
     this.unpark();
@@ -131,7 +141,8 @@ export class SessionManager extends EventEmitter {
     // A turn is about to start: if the session's account is no longer usable (cap lowered, switched off), move first.
     const cur = this.store.getSession(sessionId);
     const accountId = cur?.accountId;
-    if (this.opts.accounts && cur && accountId != null && this.live.has(sessionId) && (!this.opts.accounts.usable(accountId) || this.goesHome(cur))) {
+    if (this.opts.accounts && cur && accountId != null && this.live.has(sessionId) && cur.status !== 'running'
+      && (!this.opts.accounts.usable(accountId) || this.goesHome(cur))) {
       this.live.get(sessionId)!.close();
       this.live.delete(sessionId);
     }
@@ -142,12 +153,19 @@ export class SessionManager extends EventEmitter {
       if (e instanceof AccountsFullError) {
         const queue = this.parked.get(sessionId) ?? [];
         if (!queue.length) {
-          this.record(sessionId, { kind: 'note', text: WAITING });
+          this.record(sessionId, { kind: 'note', text: waitingNote(e.tool) });
           this.setStatus(sessionId, 'waiting');
           const s = this.store.getSession(sessionId)!;
-          this.emit('accounts-full', { sessionId, projectId: s.projectId, resetsAt: e.resetsAt });
+          this.emit('accounts-full', { sessionId, projectId: s.projectId, resetsAt: e.resetsAt, tool: e.tool });
         }
         this.parked.set(sessionId, [...queue, text]);
+        return false;
+      }
+      if (e instanceof NoAccountError) {
+        const s = this.store.getSession(sessionId)!;
+        this.record(sessionId, { kind: 'error', text: e.message });
+        this.setStatus(sessionId, 'error');
+        this.emit('accounts-missing', { sessionId, projectId: s.projectId, tool: e.tool, text: e.message });
         return false;
       }
       // Keep the message and say why it can't run (e.g. the character file was renamed or broken).
@@ -322,7 +340,9 @@ export class SessionManager extends EventEmitter {
       const { type: _t, ...browser } = (cx.browser ?? {}) as McpServerConfig & { type?: string };
       live = (this.opts.createCodexSession ?? ((o) => new CodexSession(o)))({
         cwd: setup.cwd, model, resumeId, codexHome: account?.configDir ?? undefined, instructions: setup.systemPromptAppend,
+        configHome: account && this.opts.accounts ? this.opts.accounts.dirOf(account) : undefined,
         sandboxMode: cx.sandboxMode, additionalDirectories: [...(setup.additionalDirectories ?? []), ...cx.writable], env: setup.env,
+        networkAccess: false, shellEnv: setup.env,
         // Crewroom's own servers only, trusted: Codex can't ask for approval mid-run (spec §24).
         mcpServers: { ...(crew ? { crew: { url: crew.url, default_tools_approval_mode: 'approve' as const } } : {}),
           ...(cx.browser ? { playwright: { ...browser, default_tools_approval_mode: 'approve' as const } } : {}) },
@@ -363,7 +383,9 @@ export class SessionManager extends EventEmitter {
       if (!account) continue;
       return p === s.provider ? this.sameTool(s, account, cwd) : this.switchTool(s, account, cwd);
     }
-    throw new AccountsFullError(accounts.earliestReset(s.provider) ?? accounts.earliestReset(main));
+    // Not a single account set up and logged in for any tool it may use: an error, not an endless wait.
+    if (!order.some((p) => accounts.ready(p))) throw new NoAccountError(order[0]);
+    throw new AccountsFullError(accounts.earliestReset(s.provider) ?? accounts.earliestReset(main), s.provider);
   }
 
   /** wantsHome for a stored session (false when its character is gone). */
@@ -491,12 +513,16 @@ export class SessionManager extends EventEmitter {
     const limited = e.isError && LIMIT_ERROR.test(e.errorText ?? '');
     if (limited) accounts.limitHit(accountId);
     if (!limited && !accounts.overCap(accountId) && !this.goesHome(this.store.getSession(sessionId)!)) return false;
-    this.live.get(sessionId)?.close();
+    const live = this.live.get(sessionId);
+    // What hasn't run yet goes along: the failed message (on a limit) and everything queued behind it.
+    const failed = limited ? live?.current?.() ?? this.lastSent.get(sessionId) ?? null : null;
+    const queued = live?.pending?.() ?? [];
+    live?.close();
     this.live.delete(sessionId);
-    const last = this.lastSent.get(sessionId);
-    if (!limited || !last) return false;
+    const carry = [...(failed ? [failed] : []), ...queued];
+    if (!carry.length) return false;
     this.setStatus(sessionId, 'idle');
-    this.dispatch(sessionId, last);
+    for (const t of carry) if (!this.dispatch(sessionId, t)) break;
     return true;
   }
 

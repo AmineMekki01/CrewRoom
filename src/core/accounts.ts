@@ -257,6 +257,11 @@ export class Accounts {
     return provider === 'codex' ? this.o.codexHomeDir ?? path.join(os.homedir(), '.codex') : this.o.terminalDir ?? path.join(os.homedir(), '.claude');
   }
 
+  /** Whether the tool has at least one account switched on and logged in (full or not). */
+  ready(provider: Provider): boolean {
+    return this.list(provider).some((a) => a.enabled && this.loggedIn(a));
+  }
+
   /** An account's folder by id, also for one that was removed (its folder stays on disk). */
   dirOfId(id: number): string {
     const a = this.get(id);
