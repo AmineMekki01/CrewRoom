@@ -325,7 +325,7 @@ function setup(): SessionManager {
       // OpenCode: one account, the agents' own OpenCode home. This signs it in (free models need no sign-in).
       if (provider === 'opencode') {
         const home = path.join(swarmHome(), 'opencode');
-        const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
+        const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => { opencodeList = null; toWindow('swarm:ptyExit', { id, code }); },
           `'${opencodeBinary()}' --standalone auth login`, opencodeHomeEnv(home));
         return { account: accounts.ensureDefault('opencode'), ptyId, title: 'Sign in OpenCode for agents' };
       }
