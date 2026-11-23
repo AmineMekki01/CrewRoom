@@ -43,6 +43,17 @@ deleted. Characters are plain files, so you can still edit them by hand (**Open 
   last message. If every account is full, agents wait and the inbox says when the first one resets.
 - A character can be pinned to one account; it falls back to the others when that one is full.
 
+**Codex:** a character can think with Claude Code or with Codex (its **main tool**). Codex characters get the same
+crew tools, memory, proof and accounts as Claude ones; Codex accounts appear in their own section of the Accounts tab
+(**Add Codex account** opens a terminal running `codex login`). Crewroom never changes your own Codex settings: it
+passes the model, sandbox and tools for each run.
+- A character can have a **backup tool**: when every account of its main tool is full, it continues on the other
+  tool. The new tool starts from a short brief written by Crewroom (the ticket, commits and changed files, open
+  review findings, recent messages), not the whole conversation, and can `recall` anything else.
+- **When the main tool has room again:** stay on the backup until the ticket is done (default), or move back at
+  the next step. Moving back resumes the character's original conversation, plus a note of what happened meanwhile.
+- **Take over** on a Codex session opens `codex resume` in its folder.
+
 ## Characters
 
 One file per character (Settings writes the same format):
@@ -50,9 +61,11 @@ One file per character (Settings writes the same format):
 ```markdown
 ---
 name: Lea
-tool: claude-code   # codex and opencode arrive later
+tool: claude-code   # or codex
 model: sonnet       # optional: haiku is cheaper, opus is stronger
 roles: [lead]
+backup: codex       # optional: continue on Codex when every Claude account is full
+return_to_main: asap  # optional: move back as soon as Claude has room (default: after the ticket)
 ---
 Lea is a calm, organized lead who writes small, clear tickets.
 ```
@@ -142,4 +155,4 @@ work with it yourself. **Hand back** closes the tab and the agent continues from
 - The lead and helpers can't edit files.
 - Agent commits carry no tool co-author line.
 
-Not yet: Codex and OpenCode as agent tools (Stage 5b and 5c).
+Not yet: OpenCode as an agent tool (Stage 5c).
