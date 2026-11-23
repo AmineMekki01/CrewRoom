@@ -131,3 +131,48 @@ test("a designer's timeline shows the tickets they designed, with the check's re
   c.store.updateTicket(t.id, { status: 'in_qa', designer: 'Maya', verdicts: [{ by: 'Maya', step: 'design', ok: true, notes: 'Matches.', summary: 'Matches.', at: 1 }] });
   expect(timeline(c.store, c.projectId, 'Maya')).toEqual([expect.objectContaining({ ticketId: t.id, role: 'designer', result: 'design approved: Matches.' })]);
 });
+
+describe('design: review fixes', () => {
+  const approveUi = async (c: any, assignee = 'Amine') => {
+    const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('ui', assignee), needsDesign: true }]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    return c.store.getTicket(t.id);
+  };
+
+  test('abandoning a ticket in design stops its designer', async () => {
+    const c = await crew({ designer: true });
+    const t = await approveUi(c);
+    const d = sessionOf(c, t.id, 'designer');
+    expect(c.mgr.isLive(d.id)).toBe(true);
+    await c.team.abandonTicket(t.id);
+    expect(c.mgr.isLive(d.id)).toBe(false);
+  });
+
+  test('the designer is someone other than the dev when possible, and messages on the ticket reach the dev', async () => {
+    const c = await crew({ designer: true });
+    const chars = path.dirname(c.team.characters().find((x: any) => x.name === 'Amine')!.file);
+    fs.writeFileSync(path.join(chars, 'Amine.md'), '---\nname: Amine\nroles: [dev, designer]\n---\nAmine builds.');
+    const t = await approveUi(c);
+    expect(t.designer).toBe('Maya');
+    // Amine alone designs and builds: once the design is done, messages about the ticket go to the dev work.
+    fs.rmSync(path.join(chars, 'Maya.md'));
+    const [u] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('ui2'), needsDesign: true }]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    expect(c.store.getTicket(u.id)).toMatchObject({ status: 'in_design', designer: 'Amine' });
+    await handlers.submit_design_brief(ctxOf(c, sessionOf(c, u.id, 'designer')), { brief: 'Brief.' });
+    await c.team.tick(c.projectId);
+    c.store.updateSession(sessionOf(c, u.id, 'designer').id, { status: 'idle' }); // the designer session touched last
+    c.team.sendMessage(c.projectId, 'Kai', 'Amine', 'A question about your build', u.id);
+    const dev = sessionOf(c, u.id, 'dev');
+    expect(c.store.listEvents(dev.id).some((e: any) => String(e.event.text ?? '').includes('A question about your build'))).toBe(true);
+  });
+
+  test('the design check looks at the committed change, not the uncommitted diff', async () => {
+    const c = await crew({ designer: true });
+    const t = await approveUi(c);
+    expect(c.opened.at(-1)!.opts.systemPromptAppend).toContain('git diff <base>...HEAD');
+    expect(t.status).toBe('in_design');
+  });
+});

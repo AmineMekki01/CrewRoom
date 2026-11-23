@@ -257,6 +257,8 @@ export class Pipeline {
       const s = team.store.sessionForTicket(t.id, role);
       if (s) team.mgr.close(s.id);
     }
+    // The designer may have two sessions on the ticket (brief, then check).
+    for (const s of team.store.listSessions(t.projectId)) if (s.ticketId === t.id && s.role === 'designer') team.mgr.close(s.id);
     for (const app of ['dev', 'qa', 'review']) team.apps.stop(`${t.id}-${app}`);
     await team.lock(p.id).run(async () => {
       try {
