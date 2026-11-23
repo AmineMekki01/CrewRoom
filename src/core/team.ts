@@ -5,6 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Memory } from './memory';
+import { Meetings } from './meeting';
 import { timeline, timelineText } from './timeline';
 import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
@@ -18,7 +19,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -89,6 +90,8 @@ export class Team extends EventEmitter implements TeamPort {
   readonly browser: Browser | null;
   /** Long-term memory (spec §10, §22). */
   readonly memory: Memory;
+  /** Meetings (spec §26). */
+  readonly meetings: Meetings;
 
   constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp }) {
     super();
@@ -97,6 +100,10 @@ export class Team extends EventEmitter implements TeamPort {
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
     this.memory = o.memory ?? new Memory(store.db, null);
+    this.meetings = new Meetings(this);
+    this.meetings.on('summary', (x: { meeting: Meeting; text: string }) => {
+      this.emit('message', this.store.addMessage({ projectId: x.meeting.projectId, from: x.meeting.host, to: USER, text: x.text }));
+    });
     mgr.on('event', (se: StoredEvent) => {
       if (se.event.kind === 'turn_done') this.memory.queueIndex(se.sessionId);
       this.watch(se);
@@ -191,7 +198,7 @@ export class Team extends EventEmitter implements TeamPort {
     const delivered: number[] = [];
     if (to === BROADCAST) {
       for (const s of this.store.listSessions(projectId)) {
-        if (s.character !== from && s.role !== 'chat' && this.mgr.isLive(s.id)) {
+        if (s.character !== from && s.role !== 'chat' && s.role !== 'meeting' && this.mgr.isLive(s.id)) {
           this.mgr.deliver(s.id, from, text, { wake: false });
           delivered.push(s.id);
         }
@@ -598,12 +605,78 @@ export class Team extends EventEmitter implements TeamPort {
     return value;
   }
 
+  /**
+   * Spec §26: what the user keeps from a meeting's outcome. Each item is applied once (recorded in `applied`):
+   * planned tickets, a plan from the meeting, decisions as project notes, help requests into live work.
+   */
+  applyMeeting(meetingId: number, choice: { tickets: number[]; plan: boolean; decisions: boolean; help: number[] }): Meeting {
+    const m = this.store.getMeeting(meetingId);
+    if (!m?.outcome) throw new Error('This meeting has no outcome yet.');
+    const o = m.outcome;
+    const applied = new Set(m.applied);
+    const failed: string[] = [];
+    // Each item on its own: saved as soon as it's done, so a later failure never makes a retry repeat it.
+    const once = (key: string, fn: () => void) => {
+      if (applied.has(key)) return;
+      try {
+        fn();
+        applied.add(key);
+        this.store.updateMeeting(m.id, { applied: [...applied] });
+      } catch (e) {
+        failed.push(`${key}: ${(e as Error).message}`);
+      }
+    };
+    for (const i of choice.tickets) {
+      const a = o.actions[i];
+      if (a) once(`ticket:${i}`, () => this.proposeTicket(m.projectId, m.host, { title: a.title, spec: `${a.detail}\n\n(From the meeting "${m.title}".)`, acceptance: [a.detail.split('\n')[0]], assignee: a.assignee }, 'meeting'));
+    }
+    if (choice.decisions) {
+      once('decisions', () => { for (const d of o.decisions) this.memory.addNote({ scope: 'project', kind: 'decision', projectId: m.projectId, text: d.slice(0, 300) }); });
+    }
+    for (const i of choice.help) {
+      const a = o.actions[i];
+      if (!a) continue;
+      once(`help:${i}`, () => {
+        const t = a.ticket != null ? this.store.getTicket(a.ticket) : undefined;
+        // Only work that isn't in review or QA yet: a change now would skip the review (same rule as tell_ticket).
+        const work = t && t.projectId === m.projectId && ['in_progress', 'changes_needed', 'blocked'].includes(t.status)
+          ? this.store.listSessions(m.projectId).find((s) => s.ticketId === t.id && s.role === 'dev') : undefined;
+        // Into the live work when there is some; otherwise it becomes a planned ticket for the helper.
+        if (work) this.mgr.deliver(work.id, `the meeting "${m.title}"`, a.detail, { wake: true });
+        else this.proposeTicket(m.projectId, m.host, { title: a.title, spec: a.detail, acceptance: [a.detail.split('\n')[0]], assignee: a.helper }, 'meeting');
+      });
+    }
+    if (choice.plan) {
+      once('plan', () => {
+        const lead = this.characters().find((c) => c.name === m.host && c.roles.includes('lead'))?.name
+          ?? this.characters().find((c) => c.roles.includes('lead') && !c.unsupported)?.name ?? m.host;
+        const work = o.actions.filter((a) => a.kind === 'ticket').map((a) => `- ${a.title}: ${a.detail}`).join('\n');
+        this.startPlan(m.projectId, lead, [`From the meeting "${m.title}":`, o.summary,
+          o.decisions.length ? `Decisions:\n${o.decisions.map((d) => `- ${d}`).join('\n')}` : '', work ? `Work discussed:\n${work}` : ''].filter(Boolean).join('\n\n'));
+      });
+    }
+    const done = this.store.updateMeeting(m.id, { applied: [...applied] });
+    this.meetings.emit('meeting', done);
+    if (failed.length) throw new Error(`Some items couldn't be kept (the rest were): ${failed.join('; ')}`);
+    return done;
+  }
+
+  /** Spec §26: the host's end_meeting; only the host of that meeting, from its meeting session. */
+  endMeeting(ctx: ToolCtx, outcome: MeetingOutcome): void {
+    const s = this.store.getSession(ctx.sessionId);
+    const m = s?.meetingId != null ? this.store.getMeeting(s.meetingId) : undefined;
+    if (!m) throw new Error('this session is not in a meeting.');
+    if (m.host !== ctx.character) throw new Error(`only the host (${m.host}) ends the meeting.`);
+    if (m.status === 'ended') throw new Error('the meeting already ended.');
+    this.meetings.end(m.id, outcome);
+  }
+
   /** Spec §25: from a chat, one planned ticket next to any pending plan (nothing planned is replaced). */
-  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string }): Ticket {
+  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     if (!devs.length) throw new Error('there is no dev to build it. Ask the user to add a character with the dev role.');
     const assignee = d.assignee && devs.includes(d.assignee) ? d.assignee : devs.includes(from) ? from : devs[0];
-    const [t] = this.store.createTickets(projectId, [{ key: 'chat', title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }], 'chat');
+    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }], origin);
     this.emit('ticket', t);
     this.addItem({ projectId, kind: 'plan', text: `${from} proposed a ticket: ${t.title}` });
     return t;
@@ -882,6 +955,18 @@ export class Team extends EventEmitter implements TeamPort {
     const mcpServers = { crew: crewServer(ctx) };
     // Codex reaches the same crew tools over the local MCP server (spec §24).
     const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
+    if (s.role === 'meeting') {
+      const m = this.store.getMeeting(s.meetingId ?? -1);
+      if (!m) throw new Error('this meeting no longer exists');
+      const roleOf = (n: string) => this.characters().find((c) => c.name === n)?.roles.join(', ') ?? '';
+      const meeting = `${m.title} (${m.kind}), hosted by ${m.host}. People: ${m.participants.map((n) => `${n} (${roleOf(n)})`).join(', ')}, and the user.`;
+      return {
+        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd,
+          chat: { work: timelineText(timeline(this.store, p.id, s.character)), runningNow: '', earlier: '' }, meeting, host: m.host === s.character }),
+        codex: { sandboxMode: 'read-only', writable: [], crew },
+      };
+    }
     if (s.role === 'chat') {
       const running = this.store.listSessions(p.id).filter((x) => x.character === s.character && x.role !== 'chat' && x.status === 'running');
       const chat = {
@@ -976,7 +1061,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
   private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
     // Never a chat: only the user talks there (spec §25), so teammates and the loop guard reach work sessions.
-    const mine = this.store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat');
+    const mine = this.store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.role !== 'meeting');
     return mine.find((s) => ticketId != null && s.ticketId === ticketId) ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
   }
 
@@ -1130,7 +1215,7 @@ export class Team extends EventEmitter implements TeamPort {
     return t;
   }
 
-  private project(id: number): Project {
+  project(id: number): Project {
     const p = this.store.getProject(id);
     if (!p) throw new Error(`No project #${id}.`);
     return p;

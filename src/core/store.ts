@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Db } from './db';
-import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider } from '../shared/types';
+import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../shared/types';
 
 type Row = Record<string, any>;
 
@@ -20,6 +20,11 @@ const ticketColumns = {
   issue: 'issue', pr: 'pr', reviewer: 'reviewer', qa: 'qa', failures: 'failures', verdicts: 'verdicts', round: 'round', appRound: 'app_round',
 } as const;
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
+const toMeeting = (r: Row): Meeting => ({
+  id: r.id, projectId: r.project_id, title: r.title, kind: r.kind, host: r.host, participants: JSON.parse(r.participants),
+  maxReplies: r.max_replies, status: r.status, outcome: r.outcome ? JSON.parse(r.outcome) : null, applied: JSON.parse(r.applied),
+  createdAt: r.created_at, endedAt: r.ended_at ?? null,
+});
 const toMessage = (r: Row): Message => ({
   id: r.id, projectId: r.project_id, ticketId: r.ticket_id, from: r.from_name, to: r.to_name, text: r.text, at: r.at, readAt: r.read_at,
 });
@@ -48,6 +53,7 @@ const toSession = (r: Row): Session => ({
   cwd: r.cwd,
   accountId: r.account_id ?? null,
   learnedEvent: r.learned_event ?? 0,
+  meetingId: r.meeting_id ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -73,6 +79,8 @@ export class Store {
   removeProject(id: number): void {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM chunks WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM meeting_messages WHERE meeting_id IN (SELECT id FROM meetings WHERE project_id = ?)').run(id);
+      this.db.prepare('DELETE FROM meetings WHERE project_id = ?').run(id);
       this.db.prepare("DELETE FROM memory_notes WHERE project_id = ? AND scope = 'project'").run(id);
       this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
@@ -96,7 +104,7 @@ export class Store {
   }
 
   /** Adds a lead's ticket plan in one transaction, resolving dependency keys to ticket ids. */
-  createTickets(projectId: number, drafts: TicketDraft[], origin: 'plan' | 'chat' = 'plan'): Ticket[] {
+  createTickets(projectId: number, drafts: TicketDraft[], origin: Ticket['origin'] = 'plan'): Ticket[] {
     return this.db.transaction(() => {
       const now = Date.now();
       const ids = new Map<string, number>();
@@ -150,14 +158,14 @@ export class Store {
     })();
   }
 
-  createSession(i: { projectId: number; character: string; title: string; role?: Role; ticketId?: number; cwd?: string; provider?: Provider }): Session {
+  createSession(i: { projectId: number; character: string; title: string; role?: Role; ticketId?: number; cwd?: string; provider?: Provider; meetingId?: number }): Session {
     const now = Date.now();
     const { lastInsertRowid } = this.db
       .prepare(
-        `INSERT INTO sessions (project_id, character, provider, status, title, role, ticket_id, cwd, created_at, updated_at)
-         VALUES (?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (project_id, character, provider, status, title, role, ticket_id, cwd, meeting_id, created_at, updated_at)
+         VALUES (?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(i.projectId, i.character, i.provider ?? 'claude-code', i.title, i.role ?? 'dev', i.ticketId ?? null, i.cwd ?? null, now, now);
+      .run(i.projectId, i.character, i.provider ?? 'claude-code', i.title, i.role ?? 'dev', i.ticketId ?? null, i.cwd ?? null, i.meetingId ?? null, now, now);
     return this.getSession(Number(lastInsertRowid))!;
   }
 
@@ -287,6 +295,39 @@ export class Store {
   closeProposal(id: number, status: 'accepted' | 'dismissed', picked: number[] = []): Proposal {
     this.db.prepare('UPDATE proposals SET status = ?, picked = ? WHERE id = ?').run(status, JSON.stringify(picked), id);
     return this.getProposal(id)!;
+  }
+
+  addMeeting(m: { projectId: number; title: string; kind: MeetingKind; host: string; participants: string[]; maxReplies: number }): Meeting {
+    const r = this.db.prepare(`INSERT INTO meetings (project_id, title, kind, host, participants, max_replies, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`).run(m.projectId, m.title, m.kind, m.host, JSON.stringify(m.participants), m.maxReplies, Date.now());
+    return this.getMeeting(Number(r.lastInsertRowid))!;
+  }
+
+  getMeeting(id: number): Meeting | undefined {
+    const r = this.db.prepare('SELECT * FROM meetings WHERE id = ?').get(id) as Row | undefined;
+    return r && toMeeting(r);
+  }
+
+  listMeetings(projectId: number): Meeting[] {
+    return (this.db.prepare('SELECT * FROM meetings WHERE project_id = ? ORDER BY id DESC').all(projectId) as Row[]).map(toMeeting);
+  }
+
+  updateMeeting(id: number, patch: Partial<Pick<Meeting, 'status' | 'outcome' | 'applied' | 'endedAt'>>): Meeting {
+    const m = this.getMeeting(id)!;
+    const next = { ...m, ...patch };
+    this.db.prepare('UPDATE meetings SET status = ?, outcome = ?, applied = ?, ended_at = ? WHERE id = ?')
+      .run(next.status, next.outcome ? JSON.stringify(next.outcome) : null, JSON.stringify(next.applied), next.endedAt, id);
+    return this.getMeeting(id)!;
+  }
+
+  addMeetingMessage(m: { meetingId: number; speaker: string; text: string }): MeetingMessage {
+    const r = this.db.prepare('INSERT INTO meeting_messages (meeting_id, speaker, text, at) VALUES (?, ?, ?, ?)').run(m.meetingId, m.speaker, m.text, Date.now());
+    return { id: Number(r.lastInsertRowid), meetingId: m.meetingId, speaker: m.speaker, text: m.text, at: Date.now() };
+  }
+
+  listMeetingMessages(meetingId: number): MeetingMessage[] {
+    return (this.db.prepare('SELECT * FROM meeting_messages WHERE meeting_id = ? ORDER BY id').all(meetingId) as Row[])
+      .map((r) => ({ id: r.id, meetingId: r.meeting_id, speaker: r.speaker, text: r.text, at: r.at }));
   }
 
   markRunningAsIdle(): number {

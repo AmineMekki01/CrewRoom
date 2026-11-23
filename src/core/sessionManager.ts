@@ -129,6 +129,7 @@ export class SessionManager extends EventEmitter {
   resumeWaiting(): void {
     for (const p of this.store.listProjects()) {
       for (const s of this.store.listSessions(p.id)) {
+        if (s.role === 'meeting') continue; // a meeting moves on without a waiting turn; resending it would answer no one
         const events = this.store.listEvents(s.id).map((x) => x.event);
         const lastIndex = (f: (e: SwarmEvent, i: number) => boolean) => { for (let i = events.length - 1; i >= 0; i--) if (f(events[i], i)) return i; return -1; };
         const waitAt = lastIndex((e) => e.kind === 'note' && isWaitingNote(e.text));
@@ -339,7 +340,7 @@ export class SessionManager extends EventEmitter {
     const { account, resume } = this.accountFor(s, ch, setup.cwd);
     const provider = this.store.getSession(sessionId)!.provider;
     // Chats (spec §25) talk rather than build: a cheaper model unless the character sets one.
-    const model = s.role === 'chat'
+    const model = s.role === 'chat' || s.role === 'meeting'
       ? (ch.tool === provider ? ch.chatModel : undefined) ?? (provider === 'claude-code' ? 'haiku' : DEFAULT_MODEL[provider])
       : ch.tool === provider ? ch.model ?? DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
     const resumeId = resume ? this.store.getSession(sessionId)!.nativeId ?? undefined : undefined;
