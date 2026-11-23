@@ -103,9 +103,9 @@ export async function sdkInfo(configDir: string | null): Promise<{ email: string
   }
 }
 
-interface Row { id: number; provider: Provider; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number; retired?: number }
+interface Row { id: number; provider: Provider; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number; retired?: number; api_key?: string | null }
 const toAccount = (r: Row): Account => ({
-  id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at, retired: !!r.retired,
+  id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at, retired: !!r.retired, apiKey: !!r.api_key,
 });
 const NAME: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode' };
 const clampCap = (n: number) => Math.min(100, Math.max(10, Math.round(n)));
@@ -161,7 +161,7 @@ export class Accounts {
   async refresh(id?: number): Promise<void> {
     const usageOf = this.o.usageOf;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
-      if (a.provider === 'opencode' || (a.provider === 'claude-code' && !usageOf)) return; // OpenCode reports cost, not limits
+      if (a.provider === 'opencode' || a.apiKey || (a.provider === 'claude-code' && !usageOf)) return; // cost, not limits
       try {
         const u = a.provider === 'codex' ? codexUsage(this.dirOf(a)) : await usageOf!(a.configDir);
         // A limit we hit stays full until its reset, even if the usage call disagrees for a moment.
@@ -178,7 +178,7 @@ export class Accounts {
   async refreshInfo(id?: number): Promise<void> {
     const infoOf = this.o.infoOf;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
-      if (a.provider === 'opencode' || (a.provider === 'claude-code' && !infoOf)) return;
+      if (a.provider === 'opencode' || a.apiKey || (a.provider === 'claude-code' && !infoOf)) return;
       try {
         const i = a.provider === 'codex' ? codexInfo(this.dirOf(a)) : await infoOf!(a.configDir);
         const now = this.get(a.id)!;
@@ -329,6 +329,22 @@ export class Accounts {
       this.db.prepare('UPDATE accounts SET label = ?, cap = ? WHERE id = ?').run(old.label, old.cap, own.id);
     }
     this.notify();
+  }
+
+  /**
+   * An account billed per use with an API key (no subscription login). `sealed` is the key as the app stores it
+   * (encrypted with the OS keychain); `key` only gives the last characters to show.
+   */
+  addApiKey(provider: Provider, sealed: string, key: string): Account {
+    const a = this.add(provider);
+    this.db.prepare('UPDATE accounts SET api_key = ?, email = ?, plan = ? WHERE id = ?').run(sealed, `API key …${key.trim().slice(-4)}`, 'Pay per use', a.id);
+    this.notify();
+    return this.get(a.id)!;
+  }
+
+  /** The stored (sealed) API key of an account, if it uses one. */
+  apiKey(id: number): string | null {
+    return (this.db.prepare('SELECT api_key FROM accounts WHERE id = ?').get(id) as { api_key: string | null } | undefined)?.api_key ?? null;
   }
 
   /** An account of Crewroom's own to sign in to, when the tool has none. */
