@@ -80,6 +80,7 @@ test('with every Claude account full a Codex-backup character continues on Codex
   const sent = x.send.mock.calls[0][0] as string;
   expect(sent).toMatch(/^You are continuing this work on a different tool/);
   expect(sent).toContain('Noted, pelican.');
+  expect(sent).not.toContain('Asked: What was the word?');
   expect(sent.endsWith('What was the word?')).toBe(true);
   const after = c.store.getSession(s.id)!;
   expect(after.provider).toBe('codex');
@@ -127,6 +128,8 @@ test('asap: it returns to its original Claude conversation with a brief of the C
   const sent = back.send.mock.calls[0][0] as string;
   expect(sent).toMatch(/^While you were on Codex/);
   expect(sent).toContain('Added the version line on Codex.');
+  expect(sent).toContain('- Asked: Go on.'); // the message that was answered on Codex
+  expect(sent).not.toContain('- Asked: Next step.'); // the current message comes once, after the brief
   expect(sent.endsWith('Next step.')).toBe(true);
   expect(c.store.getSession(s.id)!.nativeIds).toEqual({ 'claude-code': 'claude-1', codex: 'thread-1' });
 });

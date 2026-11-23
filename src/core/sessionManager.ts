@@ -8,7 +8,7 @@ import { handoffBrief, returnBrief } from './handoff';
 import { ClaudeSession, type ClaudeSessionOpts } from './claudeSession';
 import { loadCharacters } from './characters';
 import type { Store } from './store';
-import type { Account, Character, PermissionRequest, Provider, Role, Session, SessionStatus, SwarmEvent } from '../shared/types';
+import type { Account, Character, PermissionRequest, Provider, StoredEvent, Role, Session, SessionStatus, SwarmEvent } from '../shared/types';
 
 export type { PermissionRequest };
 
@@ -31,6 +31,16 @@ const mainTool = (ch: Character): Provider => (ch.tool === 'codex' ? 'codex' : '
 function lastIndex<T>(xs: { event: T }[], f: (e: T) => boolean): number {
   for (let i = xs.length - 1; i >= 0; i--) if (f(xs[i].event)) return i;
   return -1;
+}
+
+/**
+ * A session's history without the messages waiting to be sent now (saved just before the session opens): they follow
+ * the brief once, instead of appearing in it too.
+ */
+function settled(events: StoredEvent[]): StoredEvent[] {
+  let end = events.length;
+  while (end > 0 && (events[end - 1].event.kind === 'user_text' || events[end - 1].event.kind === 'message_in')) end--;
+  return events.slice(0, end);
 }
 
 /** The default model of each tool, used when a character runs on a tool other than its main one. */
@@ -391,8 +401,8 @@ export class SessionManager extends EventEmitter {
     } catch (e) {
       console.error(`moving session ${s.id} to ${account.label} failed:`, (e as Error).message);
     }
+    if (!moved) this.handoff.set(s.id, this.brief(s, cwd, TOOL[s.provider])); // before the note: it ends at the pending message
     if (s.accountId != null) this.record(s.id, { kind: 'note', text: `Moved to ${account.label} (${prev?.label ?? 'its old account'} was at its cap).` });
-    if (!moved) this.handoff.set(s.id, this.brief(s, cwd, TOOL[s.provider]));
     return { account, resume: moved };
   }
 
@@ -416,16 +426,19 @@ export class SessionManager extends EventEmitter {
         if (resume) break;
       }
     }
-    const events = this.store.listEvents(s.id);
+    const events = settled(this.store.listEvents(s.id));
     this.store.updateSession(s.id, { provider: to, accountId: account.id, nativeId: resume ? earlier! : null });
     const back = to === mainTool(this.character(s.character));
-    this.record(s.id, { kind: 'note', text: back ? `Back on ${TOOL[to]} (${this.wantsHomeNote(from)}).` : `Continuing on ${TOOL[to]} (every ${TOOL[from]} account is full).` });
+    const note = back ? `Back on ${TOOL[to]} (${this.wantsHomeNote(from)}).` : `Continuing on ${TOOL[to]} (every ${TOOL[from]} account is full).`;
     if (resume) {
-      const left = lastIndex(events, (e) => e.kind === 'note' && e.text.startsWith(`Continuing on ${TOOL[from]}`));
-      this.handoff.set(s.id, returnBrief({ events: events.slice(left + 1), awayTool: TOOL[from] }));
+      // From the message that made it switch (saved just before the switch note) to now.
+      let left = lastIndex(events, (e) => e.kind === 'note' && e.text.startsWith(`Continuing on ${TOOL[from]}`));
+      if (left > 0 && (events[left - 1].event.kind === 'user_text' || events[left - 1].event.kind === 'message_in')) left--;
+      this.handoff.set(s.id, returnBrief({ events: events.slice(Math.max(left, 0)), awayTool: TOOL[from] }));
     } else {
       this.handoff.set(s.id, this.brief(s, cwd, TOOL[from]));
     }
+    this.record(s.id, { kind: 'note', text: note });
     return { account, resume };
   }
 
@@ -441,7 +454,7 @@ export class SessionManager extends EventEmitter {
       ...(v.findings ?? []).filter((f) => f.severity === 'blocking').map((f) => `${v.by}: ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''} — ` : ''}${f.text}`),
       ...(v.results ?? []).filter((r) => !r.ok).map((r) => `${v.by}: failed "${r.name}"${r.actual ? ` (got ${r.actual})` : ''}`),
     ]);
-    return handoffBrief({ ticket, events: this.store.listEvents(s.id), findings, fromTool,
+    return handoffBrief({ ticket, events: settled(this.store.listEvents(s.id)), findings, fromTool,
       worktree: ticket ? { commits: git(['log', '--oneline', '-8']), changed: git(['status', '--short']) } : undefined });
   }
 
