@@ -540,6 +540,28 @@ export class Team extends EventEmitter implements TeamPort {
     return value;
   }
 
+  /** Spec §25: from a chat, one planned ticket next to any pending plan (nothing planned is replaced). */
+  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string }): Ticket {
+    const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
+    if (!devs.length) throw new Error('there is no dev to build it. Ask the user to add a character with the dev role.');
+    const assignee = d.assignee && devs.includes(d.assignee) ? d.assignee : devs.includes(from) ? from : devs[0];
+    const [t] = this.store.createTickets(projectId, [{ key: 'chat', title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }]);
+    this.emit('ticket', t);
+    this.addItem({ projectId, kind: 'plan', text: `${from} proposed a ticket: ${t.title}` });
+    return t;
+  }
+
+  /** Spec §25: an instruction from a chat into the character's own live work (open tickets only). */
+  tellTicket(ctx: ToolCtx, ticketId: number, text: string): void {
+    const t = this.store.getTicket(ticketId);
+    if (!t || t.projectId !== ctx.projectId) throw new Error(`no ticket #${ticketId} in this project.`);
+    if (t.status === 'merged') throw new Error(`#${ticketId} is merged; talk about it here instead.`);
+    if (t.status === 'planned') throw new Error(`#${ticketId} isn't approved yet; nothing is working on it.`);
+    const s = this.store.listSessions(ctx.projectId).find((x) => x.ticketId === ticketId && x.character === ctx.character && x.role !== 'chat');
+    if (!s) throw new Error(`you have no session on #${ticketId}.`);
+    this.mgr.deliver(s.id, 'you (via chat)', text, { wake: true });
+  }
+
   /** Spec §25: today's chat with a character in this project (created when missing; one per day). */
   chatFor(projectId: number, character: string): Session {
     const p = this.project(projectId);

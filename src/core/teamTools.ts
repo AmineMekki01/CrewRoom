@@ -24,6 +24,10 @@ export interface TeamPort {
   recall(ctx: ToolCtx, query: string): Promise<RecallResult>;
   /** A session's history as text, or null when the session isn't in the caller's project. */
   history(ctx: ToolCtx, sessionId: number, from: number, to: number): string | null;
+  /** From a chat (spec §25): one planned ticket, next to any pending plan. */
+  proposeTicket(projectId: number, from: string, draft: { title: string; spec: string; acceptance: string[]; assignee?: string }): Ticket;
+  /** From a chat: an instruction into the character's own live work on an open ticket. */
+  tellTicket(ctx: ToolCtx, ticketId: number, text: string): void;
 }
 
 /** Who is calling: fixed per session, so an agent can't act as someone else. */
@@ -93,6 +97,11 @@ export const shapes = {
   },
   recall: { query: z.string().describe('What you want to know, in a few words') },
   get_history: { session_id: z.number(), from_event: z.number(), to_event: z.number() },
+  propose_ticket: {
+    title: z.string(), spec: z.string().describe('What to build and why, in a few lines'),
+    acceptance: z.array(z.string()).describe('How to know it is done'), assignee: z.string().optional().describe('A dev; defaults to you if you are a dev'),
+  },
+  tell_ticket: { ticket: z.number().describe('A ticket you are working on now'), text: z.string().describe('The instruction, as the user gave it') },
 };
 
 export const describe: Record<keyof typeof shapes, string> = {
@@ -112,6 +121,8 @@ export const describe: Record<keyof typeof shapes, string> = {
   remember: 'Save a memory note for future work: a fact about this project, or a lesson for yourself. Use replaces to correct a wrong or outdated note.',
   recall: 'Search the team\'s memory notes and past history (by keyword and meaning).',
   get_history: 'Read the full history behind a recall hit: a session\'s events from_event..to_event.',
+  propose_ticket: 'Chat only: when the user agrees on new work, put it on the Board as a planned ticket for them to approve.',
+  tell_ticket: 'Chat only: pass the user\'s instruction to your live work on a ticket (it gets it at its next step).',
 };
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
@@ -223,6 +234,24 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
       ...r.history.map((h) => `[s${h.sessionId} e${h.firstEvent}-e${h.lastEvent}] ${h.character}: ${h.text.replace(/\s+/g, ' ').slice(0, 300)}`),
       'Use get_history(session_id, from_event, to_event) for the full detail.',
     ].join('\n');
+  },
+  async propose_ticket(ctx, d: { title: string; spec: string; acceptance: string[]; assignee?: string }) {
+    if (ctx.role !== 'chat') return 'Error: only a chat proposes single tickets; the lead plans with create_tickets.';
+    try {
+      const t = ctx.team.proposeTicket(ctx.projectId, ctx.character, d);
+      return `Proposed #${t.id} (waiting for your approval on the Board).`;
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async tell_ticket(ctx, { ticket, text }: { ticket: number; text: string }) {
+    if (ctx.role !== 'chat') return 'Error: only a chat can pass instructions to work.';
+    try {
+      ctx.team.tellTicket(ctx, ticket, text);
+      return `Passed to your work on #${ticket}.`;
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
   },
   async get_history(ctx, { session_id, from_event, to_event }: { session_id: number; from_event: number; to_event: number }) {
     const h = ctx.team.history(ctx, session_id, from_event, to_event);

@@ -495,3 +495,35 @@ describe('character chats', () => {
     expect(setup.systemPromptAppend).toMatch(/cite/i);
   });
 });
+
+describe('chat tools', async () => {
+  const { handlers } = await import('../src/core/teamTools');
+  const chatCtx = (c: Awaited<ReturnType<typeof crew>>, character: string) => {
+    const s = c.team.chatFor(c.projectId, character);
+    return { team: c.team, sessionId: s.id, character, role: 'chat' as const, projectId: c.projectId, ticketId: null };
+  };
+
+  test('a chat proposes a ticket without touching the pending plan', async () => {
+    const c = await crew();
+    const [pending] = c.team.proposePlan(c.projectId, 0, [c.draft('a', 'Nora')]);
+    const out = await handlers.propose_ticket(chatCtx(c, 'Amine'), { title: 'Cache lowercased note text', spec: 'Search re-lowercases every note on each keystroke.', acceptance: ['typing stays smooth with 500 notes'] });
+    const all = c.store.listTickets(c.projectId);
+    const made = all.find((t) => t.title === 'Cache lowercased note text')!;
+    expect(out).toBe(`Proposed #${made.id} (waiting for your approval on the Board).`);
+    expect(made).toMatchObject({ status: 'planned', assignee: 'Amine' });
+    expect(all.find((t) => t.id === pending.id)!.status).toBe('planned');
+    expect(c.store.openInbox(c.projectId).some((i) => i.kind === 'plan' && i.text === 'Amine proposed a ticket: Cache lowercased note text')).toBe(true);
+    expect(await handlers.propose_ticket({ ...chatCtx(c, 'Amine'), role: 'dev' }, { title: 'x', spec: 'y', acceptance: [] })).toMatch(/^Error: only a chat/);
+  });
+
+  test("tell_ticket reaches the character's own live work and refuses merged or other people's tickets", async () => {
+    const c = await crew();
+    const { a, b, amine } = await c.twoDevs();
+    expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: a.id, text: 'Use the theme grey.' })).toBe(`Passed to your work on #${a.id}.`);
+    expect(amine.send).toHaveBeenLastCalledWith('Message from you (via chat): Use the theme grey.');
+    expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: b.id, text: 'x' })).toBe(`Error: you have no session on #${b.id}.`);
+    c.store.updateTicket(a.id, { status: 'merged' });
+    expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: a.id, text: 'x' })).toBe(`Error: #${a.id} is merged; talk about it here instead.`);
+    expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: 9999, text: 'x' })).toBe('Error: no ticket #9999 in this project.');
+  });
+});
