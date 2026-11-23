@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { Account, Character, CharacterError, ModelChoice, Provider, Usage } from '../../../shared/types';
+import type { Account, Character, ModelChoice, Project, Provider, Usage } from '../../../shared/types';
+import type { ThemeChoice } from '../theme';
 import { Avatar } from './Avatar';
 import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
 
-export type SettingsTab = 'characters' | 'accounts';
 export type AccountRow = Account & { usage: Usage | null; notice?: string | null };
 
 const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer'] as const;
@@ -46,13 +46,13 @@ interface Draft {
   backup: Provider | null; returnToMain: 'ticket-end' | 'asap';
 }
 const EMPTY: Draft = { name: '', tool: 'claude-code', model: '', chatModel: '', roles: ['dev'], personality: '', account: null, backup: null, returnToMain: 'ticket-end' };
-const draftOf = (c: Character, accounts: AccountRow[]): Draft => ({
+export const draftOf = (c: Character, accounts: AccountRow[]): Draft => ({
   name: c.name, tool: c.tool, model: c.model ?? '', chatModel: c.chatModel ?? '', roles: c.roles, personality: c.personality,
   backup: c.backup ?? null, returnToMain: c.returnToMain ?? 'ticket-end',
   account: accounts.find((a) => String(a.id) === c.account || a.label === c.account)?.id ?? null,
 });
 
-function CharacterForm({ original, copyOf, initial, accounts, onSaved, onDeleted, onDuplicate }: {
+export function CharacterForm({ original, copyOf, initial, accounts, onSaved, onDeleted, onDuplicate }: {
   original: Character | null; copyOf?: string; initial: Draft; accounts: AccountRow[]; onSaved: (name: string) => void; onDeleted: () => void; onDuplicate?: () => void;
 }) {
   const models = useModels();
@@ -147,38 +147,6 @@ function CharacterForm({ original, copyOf, initial, accounts, onSaved, onDeleted
         )}
       </div>
     </form>
-  );
-}
-
-function CharactersTab({ characters, errors, accounts, onChanged }: {
-  characters: Character[]; errors: CharacterError[]; accounts: AccountRow[]; onChanged: () => Promise<unknown>;
-}) {
-  const models = useModels();
-  const [selected, setSelected] = useState<string | 'new' | null>(characters[0]?.name ?? 'new');
-  const [copyOf, setCopyOf] = useState<Character | null>(null); // "+ New character" filled from this one
-  const current = characters.find((c) => c.name === selected) ?? null;
-  const pick = (s: string | 'new') => { setSelected(s); setCopyOf(null); };
-  return (
-    <div className="settings-split">
-      <div className="settings-list">
-        {characters.map((c) => (
-          <button key={c.name} className={`settings-item ${c.name === selected ? 'on' : ''}`} onClick={() => pick(c.name)}>
-            <Avatar name={c.name} />
-            <span className="title">{c.name}</span>
-            <span className="note">{c.roles.join(', ')} · {toolName(c.tool)}{c.model ? ` ${modelName(models[c.tool], c.model)}` : ''}{c.backup ? ` → ${toolName(c.backup)}` : ''}</span>
-          </button>
-        ))}
-        <button className={`settings-item new ${selected === 'new' ? 'on' : ''}`} onClick={() => pick('new')}>+ New character</button>
-        {errors.map((e) => <div key={e.file} className="char-error">{e.file.split('/').pop()}: {e.message}</div>)}
-        <button className="linkish" onClick={() => swarm.openCharactersFolder()}>Open the characters folder</button>
-      </div>
-      <div className="settings-detail">
-        <CharacterForm key={`${selected ?? 'none'}:${copyOf?.name ?? ''}`} original={current} copyOf={copyOf?.name}
-          initial={current ? draftOf(current, accounts) : copyOf ? { ...draftOf(copyOf, accounts), name: '' } : EMPTY} accounts={accounts}
-          onSaved={async (name) => { await onChanged(); pick(name); }} onDeleted={async () => { await onChanged(); pick('new'); }}
-          onDuplicate={current ? () => { setSelected('new'); setCopyOf(current); } : undefined} />
-      </div>
-    </div>
   );
 }
 
@@ -310,10 +278,12 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
   );
 }
 
-/** Settings (spec §23): the crew's characters and the Claude accounts they run on. */
-export function SettingsView({ tab, onTab, characters, characterErrors, onCharactersChanged, onLogin }: {
-  tab: SettingsTab; onTab: (t: SettingsTab) => void; characters: Character[]; characterErrors: CharacterError[];
-  onCharactersChanged: () => Promise<unknown>; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void;
+/** Settings like any desktop app: General (appearance), Projects (each project's own settings), Accounts. */
+export type SettingsSection = 'general' | 'projects' | 'accounts';
+export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax, onSetDevCommand }: {
+  section: SettingsSection; onSection: (s: SettingsSection) => void; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void;
+  themeChoice: ThemeChoice; onTheme: (c: ThemeChoice) => void;
+  projects: Project[]; onAddProject: () => void; onRemoveProject: (id: number) => void; onSetMax: (id: number, n: number) => void; onSetDevCommand: (id: number, cmd: string) => void;
 }) {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   useEffect(() => {
@@ -321,16 +291,65 @@ export function SettingsView({ tab, onTab, characters, characterErrors, onCharac
     load();
     return swarm.onAccounts(load);
   }, []);
+  const SECTIONS: { id: SettingsSection; label: string }[] = [{ id: 'general', label: 'General' }, { id: 'projects', label: 'Projects' }, { id: 'accounts', label: 'Accounts' }];
   return (
-    <div className="settings">
-      <div className="board-head"><h1>Settings</h1></div>
-      <div className="settings-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === 'characters'} className={tab === 'characters' ? 'on' : ''} onClick={() => onTab('characters')}>Characters</button>
-        <button role="tab" aria-selected={tab === 'accounts'} className={tab === 'accounts' ? 'on' : ''} onClick={() => onTab('accounts')}>Accounts</button>
+    <div className="settings-page">
+      <nav className="settings-nav" aria-label="Settings">
+        <h1>Settings</h1>
+        {SECTIONS.map((x) => (
+          <button key={x.id} className={`nav-item ${section === x.id ? 'on' : ''}`} aria-current={section === x.id ? 'page' : undefined} onClick={() => onSection(x.id)}>{x.label}</button>
+        ))}
+      </nav>
+      <div className="settings-body">
+        {section === 'general' && (
+          <>
+            <h2>General</h2>
+            <div className="group-card">
+              <div className="setting-row">
+                <div className="grow"><b>Appearance</b><div className="note">System follows your Mac's light or dark setting.</div></div>
+                <div className="segmented" role="group" aria-label="Appearance">
+                  {(['light', 'night', 'system'] as ThemeChoice[]).map((c) => (
+                    <button key={c} className={themeChoice === c ? 'on' : ''} aria-pressed={themeChoice === c} onClick={() => onTheme(c)}>{c === 'night' ? 'Dark' : c[0].toUpperCase() + c.slice(1)}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="grow"><b>Characters</b><div className="note">Who's on the crew, their tools, models and personalities: on the Crew page.</div></div>
+                <button onClick={() => swarm.openCharactersFolder()}>Open the characters folder</button>
+              </div>
+            </div>
+          </>
+        )}
+        {section === 'projects' && (
+          <>
+            <div className="page-head"><h2>Projects</h2><span className="grow" /><button className="primary" onClick={onAddProject}>Add a project</button></div>
+            {projects.length === 0 && <p className="note">No project yet.</p>}
+            {projects.map((p) => (
+              <div key={p.id} className="group-card">
+                <div className="setting-row">
+                  <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}{p.githubRepo ? ` · GitHub: ${p.githubRepo}` : ' · no GitHub remote: merges stay on this Mac'}</div></div>
+                  <button className="danger-link" onClick={() => onRemoveProject(p.id)}>Remove</button>
+                </div>
+                <label className="setting-row">
+                  <div className="grow"><b>App command</b><div className="note">How agents start your app to test it; $PORT becomes each agent's own port.</div></div>
+                  <input className="mono-input" defaultValue={p.devCommand ?? ''} key={`${p.id}-${p.devCommand}`} placeholder="npm run dev -- --port $PORT"
+                    onBlur={(e) => e.target.value.trim() !== (p.devCommand ?? '') && onSetDevCommand(p.id, e.target.value)} />
+                </label>
+                <div className="setting-row">
+                  <div className="grow"><b>Agents at once</b><div className="note">How many build at the same time. More is faster and uses accounts faster.</div></div>
+                  <span className="stepper">
+                    <button onClick={() => onSetMax(p.id, p.maxConcurrent - 1)} disabled={p.maxConcurrent <= 1} aria-label="Fewer">−</button>
+                    <b>{p.maxConcurrent}</b>
+                    <button onClick={() => onSetMax(p.id, p.maxConcurrent + 1)} disabled={p.maxConcurrent >= 8} aria-label="More">+</button>
+                  </span>
+                </div>
+              </div>
+            ))}
+            <p className="note">Removing a project deletes its sessions and history from Crewroom. Your files are not touched.</p>
+          </>
+        )}
+        {section === 'accounts' && (<><h2>Accounts</h2><AccountsTab accounts={accounts} onLogin={onLogin} /></>)}
       </div>
-      {tab === 'characters'
-        ? <CharactersTab characters={characters} errors={characterErrors} accounts={accounts} onChanged={onCharactersChanged} />
-        : <AccountsTab accounts={accounts} onLogin={onLogin} />}
     </div>
   );
 }
