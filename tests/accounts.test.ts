@@ -181,3 +181,39 @@ test("a Codex account's email and plan come from its login file", async () => {
   expect(codexInfo(dir)).toEqual({ email: 'me@example.com', plan: 'plus' });
   expect(() => codexInfo(fs.mkdtempSync(path.join(os.tmpdir(), 'cxi-')))).toThrow('Not logged in to Codex yet.');
 });
+
+test("when the terminal signs in to another account, the terminal-login account is switched off and says why", async () => {
+  let email = 'first@x.com';
+  const { accounts } = accountsSetup({ infoOf: async () => ({ email, plan: 'Claude Pro' }) });
+  const a = accounts.ensureDefault();
+  await accounts.refreshInfo();
+  expect(accounts.get(a.id)).toMatchObject({ email: 'first@x.com', enabled: true });
+  email = 'second@x.com'; // the user ran /login in their terminal
+  await accounts.refreshInfo();
+  expect(accounts.get(a.id)).toMatchObject({ email: 'second@x.com', enabled: false });
+  expect(accounts.notice(a.id)).toBe('Your terminal switched from first@x.com to second@x.com, and this account follows the terminal: switched off. Add first@x.com as its own account so agents never depend on the terminal.');
+  accounts.update(a.id, { enabled: true }); // the user turns it back on: their choice
+  await accounts.refreshInfo();
+  expect(accounts.get(a.id)!.enabled).toBe(true);
+});
+
+test('two accounts on the same login are flagged: they share one limit', async () => {
+  const { accounts } = accountsSetup({ infoOf: async () => ({ email: 'same@x.com', plan: 'Claude Pro' }) });
+  const a = accounts.ensureDefault();
+  const b = accounts.add();
+  await accounts.refreshInfo();
+  expect(accounts.notice(a.id)).toBe('Same login as Claude 2 (same@x.com): they share one usage limit. Turn one off, or sign it in to another account.');
+  expect(accounts.notice(b.id)).toBe('Same login as Claude 1 (same@x.com): they share one usage limit. Turn one off, or sign it in to another account.');
+  accounts.update(b.id, { enabled: false });
+  expect(accounts.notice(a.id)).toBeNull();
+});
+
+test('terminal logins are checked on every usage poll', async () => {
+  let calls = 0;
+  const { accounts } = accountsSetup({ infoOf: async () => { calls++; return { email: 'a@x.com', plan: '' }; }, usageOf: async () => ({ fiveHour: 1, weekly: 1, resetsAt: null, at: Date.now() }) });
+  accounts.ensureDefault();
+  const stop = accounts.startPolling(20);
+  await new Promise((r) => setTimeout(r, 70));
+  stop();
+  expect(calls).toBeGreaterThanOrEqual(2);
+});
