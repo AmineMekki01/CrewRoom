@@ -156,6 +156,42 @@ export function findFfmpeg(): Promise<string | null> {
   return ffmpeg;
 }
 
+const run = (bin: string, args: string[]) => promisify(execFile)(bin, args, { timeout: 180_000, maxBuffer: 64 * 1024 * 1024 });
+
+/**
+ * One proof video, made readable: an agent acts instantly (a new screen for a frame or two) and then thinks for a long
+ * time (a still screen, maybe with a blinking cursor). The short video is built from states: changes are found on a
+ * small copy (a cursor blink is too small to count), motion keeps its real speed, and every state stays on screen for
+ * 1 to 2 seconds whatever it lasted.
+ */
+async function shortenVideo(bin: string, input: string, out: string): Promise<void> {
+  const probe = await run(bin, ['-hide_banner', '-i', input, '-vf', 'scale=160:-2,mpdecimate=hi=64*40:lo=64*20:frac=0.05,showinfo', '-an', '-f', 'null', '-']);
+  const times = [...probe.stderr.matchAll(/pts_time:([\d.]+)/g)].map((m) => Number(m[1]));
+  const end = Number(/Duration: (\d+):(\d+):([\d.]+)/.exec(probe.stderr)?.slice(1).reduce((s, x, i) => s + Number(x) * [3600, 60, 1][i], 0) ?? 0);
+  if (!times.length || times.length > 1500) throw new Error(`can't build states from ${times.length} changes`);
+  // Motion (one of a run of quick changes: an animation, a spinner, scrolling) keeps its pace. Anything else is a state
+  // and stays on screen 1 to 2 seconds, even a flash between two still screens (an agent's instant action).
+  const gap = (i: number) => (times[i + 1] ?? Math.max(end, times[i] + 2)) - times[i];
+  const quick = (i: number) => i >= 0 && i < times.length && gap(i) < 0.3;
+  const hold = times.map((_, i) => (quick(i) && (quick(i - 1) || quick(i + 1)) ? gap(i) : Math.min(Math.max(gap(i), 1), 2)));
+  const tmp = fs.mkdtempSync(path.join(path.dirname(out), '.frames-'));
+  try {
+    // The state frames themselves, at full size, in order.
+    await run(bin, ['-v', 'error', '-i', input, '-vf', `select='${times.map((t) => `lt(abs(t-${t}),0.0005)`).join('+')}'`, '-fps_mode', 'vfr', '-pix_fmt', 'rgb24', path.join(tmp, 'f%05d.png')]);
+    const frames = fs.readdirSync(tmp).filter((f) => f.endsWith('.png')).sort();
+    if (!frames.length) throw new Error('no frames came out');
+    // Each state's frame repeated for its hold time, at 25 frames a second (hard links: no copies).
+    let n = 0;
+    frames.forEach((f, i) => {
+      for (let k = Math.max(1, Math.round((hold[i] ?? 1) * 25)); k > 0; k--) fs.linkSync(path.join(tmp, f), path.join(tmp, `s${String(++n).padStart(6, '0')}.png`));
+    });
+    await run(bin, ['-v', 'error', '-y', '-framerate', '25', '-i', path.join(tmp, 's%06d.png'), '-vf', 'format=yuv420p',
+      '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', out]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 /**
  * Videos of agents driving the app are mostly still (the agent thinking) with changes in bursts. Keeps every change and
  * fast-forwards the still stretches: video-x.webm becomes video-x-short.webm. Without a full ffmpeg, videos stay as they are.
@@ -170,10 +206,11 @@ export async function shortenVideos(dir: string): Promise<void> {
   for (const v of videos) {
     const out = path.join(dir, v.replace(/\.webm$/, '-short.webm'));
     try {
-      await promisify(execFile)(bin, ['-v', 'error', '-y', '-i', path.join(dir, v), '-vf', 'mpdecimate=max=8,setpts=N/FRAME_RATE/TB', '-an',
-        '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', out], { timeout: 180_000 });
+      await shortenVideo(bin, path.join(dir, v), out);
       if (!(fs.statSync(out).size > 1000)) throw new Error('the shortened video came out empty');
-      fs.rmSync(path.join(dir, v));
+      // The original is kept, out of the proof list (top-level files only), in case it's ever needed again.
+      fs.mkdirSync(path.join(dir, 'full'), { recursive: true });
+      fs.renameSync(path.join(dir, v), path.join(dir, 'full', v));
     } catch (e) {
       fs.rmSync(out, { force: true }); // keep the original
       console.error('shortening a proof video failed:', (e as Error).message);

@@ -112,11 +112,12 @@ describe('proof that is easy to read', () => {
     const old = new Date(Date.now() - 60_000);
     fs.utimesSync(path.join(d, 'video-1.webm'), old, old); // finished a while ago
     await shortenVideos(d);
-    expect(fs.readdirSync(d)).toEqual(['video-1-short.webm']);
+    expect(fs.readdirSync(d).sort()).toEqual(['full', 'video-1-short.webm']);
+    expect(fs.readdirSync(path.join(d, 'full'))).toEqual(['video-1.webm']); // the original is kept aside
     const secs = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path.join(d, 'video-1-short.webm')]).toString());
-    expect(secs).toBeLessThan(3);
+    expect(secs).toBeLessThan(6); // 7 s in: the still held 2 s, the motion at its pace, the end held 2 s
     await shortenVideos(d); // never twice
-    expect(fs.readdirSync(d)).toEqual(['video-1-short.webm']);
+    expect(fs.readdirSync(d).sort()).toEqual(['full', 'video-1-short.webm']);
   }, 60000);
 });
 
@@ -204,3 +205,32 @@ describe('error steps: review fixes', () => {
     expect(md).toBe("- `[ERROR] The above error occurred in the <NoteCard> component:`\n  Right after Kai: 1) `` ran in the page: localStorage.getItem('@morrow/notes-v2') `x` ``");
   });
 });
+
+
+test('short videos hold every state long enough to read, and a blinking cursor is not a change', async () => {
+  const { shortenVideos, findFfmpeg } = await import('../src/core/evidence');
+  const ff = await findFfmpeg();
+  if (!ff) return;
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
+  const { execFileSync } = await import('node:child_process');
+  const src = (c: string, secs: number) => ['-f', 'lavfi', '-i', `color=${c}:s=320x240:d=${secs}:r=25`];
+  // 4 s still with a blinking cursor (caret-sized: 1x6 px here is 2x24 px on a 1280 px recording), 5 s red, a 0.12 s flash of blue (an instant agent action), 4 s green.
+  execFileSync(ff, ['-v', 'error', ...src('white', 4), ...src('red', 5), ...src('blue', 0.12), ...src('green', 4),
+    '-filter_complex', "[0]drawbox=x=150:y=100:w=1:h=6:color=black:t=fill:enable='lt(mod(t,1),0.5)'[w];[w][1][2][3]concat=n=4",
+    '-c:v', 'libvpx', path.join(d, 'video-1.webm')]);
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(path.join(d, 'video-1.webm'), old, old);
+  await shortenVideos(d);
+  // Seconds of each colour in the result, sampled 10 times a second from the centre pixel.
+  const px = execFileSync(ff, ['-v', 'error', '-i', path.join(d, 'video-1-short.webm'), '-vf', 'fps=10,crop=2:2:60:60,scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+  const secs: Record<string, number> = {};
+  for (let i = 0; i + 2 < px.length; i += 3) {
+    const [r, g, b] = [px[i], px[i + 1], px[i + 2]];
+    const c = r > 200 && g > 200 && b > 200 ? 'white' : r > 150 && g < 100 ? 'red' : b > 150 && r < 100 && g < 100 ? 'blue' : g > 80 && r < 100 ? 'green' : 'other';
+    secs[c] = (secs[c] ?? 0) + 0.1;
+  }
+  expect(secs.white).toBeLessThanOrEqual(2.3); // the blinking cursor didn't keep the still at full length
+  expect(secs.blue).toBeGreaterThanOrEqual(0.9); // the instant action is on screen long enough to see
+  expect(secs.red).toBeLessThanOrEqual(2.3);
+  expect(secs.green).toBeGreaterThanOrEqual(0.9);
+}, 60000);
