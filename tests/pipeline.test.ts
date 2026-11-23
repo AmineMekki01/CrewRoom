@@ -766,7 +766,7 @@ test("errors the app logged during QA are on the QA comment and the ready line, 
   fs.writeFileSync(path.join(dir, 'console-1.log'), "[ 95ms] TypeError: Cannot read properties of undefined (reading '0')\n");
   t = await c.team.pipeline.verdict(t.id, q, { results: [{ name: 'opens', ok: true }], summary: 'All good.' });
   expect(c.github.called('comment').at(-1)!.args[2]).toContain("**Errors in the app's console during QA**\n- TypeError: Cannot read properties of undefined (reading '0')");
-  expect(t.verdicts.at(-1)!.consoleErrors).toEqual(["TypeError: Cannot read properties of undefined (reading '0')"]);
+  expect(t.verdicts.at(-1)!.consoleErrors).toEqual([{ errors: ["TypeError: Cannot read properties of undefined (reading '0')"], after: [] }]);
   expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({ kind: 'review', text: expect.stringContaining("⚠ the app logged errors during QA: TypeError: Cannot read properties of undefined (reading '0')") })]);
 });
 
@@ -794,4 +794,21 @@ describe('console errors: review fixes', () => {
     t = await c.team.pipeline.verdict(t.id, q, { results: [{ name: 'x', ok: false }], summary: 'one fails' });
     expect(t.notes).toContain("TypeError: Cannot read properties of undefined (reading '0')");
   });
+});
+
+
+test('console errors carry the steps QA took just before them, on the PR, for the dev and in the Inbox', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'ok', findings: [] });
+  const q = qa(c, t);
+  const dir = path.join(c.home, 'evidence', String(t.projectId), String(t.id), `r${t.round}-qa`);
+  fs.writeFileSync(path.join(dir, 'console-2026-11-23T15-06-16-796Z.log'), "[ 95ms] TypeError: Cannot read properties of undefined (reading '0')\n");
+  c.store.appendEvent(q.sessionId, { kind: 'tool_call', toolUseId: 'e', name: 'mcp__playwright__browser_evaluate', input: { function: "() => localStorage.setItem('@morrow/notes-v2', '[{\"id\":\"h\"}]')" } } as any);
+  c.store.appendEvent(q.sessionId, { kind: 'tool_call', toolUseId: 'n', name: 'mcp__playwright__browser_navigate', input: { url: 'http://localhost:4105' } } as any);
+  c.store.appendEvent(q.sessionId, { kind: 'tool_result', toolUseId: 'n', isError: false, text: 'New console entries: ../console-2026-11-23T15-06-16-796Z.log#L1-L3' } as any);
+  const steps = `Right after ${q.character}: 1) ran in the page: () => localStorage.setItem('@morrow/notes-v2', '[{"id":"h"}]') 2) opened http://localhost:4105`;
+  t = await c.team.pipeline.verdict(t.id, q, { results: [{ name: 'x', ok: false }], summary: 'one fails' });
+  expect(c.github.called('comment').at(-1)!.args[2]).toContain(`- TypeError: Cannot read properties of undefined (reading '0')\n  ${steps}`);
+  expect(t.notes).toContain(steps);
 });

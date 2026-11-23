@@ -143,3 +143,23 @@ describe('proof: review fixes', () => {
     expect(consoleErrors(d)).toEqual([]);
   });
 });
+
+test('each console error comes with the browser steps that led to it', async () => {
+  const { consoleErrorsWithSteps } = await import('../src/core/evidence');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
+  fs.writeFileSync(path.join(d, 'console-2026-11-23T15-06-16-796Z.log'),
+    "[ 95ms] TypeError: Cannot read properties of undefined (reading '0')\n[ 100ms] [ERROR] The above error occurred in the <NoteCard> component:\n");
+  fs.writeFileSync(path.join(d, 'console-2026-11-23T15-06-25-537Z.log'), '[ 5ms] [WARNING] fine\n');
+  const ev = (id: number, event: any) => ({ id, sessionId: 1, ts: id, event });
+  const events = [
+    ev(1, { kind: 'tool_call', toolUseId: 'a', name: 'mcp__playwright__browser_take_screenshot', input: {} }),
+    ev(2, { kind: 'tool_call', toolUseId: 'b', name: 'mcp__playwright__browser_type', input: { element: 'quick add input', text: 'Milk', submit: true } }),
+    ev(3, { kind: 'tool_call', toolUseId: 'c', name: 'mcp__playwright__browser_evaluate', input: { function: "() => {localStorage.setItem('@morrow/notes-v2', JSON.stringify([{id:'healthy',content:'x'}]));\n return 1}" } }),
+    ev(4, { kind: 'tool_call', toolUseId: 'd', name: 'mcp__playwright__browser_navigate', input: { url: 'http://localhost:4105' } }),
+    ev(5, { kind: 'tool_result', toolUseId: 'd', isError: false, text: '- New console entries: ../../../evidence/1/8/r1-qa/console-2026-11-23T15-06-16-796Z.log#L1-L57' }),
+  ];
+  expect(consoleErrorsWithSteps(d, events as any)).toEqual([{
+    errors: ["TypeError: Cannot read properties of undefined (reading '0')", '[ERROR] The above error occurred in the <NoteCard> component:'],
+    after: ['typed "Milk" into quick add input and submitted', "ran in the page: () => {localStorage.setItem('@morrow/notes-v2', JSON.stringify([{id:'healthy',content:'x'}])); return 1}", 'opened http://localhost:4105'],
+  }]);
+});

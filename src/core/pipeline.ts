@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
-import { consoleErrors, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from './evidence';
+import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from './evidence';
 import type { Team } from './team';
 import type { Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
@@ -133,9 +133,11 @@ export class Pipeline {
     const published = await team.lock(p.id).run(() => publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path,
       repo: p.githubRepo!, ticketId: t.id, round: t.round, role: step, proofs }));
     // Spec §29: errors the app logged while QA used it are reported whatever QA concluded, in either verdict form.
-    const errors = step === 'qa' ? consoleErrors(evidenceDir(this.o.home, t, 'qa')) : [];
-    const errorsText = errors.length ? `\n\n**Errors in the app's console during QA**\n${errors.map((x) => `- ${x}`).join('\n')}` : '';
-    if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published, errors, errorsText);
+    const errors = step === 'qa' ? consoleErrorsWithSteps(evidenceDir(this.o.home, t, 'qa'), team.store.listEvents(from.sessionId)) : [];
+    const errorLines = consoleErrorLines(errors, from.character);
+    const errorsText = errors.length ? `\n\n**Errors in the app's console during QA**\n${errorLines}` : '';
+    const forDevErrors = errors.length ? `\nErrors in the app's console during QA:\n${errorLines}` : '';
+    if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published, errors, errorsText, forDevErrors);
     const structured = step === 'review' && (v.summary != null || v.findings != null);
     const findings = v.findings ?? [];
     const ok = structured ? !findings.some((f) => f.severity === 'blocking') : v.ok ?? true;
@@ -156,7 +158,7 @@ export class Pipeline {
     team.mgr.close(from.sessionId);
     if (!ok) {
       const forDev = structured ? findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n') || notes : notes;
-      return this.fail(updated, from.character, step, forDev + (errors.length ? `\nErrors in the app's console during QA:\n- ${errors.join('\n- ')}` : ''));
+      return this.fail(updated, from.character, step, forDev + forDevErrors);
     }
     if (step !== 'review') return this.ready(updated, p);
     const next = await this.afterReview(updated, p);
@@ -164,7 +166,7 @@ export class Pipeline {
     return next;
   }
 
-  private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[], errors: string[], errorsText: string): Promise<Ticket> {
+  private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[], errors: Verdict['consoleErrors'] & object, errorsText: string, forDevErrors: string): Promise<Ticket> {
     const { team } = this;
     const results = v.results ?? [];
     const ok = v.ok !== false && results.every((r) => r.ok);
@@ -179,7 +181,7 @@ export class Pipeline {
     team.apps.stop(`${t.id}-qa`);
     if (!ok) {
       const failed = results.filter((r) => !r.ok).map((r) => `${r.name}: ${r.steps ?? ''} → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}`);
-      return this.fail(updated, from.character, 'qa', (failed.join('\n') || summary) + (errors.length ? `\nErrors in the app's console during QA:\n- ${errors.join('\n- ')}` : ''));
+      return this.fail(updated, from.character, 'qa', (failed.join('\n') || summary) + forDevErrors);
     }
     return this.ready(updated, p);
   }
@@ -393,7 +395,12 @@ export class Pipeline {
     if (qa) parts.push(`QA by ${qa.by} ✅${scenarioText(qa.scenarios)}`);
     const unverified = [review, qa].flatMap((v) => (v?.unverified ?? []).map((u) => `${u} (${v!.by})`));
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
-    if (qa?.consoleErrors?.length) parts.push(`⚠ the app logged errors during QA: ${qa.consoleErrors.join('; ')}`);
+    // Older verdicts stored plain strings.
+    const errs = (qa?.consoleErrors ?? []).map((e) => (typeof e === 'string' ? { errors: [e], after: [] as string[] } : e));
+    if (errs.length) {
+      const first = errs[0];
+      parts.push(`⚠ the app logged errors during QA: ${first.errors[0]}${first.after.length ? ` (right after: ${first.after.at(-1)})` : ''}${errs.length > 1 ? ` and ${errs.length - 1} more (on the PR)` : ''}`);
+    }
     const dev = team.store.sessionForTicket(t.id);
     team.addItem({ projectId: p.id, kind: 'review', ticketId: t.id, sessionIds: dev ? [dev.id] : [],
       text: `PR #${t.pr} "${t.title}" ready: ${parts.join(' · ')}` });

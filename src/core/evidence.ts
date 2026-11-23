@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { Ticket } from '../shared/types';
+import type { StoredEvent, Ticket } from '../shared/types';
 
 export type ProofRole = 'dev' | 'review' | 'qa';
 export interface Proof { name: string; kind: 'image' | 'video'; local: string; url: string | null; repeats?: number }
@@ -38,17 +38,74 @@ export function listProof(dir: string): Proof[] {
   return out;
 }
 
-/** Errors the app logged in the browser console during a session (Playwright's saved console logs), deduplicated. */
-export function consoleErrors(dir: string, max = 5): string[] {
-  if (!fs.existsSync(dir)) return [];
-  const found = fs.readdirSync(dir).filter((f) => /^console-.*\.log$/.test(f)).sort()
-    .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n'))
+/** The errors in one of Playwright's saved console logs. */
+function errorsIn(file: string): string[] {
+  const found = fs.readFileSync(file, 'utf8').split('\n')
     .map((l) => l.replace(/^\[\s*\d+ms\]\s*/, ''))
     .filter((l) => l.startsWith('[ERROR]') || /^(Uncaught |Unhandled |\w*Error\b:)/.test(l))
     // A failed request (a missing favicon, an expected 401) is the browser's note, not an error in the app.
     .filter((l) => !l.startsWith('[ERROR] Failed to load resource'))
     .map((l) => l.slice(0, 200));
-  return [...new Set(found)].slice(0, max);
+  return [...new Set(found)];
+}
+
+const consoleLogs = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^console-.*\.log$/.test(f)).sort() : []);
+
+/** Errors the app logged in the browser console during a session (Playwright's saved console logs), deduplicated. */
+export function consoleErrors(dir: string, max = 5): string[] {
+  return [...new Set(consoleLogs(dir).flatMap((f) => errorsIn(path.join(dir, f))))].slice(0, max);
+}
+
+export interface ConsoleError { errors: string[]; after: string[] }
+
+const BROWSER_ACTION = /^mcp__playwright__browser_(navigate|navigate_back|click|type|fill_form|press_key|select_option|handle_dialog|evaluate|hover|drag|file_upload|run_code)$/;
+const cut = (s: string, n: number) => { const one = s.replace(/\s*\n\s*/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
+
+/** One browser action in plain words. */
+function stepText(name: string, i: Record<string, unknown>): string {
+  const el = String(i.element ?? i.ref ?? i.target ?? 'an element');
+  switch (name.replace('mcp__playwright__browser_', '')) {
+    case 'navigate': return `opened ${i.url}`;
+    case 'navigate_back': return 'went back';
+    case 'click': return `clicked ${el}`;
+    case 'type': return `typed "${cut(String(i.text ?? ''), 60)}" into ${el}${i.submit ? ' and submitted' : ''}`;
+    case 'press_key': return `pressed ${i.key}`;
+    case 'select_option': return `chose ${JSON.stringify(i.values)} in ${el}`;
+    case 'handle_dialog': return `${i.accept ? 'accepted' : 'dismissed'} a dialog`;
+    case 'evaluate': return `ran in the page: ${cut(String(i.function ?? ''), 160)}`;
+    case 'hover': return `hovered ${el}`;
+    case 'fill_form': return 'filled a form';
+    default: return name.replace('mcp__playwright__browser_', '');
+  }
+}
+
+/**
+ * Spec §29: each group of console errors with the browser steps that led to it. Playwright names, in each action's
+ * result, the console log that action produced: the steps are that action and the two before it.
+ */
+export function consoleErrorsWithSteps(dir: string, events: StoredEvent[], max = 5): ConsoleError[] {
+  const out: ConsoleError[] = [];
+  const seen = new Set<string>();
+  for (const f of consoleLogs(dir)) {
+    const errors = errorsIn(path.join(dir, f));
+    const key = errors.join('\n');
+    if (!errors.length || seen.has(key)) continue;
+    seen.add(key);
+    const result = events.find((e) => e.event.kind === 'tool_result' && e.event.text.includes(f));
+    const at = result && result.event.kind === 'tool_result'
+      ? events.findIndex((e) => e.event.kind === 'tool_call' && e.event.toolUseId === (result.event as { toolUseId: string }).toolUseId) : -1;
+    const after = at < 0 ? [] : events.slice(0, at + 1)
+      .filter((e) => e.event.kind === 'tool_call' && BROWSER_ACTION.test(e.event.name))
+      .slice(-3).map((e) => (e.event.kind === 'tool_call' ? stepText(e.event.name, e.event.input as Record<string, unknown>) : ''));
+    out.push({ errors, after });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Console errors as markdown lines, each with the steps that led to it. */
+export function consoleErrorLines(errs: ConsoleError[], who: string): string {
+  return errs.map((e) => `- ${e.errors.join('\n  ')}${e.after.length ? `\n  Right after ${who}: ${e.after.map((s, i) => `${i + 1}) ${s}`).join(' ')}` : ''}`).join('\n');
 }
 
 let ffmpeg: Promise<string | null> | undefined;
