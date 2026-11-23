@@ -38,7 +38,7 @@ export function Inbox(p: {
               <button onClick={() => p.onPermission(i.requestId!, 'deny')}>Deny</button>
             </>}
             {i.kind === 'alert' && i.sessionIds.length > 1 && <button className="primary" onClick={() => p.onResume(i.id)}>Resume both</button>}
-            {(i.ticketId || i.sessionIds.length > 0) && <button onClick={() => p.onOpen(i)}>Open</button>}
+            {(i.ticketId || i.sessionIds.length > 0 || i.kind === 'plan') && <button onClick={() => p.onOpen(i)}>Open</button>}
             {(i.kind === 'alert' || i.kind === 'question') && <button className="linkish" onClick={() => p.onDismiss(i.id)}>Dismiss</button>}
           </div>
         </div>
