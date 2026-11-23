@@ -111,3 +111,14 @@ function excludesCommands(configDir?: string | null): boolean {
     try { return ((JSON.parse(fs.readFileSync(f, 'utf8')) as { sandbox?: { excludedCommands?: string[] } }).sandbox?.excludedCommands ?? []).length > 0; } catch { return false; }
   });
 }
+
+/** The claude binary that comes with Crewroom (the Agent SDK's, the one agents run on); `claude` on PATH as a fallback. */
+export function claudeBinary(): string {
+  try {
+    const { createRequire } = require('node:module') as typeof import('node:module');
+    const pkg = createRequire(__filename).resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/package.json`);
+    const bin = path.join(path.dirname(pkg), 'claude');
+    if (fs.existsSync(bin)) return bin;
+  } catch { /* not installed for this platform */ }
+  return [path.join(os.homedir(), '.local', 'bin', 'claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'].find((p) => fs.existsSync(p)) ?? 'claude';
+}

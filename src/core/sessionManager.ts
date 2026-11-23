@@ -64,6 +64,8 @@ export interface SessionManagerOpts {
   opencodeProxy?: () => string | undefined;
   /** The agents' own OpenCode home (spec §30), never the user's. */
   opencodeHome?: string;
+  /** The API key of an account billed per use (decrypted by the app), if it has one. */
+  apiKeyOf?: (accountId: number) => string | undefined;
 }
 
 const SHORT: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode' };
@@ -397,9 +399,11 @@ export class SessionManager extends EventEmitter {
       });
     } else {
       const { codex: _c, ...claude } = setup;
+      const key = account ? this.opts.apiKeyOf?.(account.id) : undefined;
       live = this.createSession({
         ...claude,
         ...(account?.configDir ? { configDir: account.configDir } : {}),
+        ...(key ? { env: { ...claude.env, ANTHROPIC_API_KEY: key } } : {}),
         model, resumeId,
         onEvent: (e) => this.onEvent(sessionId, e),
         onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),

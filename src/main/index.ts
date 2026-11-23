@@ -1,6 +1,8 @@
+import { runSignIn, type SignInRun } from '../core/signIn';
+import { claudeBinary } from '../core/claudeSession';
 import { EgressProxy } from '../core/egress';
 import { opencodeBinary, opencodeConfigChanges, opencodeHomeEnv } from '../core/opencodeSession';
-import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, safeStorage, shell } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -107,7 +109,9 @@ function setup(): SessionManager {
   // OpenCode agents get their own OpenCode home, never the user's (its background service runs unsandboxed).
   const opencodeHome = path.join(swarmHome(), 'opencode');
   if (opencodeBinary() !== 'opencode') accounts.ensureDefault('opencode');
-  const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s), opencodeProxy: () => egressUrl, opencodeHome });
+  // API keys are kept encrypted with the macOS keychain (safeStorage), and only decrypted for a session.
+  const apiKeyOf = (id: number) => { const s = accounts.apiKey(id); return s ? safeStorage.decryptString(Buffer.from(s, 'base64')) : undefined; };
+  const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s), opencodeProxy: () => egressUrl, opencodeHome, apiKeyOf });
   const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
   // Notes are written by the cheapest model, from a scratch folder outside every project.
   const notesDir = path.join(swarmHome(), 'tmp');
@@ -115,7 +119,7 @@ function setup(): SessionManager {
   team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, crewMcp, complete: (prompt) => {
     // Memory notes run on one of Crewroom's own accounts, never the terminal login.
     const a = accounts.pick();
-    return a?.configDir ? haikuComplete(notesDir, 'haiku', a.configDir)(prompt) : Promise.reject(new Error('no Claude account signed in for memory notes'));
+    return a?.configDir ? haikuComplete(notesDir, 'haiku', a.configDir, apiKeyOf(a.id))(prompt) : Promise.reject(new Error('no Claude account signed in for memory notes'));
   } });
   void memory.indexAll().catch((e) => console.error('memory backfill failed:', e));
   mgr.recoverOnStartup();
@@ -186,12 +190,30 @@ function setup(): SessionManager {
     n.show();
   }
 
-  /** A login tab for one of Crewroom's own accounts, in its own folder (never the terminal's login). */
-  const signIn = (account: Account) => {
+  /**
+   * Signs one of Crewroom's own accounts in, in its own folder, with the tool's own browser sign-in (never the
+   * terminal's login). Progress goes to the window as swarm:signIn { accountId, url? | done? | error? }.
+   */
+  const signIns = new Map<number, SignInRun>();
+  const signIn = (account: Account, o: { sso?: boolean; email?: string } = {}) => {
+    signIns.get(account.id)?.cancel();
     const codex = account.provider === 'codex';
-    const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
-      codex ? `'${codexBinary()}' login` : 'claude', codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! });
-    return { account, ptyId, title: codex ? `${account.label}: sign in in the browser` : `${account.label}: type /login` };
+    const run = runSignIn({
+      command: codex ? codexBinary() : claudeBinary(),
+      args: codex ? ['login'] : ['auth', 'login', o.sso ? '--sso' : '--claudeai', ...(o.email ? ['--email', o.email] : [])],
+      env: codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! },
+      onUrl: (url) => toWindow('swarm:signIn', { accountId: account.id, url }),
+    });
+    signIns.set(account.id, run);
+    toWindow('swarm:signIn', { accountId: account.id, waiting: true });
+    run.done.then(async () => {
+      accounts.update(account.id, { enabled: true });
+      await accounts.refreshInfo(account.id);
+      await accounts.refresh(account.id);
+      toWindow('swarm:signIn', { accountId: account.id, done: true });
+    }, (e: Error) => toWindow('swarm:signIn', { accountId: account.id, error: e.message }))
+      .finally(() => { if (signIns.get(account.id) === run) signIns.delete(account.id); });
+    return { account };
   };
   const handlers: Record<string, (...a: any[]) => unknown> = {
     listProjects: () => store.listProjects(),
@@ -299,7 +321,7 @@ function setup(): SessionManager {
       opencodeList ??= agentOpencodeModels(path.join(swarmHome(), 'opencode')).catch(() => { opencodeList = null; return [{ value: '', name: "OpenCode's default", description: '', more: false }]; });
       return { 'claude-code': await claudeList, codex: codexModels(codexHome), opencode: await opencodeList };
     },
-    addAccount: (provider: Provider = 'claude-code') => {
+    addAccount: (provider: Provider = 'claude-code', o: { sso?: boolean; email?: string } = {}) => {
       // OpenCode: one account, the agents' own OpenCode home. This signs it in (free models need no sign-in).
       if (provider === 'opencode') {
         const home = path.join(swarmHome(), 'opencode');
@@ -307,9 +329,21 @@ function setup(): SessionManager {
           `'${opencodeBinary()}' --standalone auth login`, opencodeHomeEnv(home));
         return { account: accounts.ensureDefault('opencode'), ptyId, title: 'Sign in OpenCode for agents' };
       }
-      return signIn(accounts.add(provider));
+      return signIn(accounts.add(provider), o);
     },
-    signIn: (accountId: number) => signIn(accounts.get(accountId)!),
+    signIn: (accountId: number, o?: { sso?: boolean; email?: string }) => signIn(accounts.get(accountId)!, o),
+    signInCode: (accountId: number, code: string) => signIns.get(accountId)?.submitCode(code),
+    cancelSignIn: (accountId: number) => signIns.get(accountId)?.cancel(),
+    addApiKey: async (key: string) => {
+      const k = key.trim();
+      if (!/^sk-ant-[\w-]{20,}$/.test(k)) throw new Error('That doesn\'t look like an Anthropic API key (it starts with sk-ant-).');
+      // Checked with Anthropic before it's saved (listing models costs nothing).
+      const r = await fetch('https://api.anthropic.com/v1/models', { headers: { 'x-api-key': k, 'anthropic-version': '2023-06-01' } }).catch(() => null);
+      if (!r) throw new Error("Couldn't reach Anthropic to check the key. Check your connection and try again.");
+      if (r.status === 401 || r.status === 403) throw new Error('Anthropic refused that key.');
+      if (!safeStorage.isEncryptionAvailable()) throw new Error("The keychain isn't available to store the key safely.");
+      return accounts.addApiKey('claude-code', safeStorage.encryptString(k).toString('base64'), k);
+    },
     loginDone: async (accountId: number, ptyId: string) => {
       accounts.update(accountId, { enabled: true });
       killPty(ptyId);
