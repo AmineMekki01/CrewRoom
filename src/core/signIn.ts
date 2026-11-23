@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process';
 
-/** Where a sign-in page may be: Anthropic's and OpenAI's own sites only (anything else in the output is ignored). */
-const SIGN_IN_SITES = /^https:\/\/([\w-]+\.)*(claude\.ai|claude\.com|anthropic\.com|openai\.com|chatgpt\.com)(\/|$)/;
+/** Where a sign-in page may be: Anthropic's, OpenAI's and OpenCode's own sites only (anything else in the output is ignored). */
+const SIGN_IN_SITES = /^https:\/\/([\w-]+\.)*(claude\.ai|claude\.com|anthropic\.com|openai\.com|chatgpt\.com|opencode\.ai)(\/|$)/;
+
+/** Whether an address is one of those sign-in sites (the app opens only these, and GitHub, in the browser). */
+export const isSignInPage = (url: string) => SIGN_IN_SITES.test(url);
 
 export interface SignInRun {
   /** Resolves once the tool says it's signed in; rejects with its last words otherwise. */
@@ -21,8 +24,10 @@ export function runSignIn(o: { command: string; args: string[]; env: Record<stri
   const seen = new Set<string>();
   let cancelled = false;
   const read = (d: string) => {
-    for (const line of d.split('\n')) {
-      if (line.trim()) lines.push(line.trim());
+    // Terminal styling (colors, cursor moves) and OpenCode's frame characters are dropped: only the words are kept.
+    for (const raw of d.split('\n')) {
+      const line = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/^[\s│┌└■●◇◒◐◓◑]+/, '').trim();
+      if (line) lines.push(line);
       for (const url of line.match(/https:\/\/\S+/g) ?? []) {
         const u = url.replace(/[)\].,'"]+$/, '');
         if (SIGN_IN_SITES.test(u) && !seen.has(u)) { seen.add(u); o.onUrl(u); }
