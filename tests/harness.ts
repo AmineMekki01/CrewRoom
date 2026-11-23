@@ -12,6 +12,7 @@ import type { TicketDraft } from '../src/shared/types';
 import type { GitHub, PrState } from '../src/core/github';
 import { AppRunner } from '../src/core/apps';
 import { Accounts } from '../src/core/accounts';
+import { CrewMcpHttp } from '../src/core/crewMcpHttp';
 
 /** A recording GitHub. repo null = a project without a GitHub remote. */
 export function fakeGitHub(o: { repo?: string | null } = {}) {
@@ -48,7 +49,7 @@ export const git = (cwd: string, args: string[]) =>
 export interface Fake { opts: ClaudeSessionOpts; send: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }
 
 /** A real store, session manager and team on a real git repo, with fake agent sessions. */
-export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null } = {}) {
+export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null; codexCharacter?: boolean } = {}) {
   /** The note writer's model: learns nothing unless a test says otherwise. */
   const complete = vi.fn(async (_prompt: string) => '{"ops":[]}');
   const proj = tmp('proj-');
@@ -62,11 +63,16 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
   fs.writeFileSync(path.join(chars, 'Amine.md'), '---\nname: Amine\nroles: [dev]\n---\nAmine builds.');
   fs.writeFileSync(path.join(chars, 'Nora.md'), '---\nname: Nora\nroles: [dev, qa]\n---\nNora builds.');
   fs.writeFileSync(path.join(chars, 'Kai.md'), '---\nname: Kai\nroles: [qa]\n---\nKai tests thoroughly.');
+  if (o.codexCharacter) fs.writeFileSync(path.join(chars, 'Lina.md'), '---\nname: Lina\ntool: codex\nroles: [dev, lead]\n---\nLina is quick.');
+  /** Codex sessions opened (a fake: no Codex runs in tests). */
+  const codexOpened: { opts: import('../src/core/codexSession').CodexSessionOpts; send: any; interrupt: any; close: any }[] = [];
+  const crewMcp = new CrewMcpHttp();
   const store = new Store(openDb(':memory:'));
   /** Usage per account config dir (null = the terminal login); unknown = empty. */
   const usage = new Map<string | null, import('../src/shared/types').Usage>();
   const accounts = new Accounts(store.db, { home, usageOf: async (dir) => usage.get(dir) ?? { fiveHour: null, weekly: null, resetsAt: null, at: Date.now() } });
   accounts.ensureDefault();
+  accounts.ensureDefault('codex');
   const opened: Fake[] = [];
   let team!: Team;
   const mgr = new SessionManager(store, {
@@ -77,10 +83,15 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
       return f as any;
     },
     sessionSetup: (s) => team.sessionSetup(s),
+    createCodexSession: (opts) => {
+      const f = { opts, send: vi.fn(), interrupt: vi.fn(async () => {}), close: vi.fn() };
+      codexOpened.push(f);
+      return f as any;
+    },
   });
   const github = o.github ?? fakeGitHub();
   const apps = new AppRunner();
-  team = new Team(store, mgr, { home, charactersDir: chars, github: github.gh, apps, complete, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser });
+  team = new Team(store, mgr, { home, charactersDir: chars, github: github.gh, apps, complete, crewMcp, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser });
   const project = store.addProject(proj);
   await team.setupProject(project.id);
   const projectId = project.id;
@@ -95,7 +106,7 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
     const fakeFor = (ticketId: number) => opened.find((o) => o.opts.cwd === store.getTicket(ticketId)!.worktree)!;
     return { a, b, amine: fakeFor(a.id), nora: fakeFor(b.id) };
   };
-  return { store, mgr, team, opened, proj, home, projectId, draft, twoDevs, github, apps, complete, accounts, usage };
+  return { store, mgr, team, opened, codexOpened, proj, home, projectId, draft, twoDevs, github, apps, complete, accounts, usage };
 }
 
 /** A deterministic embedder for tests: words (after synonyms) hashed into 64 dims, normalised. */

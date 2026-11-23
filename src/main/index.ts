@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, shell } from 'electron';
 import fs from 'node:fs';
+import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { writeFileSync } from 'node:fs';
@@ -9,6 +10,7 @@ import { SessionManager } from '../core/sessionManager';
 import { loadCharacters, ensureDefaultCharacter, saveCharacter, deleteCharacter, type CharacterInput } from '../core/characters';
 import { charactersDir, dbPath, swarmHome } from '../core/paths';
 import { Memory } from '../core/memory';
+import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
 import { localEmbedder } from '../core/embedder';
 import { haikuComplete } from '../core/noteWriter';
@@ -75,14 +77,19 @@ function setup(): SessionManager {
   // Spec §23: the terminal login is account 1; usage is read every 2 minutes with no tokens.
   const accounts = new Accounts(store.db, { home: swarmHome(), usageOf: sdkUsage, infoOf: sdkInfo });
   accounts.ensureDefault();
+  // Codex (spec §24): the terminal's ~/.codex login is Codex account 1 when Codex is set up on this Mac.
+  if (fs.existsSync(path.join(os.homedir(), '.codex', 'auth.json'))) accounts.ensureDefault('codex');
   accounts.startPolling();
+  const crewMcp = new CrewMcpHttp();
+  // Ticket work starts once the crew tools for Codex are listening (their address holds the port).
+  const crewReady = crewMcp.start().catch((e) => console.error('crew tools for Codex unavailable:', e));
   void accounts.refreshInfo();
   const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s) });
   const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
   // Notes are written by the cheapest model, from a scratch folder outside every project.
   const notesDir = path.join(swarmHome(), 'tmp');
   fs.mkdirSync(notesDir, { recursive: true });
-  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, complete: (prompt) => haikuComplete(notesDir, 'haiku', accounts.pick()?.configDir ?? null)(prompt) });
+  team = new Team(store, mgr, { home: swarmHome(), charactersDir: dir, memory, crewMcp, complete: (prompt) => haikuComplete(notesDir, 'haiku', accounts.pick()?.configDir ?? null)(prompt) });
   void memory.indexAll().catch((e) => console.error('memory backfill failed:', e));
   mgr.recoverOnStartup();
   team.recover();
@@ -90,10 +97,10 @@ function setup(): SessionManager {
   const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
   void team.refreshProjects().catch((e) => console.error('project check failed:', e)).then(pollGitHub);
   setInterval(pollGitHub, 60_000);
-  app.on('before-quit', () => team.apps.stopAll());
+  app.on('before-quit', () => { team.apps.stopAll(); crewMcp.stop(); });
   for (const p of store.listProjects()) {
     if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
-    void team.tick(p.id);
+    void crewReady.then(() => team.tick(p.id));
   }
   const confirm = async (message: string, detail: string, ok: string) =>
     process.env.CREWROOM_SMOKE_YES === '1' || (await dialog.showMessageBox(win!, { type: 'question', buttons: [ok, 'Cancel'], defaultId: 0, cancelId: 1, message, detail })).response === 0;
