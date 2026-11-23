@@ -49,7 +49,13 @@ export const git = (cwd: string, args: string[]) =>
 export interface Fake { opts: ClaudeSessionOpts; send: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }
 
 /** A real store, session manager and team on a real git repo, with fake agent sessions. */
-export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null; codexCharacter?: boolean } = {}) {
+/** Who a fake session is, from the personality line every prompt starts with. */
+const WHO: Record<string, string> = { 'Lea plans': 'Lea', 'Amine builds': 'Amine', 'Nora builds': 'Nora', 'Kai tests': 'Kai' };
+export async function crew(o: {
+  github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null; codexCharacter?: boolean;
+  /** Fake sessions answer by themselves: the reply for (character, message), null = the turn fails. */
+  autoReply?: (character: string, text: string) => string | null | Promise<string | null>;
+} = {}) {
   /** The note writer's model: learns nothing unless a test says otherwise. */
   const complete = vi.fn(async (_prompt: string) => '{"ops":[]}');
   const proj = tmp('proj-');
@@ -78,7 +84,17 @@ export async function crew(o: { github?: ReturnType<typeof fakeGitHub>; browser?
   const mgr = new SessionManager(store, {
     charactersDir: chars, accounts,
     createSession: (opts) => {
-      const f = { opts, send: vi.fn(), interrupt: vi.fn(async () => {}), close: vi.fn() };
+      const who = Object.entries(WHO).find(([k]) => opts.systemPromptAppend.startsWith(k))?.[1] ?? '?';
+      const send = o.autoReply
+        ? vi.fn((text: string) => {
+          void Promise.resolve().then(() => o.autoReply!(who, text)).then((reply) => {
+            if (reply == null) return opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'boom' });
+            opts.onEvent({ kind: 'assistant_text', text: reply });
+            opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
+          });
+        })
+        : vi.fn();
+      const f = { opts, send, interrupt: vi.fn(async () => {}), close: vi.fn() };
       opened.push(f);
       return f as any;
     },
