@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Account, Character, ModelChoice, Project, Provider, Usage } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
-import { Avatar } from './Avatar';
 import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
 
@@ -45,7 +44,6 @@ interface Draft {
   name: string; tool: Provider; model: string; chatModel: string; roles: string[]; personality: string; account: number | null;
   backup: Provider | null; returnToMain: 'ticket-end' | 'asap';
 }
-const EMPTY: Draft = { name: '', tool: 'claude-code', model: '', chatModel: '', roles: ['dev'], personality: '', account: null, backup: null, returnToMain: 'ticket-end' };
 export const draftOf = (c: Character, accounts: AccountRow[]): Draft => ({
   name: c.name, tool: c.tool, model: c.model ?? '', chatModel: c.chatModel ?? '', roles: c.roles, personality: c.personality,
   backup: c.backup ?? null, returnToMain: c.returnToMain ?? 'ticket-end',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Character, CharacterError, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, Meeting } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar, type Place } from './components/Sidebar';
@@ -47,6 +47,14 @@ export function App() {
   const [characterTab, setCharacterTab] = useState<CharacterTab>('work');
   const [panel, setPanel] = useState<'inbox' | 'chat' | null>(null);
   const [terminalOpen, setTerminalOpen] = useState(() => localStorage.getItem('crewroom.terminalOpen') === '1');
+  // Escape closes the Inbox / Team chat panel wherever focus is; focus goes back to where it was.
+  useEffect(() => {
+    if (!panel) return;
+    const back = document.activeElement as HTMLElement | null;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setPanel(null); };
+    window.addEventListener('keydown', esc);
+    return () => { window.removeEventListener('keydown', esc); back?.focus?.(); };
+  }, [panel != null]);
   const toggleTerminal = () => setTerminalOpen((o) => { localStorage.setItem('crewroom.terminalOpen', o ? '0' : '1'); return !o; });
   const [characterName, setCharacterName] = useState<string | null>(null);
   const [meetingId, setMeetingId] = useState<number | null>(null);
@@ -171,16 +179,22 @@ export function App() {
   const ticket = tickets.find((t) => t.id === ticketId);
 
   /** A character's page (spec §25): their work and today's chat with them. */
-  const openCharacter = async (name: string, tab: CharacterTab = 'work') => {
+  const currentCharacter = useRef<string | null>(null);
+  const openCharacter = async (name: string, tab?: CharacterTab) => {
     if (!project) return;
+    const same = view === 'character' && characterName === name;
+    const c = characters.find((x) => x.name === name);
+    currentCharacter.current = name;
     setCharacterName(name);
-    setCharacterTab(tab);
+    // A character whose tool isn't available yet can still be edited; clicking the open one keeps its tab.
+    setCharacterTab(tab ?? (c?.unsupported ? 'settings' : same ? characterTab : 'work'));
     setView('character');
     setPanel(null);
+    if (same) return;
     setSessionId(null);
     // Today's chat if there is one; viewing the page alone doesn't start one (spec §25).
     const chat = await attempt(() => swarm.characterChat(project.id, name, false));
-    if (chat) { setSessions((list) => (list.some((s) => s.id === chat.id) ? list : [chat, ...list])); setSessionId(chat.id); }
+    if (chat && currentCharacter.current === name) { setSessions((list) => (list.some((s) => s.id === chat.id) ? list : [chat, ...list])); setSessionId(chat.id); }
   };
   /** The first message on a character's page starts today's chat. */
   const startChat = async (name: string, text: string) => {
@@ -208,7 +222,9 @@ export function App() {
   const openBoard = () => { setView('board'); setSessionId(null); };
   const openPlace = (p: Place) => { setSessionId(null); setPanel(null); setView(p); };
   const openSettings = (section: SettingsSection) => { setSettingsSection(section); setView('settings'); setPanel(null); };
-  const status = crewStatus(characters.map((c) => c.name), sessions);
+  // "Waiting for you" only for a session with a question or permission open for the user.
+  const asking = new Set([...inbox.filter((i) => i.kind === 'question' || i.kind === 'permission').flatMap((i) => i.sessionIds), ...permissions.map((p) => p.sessionId)]);
+  const status = crewStatus(characters.map((c) => c.name), sessions, asking);
 
   const selectProject = (id: number) => { setProjectId(id); setSessionId(null); setTicketId(null); setView('board'); };
 
@@ -228,7 +244,7 @@ export function App() {
     setSessions([]);
     setSessionId(null);
     setTicketId(null);
-    setView('board');
+    if (view !== 'settings') setView('board');
   };
 
   const startSession = async (character: string, prompt: string) => {
@@ -270,14 +286,14 @@ export function App() {
       </div>
     );
   } else if (view === 'new-meeting') {
-    body = <MeetingDialog characters={characters} onCancel={openBoard} onStart={async (o) => {
+    body = <MeetingDialog characters={characters} onCancel={() => setView('meetings')} onStart={async (o) => {
       const m = await attempt(() => swarm.startMeeting(project.id, o));
       if (m) { setMeetingId(m.id); setView('meeting'); }
     }} />;
   } else if (view === 'meeting' && meetingId != null) {
     body = <MeetingView key={meetingId} meetingId={meetingId} characters={characters} />;
   } else if (view === 'new-session') {
-    body = <NewSessionDialog characters={characters} onStart={startSession} onCancel={openBoard} />;
+    body = <NewSessionDialog characters={characters} onStart={startSession} onCancel={() => setView('activity')} />;
   } else if (view === 'plan') {
     body = <PlanDialog characters={characters} onStart={startPlan} onImprove={startImprove} onCancel={openBoard} />;
   } else if (view === 'proposal' && proposals[0]) {
@@ -292,7 +308,7 @@ export function App() {
     body = <MeetingsView meetings={meetings} onOpen={(id) => { setMeetingId(id); setView('meeting'); }} onNew={() => setView('new-meeting')} />;
   } else if (view === 'character' && characterName && characters.some((c) => c.name === characterName)) {
     const chat = sessions.find((s) => s.id === sessionId && s.role === 'chat');
-    body = <CharacterView project={project} character={characters.find((c) => c.name === characterName)!} characters={characters} status={status[characterName]}
+    body = <CharacterView key={characterName} project={project} character={characters.find((c) => c.name === characterName)!} characters={characters} status={status[characterName]}
       accounts={accounts} tab={characterTab} onTab={setCharacterTab} chat={chat}
       events={chat ? events : []} permissions={permissions.filter((p) => p.sessionId === chat?.id)}
       onOpenSession={openSession} onOpenTicket={(id) => { setTicketId(id); setView('board'); }} onStartChat={(t) => startChat(characterName, t)}
@@ -366,14 +382,14 @@ export function App() {
   return (
     <div className="app">
       <TopBar projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject} onProjectSettings={() => openSettings('projects')}
-        inboxCount={inbox.length} panel={panel} onPanel={(x) => setPanel((cur) => (cur === x ? null : x))}
+        inboxCount={inbox.length} panel={panel} hasProject={!!project} onPanel={(x) => setPanel((cur) => (cur === x ? null : x))}
         onSettings={() => (view === 'settings' ? openBoard() : openSettings('general'))} settingsOn={view === 'settings'} />
       <div className="main">
         <Sidebar view={view} onPlace={openPlace} hasProject={!!project}
           openTickets={tickets.filter((t) => t.status !== 'merged').length} running={sessions.filter((s) => s.status === 'running' && s.role !== 'chat' && s.role !== 'meeting').length}
           characters={characters} characterErrors={characterErrors} status={status} characterName={characterName} onCharacter={(n) => openCharacter(n)}
           accounts={accounts} onAccounts={() => openSettings('accounts')}
-          terminalOpen={terminalOpen || takeOvers.length > 0} onTerminal={toggleTerminal} />
+          terminalOpen={terminalOpen || takeOvers.length > 0} terminalLocked={takeOvers.length > 0} onTerminal={toggleTerminal} />
         <main className="content">
           {error && <div className="error-row" style={{ margin: 12 }} role="alert">{error} <button className="linkish" onClick={() => setError(null)}>Dismiss</button></div>}
           {body}
@@ -387,12 +403,14 @@ export function App() {
       {panel && project && (
         <>
           <div className="panel-backdrop" onMouseDown={() => setPanel(null)} />
-          <aside className="panel" aria-label={panel === 'inbox' ? 'Inbox' : 'Team chat'} onKeyDown={(e) => { if (e.key === 'Escape') setPanel(null); }}>
-            <div className="tabs" role="tablist">
-              <button role="tab" aria-selected={panel === 'inbox'} className={panel === 'inbox' ? 'on' : ''} onClick={() => setPanel('inbox')}>
-                Inbox{inbox.length ? <span className="count-pill">{inbox.length}</span> : null}
-              </button>
-              <button role="tab" aria-selected={panel === 'chat'} className={panel === 'chat' ? 'on' : ''} onClick={() => setPanel('chat')}>Team chat</button>
+          <aside className="panel" aria-label={panel === 'inbox' ? 'Inbox' : 'Team chat'}>
+            <div className="tabs">
+              <div role="tablist" style={{ display: 'flex', gap: 4 }}>
+                <button role="tab" aria-selected={panel === 'inbox'} className={panel === 'inbox' ? 'on' : ''} onClick={() => setPanel('inbox')} autoFocus={panel === 'inbox'}>
+                  Inbox{inbox.length ? <span className="count-pill">{inbox.length}</span> : null}
+                </button>
+                <button role="tab" aria-selected={panel === 'chat'} className={panel === 'chat' ? 'on' : ''} onClick={() => setPanel('chat')} autoFocus={panel === 'chat'}>Team chat</button>
+              </div>
               <span className="grow" />
               <button className="icon-button" onClick={() => setPanel(null)} aria-label="Close"><Icon name="close" /></button>
             </div>

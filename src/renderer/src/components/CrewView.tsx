@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Character } from '../../../shared/types';
 import { fromTemplate, TEMPLATES, type CrewStatus } from '../../../shared/crew';
 import { personalityFor } from '../../../shared/characterCopy';
@@ -28,7 +28,7 @@ export function CrewView({ characters, status, onOpen, onCreated }: {
         {characters.map((c) => {
           const st = status[c.name];
           return (
-            <button key={c.name} className="crew-card" onClick={() => onOpen(c.name)} disabled={c.unsupported}>
+            <button key={c.name} className="crew-card" onClick={() => onOpen(c.name)}>
               <span className="crew-card-head">
                 <Avatar name={c.name} />
                 <span className="crew-card-name"><b>{c.name}</b>
@@ -48,9 +48,17 @@ export function CrewView({ characters, status, onOpen, onCreated }: {
 /**
  * A new character from a template, or a copy of one (Duplicate): everything filled in but the name, which is permanent.
  */
-export function NewCharacterDialog({ characters, copyOf, onClose, onCreated }: {
-  characters: Character[]; copyOf?: Character; onClose: () => void; onCreated: (name: string) => void;
+export function NewCharacterDialog({ characters, copyOf, copyAccount, onClose, onCreated }: {
+  characters: Character[]; copyOf?: Character; /** The copied character's account pin, resolved to an id. */ copyAccount?: number | null;
+  onClose: () => void; onCreated: (name: string) => void;
 }) {
+  // A native modal dialog: focus stays inside, Escape closes it, the page behind is inert, focus returns after.
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const back = document.activeElement as HTMLElement | null;
+    ref.current?.showModal();
+    return () => back?.focus?.();
+  }, []);
   const [tpl, setTpl] = useState('dev');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +69,7 @@ export function NewCharacterDialog({ characters, copyOf, onClose, onCreated }: {
       if (characters.some((c) => c.name.toLowerCase() === n.toLowerCase())) throw new Error(`There is already a character called ${n}.`);
       if (copyOf) {
         await swarm.saveCharacter({ name: n, tool: copyOf.tool, model: copyOf.model, chatModel: copyOf.chatModel, roles: copyOf.roles,
-          personality: personalityFor(copyOf.personality, copyOf.name, n), backup: copyOf.backup ?? null, returnToMain: copyOf.returnToMain });
+          personality: personalityFor(copyOf.personality, copyOf.name, n), account: copyAccount ?? null, backup: copyOf.backup ?? null, returnToMain: copyOf.returnToMain });
       } else {
         const t = fromTemplate(tpl, n);
         await swarm.saveCharacter({ name: n, tool: t.tool, model: t.model, roles: t.roles, personality: t.personality });
@@ -70,9 +78,9 @@ export function NewCharacterDialog({ characters, copyOf, onClose, onCreated }: {
     } catch (e) { setError(message(e)); }
   };
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <form className="dialog" role="dialog" aria-modal="true" aria-label={copyOf ? `Duplicate ${copyOf.name}` : 'New character'}
-        onSubmit={(e) => { e.preventDefault(); void create(); }} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+    <dialog ref={ref} className="dialog" aria-label={copyOf ? `Duplicate ${copyOf.name}` : 'New character'}
+      onCancel={(e) => { e.preventDefault(); onClose(); }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <form className="dialog-form" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <div className="dialog-head">
           <div>
             <h2>{copyOf ? `Duplicate ${copyOf.name}` : 'New character'}</h2>
@@ -81,9 +89,9 @@ export function NewCharacterDialog({ characters, copyOf, onClose, onCreated }: {
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
         </div>
         {!copyOf && (
-          <div className="template-grid" role="radiogroup" aria-label="Template">
+          <div className="template-grid" role="group" aria-label="Template">
             {TEMPLATES.map((t) => (
-              <button key={t.id} type="button" role="radio" aria-checked={tpl === t.id} className={`template ${tpl === t.id ? 'on' : ''}`} onClick={() => setTpl(t.id)}>
+              <button key={t.id} type="button" aria-pressed={tpl === t.id} className={`template ${tpl === t.id ? 'on' : ''}`} onClick={() => setTpl(t.id)}>
                 <b>{t.name}</b><span className="note">{t.roles.join(', ')}</span><span>{t.blurb}</span>
               </button>
             ))}
@@ -100,6 +108,6 @@ export function NewCharacterDialog({ characters, copyOf, onClose, onCreated }: {
           <button type="submit" className="primary" disabled={!name.trim()}>{copyOf ? 'Create copy' : 'Create character'}</button>
         </div>
       </form>
-    </div>
+    </dialog>
   );
 }

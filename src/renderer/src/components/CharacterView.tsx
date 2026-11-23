@@ -102,7 +102,7 @@ export function CharacterView({ project, character, characters, status, accounts
           </div>
         )}
       </div>
-      {duplicating && <NewCharacterDialog characters={characters} copyOf={character} onClose={() => setDuplicating(false)} onCreated={(n) => { setDuplicating(false); onSaved(n); }} />}
+      {duplicating && <NewCharacterDialog characters={characters} copyOf={character} copyAccount={draftOf(character, accounts).account} onClose={() => setDuplicating(false)} onCreated={(n) => { setDuplicating(false); onSaved(n); }} />}
     </div>
   );
 }
