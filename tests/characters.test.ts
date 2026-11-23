@@ -45,10 +45,10 @@ test('unknown tool and duplicate name are errors', () => {
   expect(errors.map((e) => path.basename(e.file)).sort()).toEqual(['B.md', 'C.md']);
 });
 
-test('opencode characters load as unsupported (Codex ones run since Stage 5b)', () => {
+test('opencode characters run since Stage 5c', () => {
   const d = tmp();
   write(d, 'Lina.md', '---\nname: Lina\ntool: opencode\n---\nx');
-  expect(loadCharacters(d).characters[0].unsupported).toBe(true);
+  expect(loadCharacters(d).characters[0]).toMatchObject({ tool: 'opencode', unsupported: false });
 });
 
 test('ensureDefaultCharacter writes once and never overwrites', () => {
@@ -120,8 +120,8 @@ test('a character can use Codex with Claude as backup and saves back the same', 
   expect(c).toMatchObject({ name: 'Lina', tool: 'codex', model: 'gpt-6-luna', backup: 'claude-code', returnToMain: 'asap', unsupported: false });
   saveCharacter(d, { name: 'Lina', tool: 'codex', roles: ['reviewer'], personality: 'Lina reviews.' }, 'Lina');
   expect(loadCharacters(d).characters[0]).toMatchObject({ backup: undefined, returnToMain: 'ticket-end' });
-  write(d, 'Oz.md', '---\nname: Oz\ntool: opencode\n---\nOz.');
-  expect(loadCharacters(d).characters.find((x) => x.name === 'Oz')!.unsupported).toBe(true);
+  write(d, 'Oz.md', '---\nname: Oz\ntool: claude-code\nbackup: opencode\n---\nOz.');
+  expect(loadCharacters(d).characters.find((x) => x.name === 'Oz')!.backup).toBe('opencode');
 });
 
 test('a chat model is saved and loaded with the character', async () => {

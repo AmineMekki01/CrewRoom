@@ -25,6 +25,25 @@ export function appSandboxProfile(writable: string[]): string {
  * Spec §28: runs a command (an agent's tests) to the end in the app sandbox, where ports and browsers work. Its whole
  * process group is killed at the timeout. Returns the exit code and the last lines of output.
  */
+/**
+ * Spec §30: the OpenCode agent's process. Writes: only its own folders (none in the project for a read-only role), its
+ * own OpenCode home and /dev: no shared temp folders or tool caches. Reads: everything except the user's own OpenCode
+ * (its background service's password, sessions, credentials), ssh keys and other tools' local tokens. Network: only
+ * this machine's TCP ports (no local sockets: Docker, ssh-agent); out through Crewroom's egress proxy.
+ */
+export function opencodeSandboxProfile(writable: string[], agentHome: string): string {
+  const home = os.homedir();
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const paths = (dirs: string[]) => [...new Set(dirs.flatMap((d) => [d, real(d)]))].map((d) => `(subpath ${JSON.stringify(d)})`).join(' ');
+  const hidden = ['.config/opencode', '.local/share/opencode', '.local/state/opencode', '.cache/opencode', '.ssh', '.claude/ide', '.config/gh'].map((d) => path.join(home, d));
+  return [
+    '(version 1)', '(allow default)',
+    '(deny file-write*)', `(allow file-write* ${paths([...writable, agentHome, '/dev'])})`,
+    `(deny file-read* ${paths(hidden)})`,
+    '(deny network-outbound)', '(allow network-outbound (remote ip "localhost:*"))',
+  ].join('\n');
+}
+
 export function runSandboxed(o: { cwd: string; command: string; env?: Record<string, string>; writable: string[]; timeoutMs: number }): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const proc = spawn('/usr/bin/sandbox-exec', ['-p', appSandboxProfile([o.cwd, ...o.writable]), '/bin/sh', '-c', o.command], {

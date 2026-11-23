@@ -10,7 +10,7 @@ const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer'] as const;
 const ROLE_HELP: Record<(typeof ROLES)[number], string> = {
   lead: 'plans tickets', dev: 'builds tickets', reviewer: 'reviews pull requests', qa: 'tests in the browser', designer: 'briefs and checks what users see',
 };
-const TOOLS: { v: Provider; label: string }[] = [{ v: 'claude-code', label: 'Claude Code' }, { v: 'codex', label: 'Codex' }];
+const TOOLS: { v: Provider; label: string }[] = [{ v: 'claude-code', label: 'Claude Code' }, { v: 'codex', label: 'Codex' }, { v: 'opencode', label: 'OpenCode' }];
 /** A model picker that shows the tool's own list, as the tool names it; older models under "More models". */
 function ModelSelect({ value, list, onChange, defaultLabel }: { value: string; list: ModelChoice[]; onChange: (v: string) => void; defaultLabel?: string }) {
   const label = (m: ModelChoice) => (m.value === '' && defaultLabel ? defaultLabel : m.description ? `${m.name} · ${m.description}` : m.name);
@@ -26,7 +26,7 @@ function ModelSelect({ value, list, onChange, defaultLabel }: { value: string; l
 
 /** The tools' model lists, loaded once. */
 export function useModels(): Record<Provider, ModelChoice[]> {
-  const [models, setModels] = useState<Record<Provider, ModelChoice[]>>({ 'claude-code': [{ value: '', name: 'Default', description: '', more: false }], codex: [{ value: '', name: 'Default', description: '', more: false }] });
+  const [models, setModels] = useState<Record<Provider, ModelChoice[]>>({ 'claude-code': [{ value: '', name: 'Default', description: '', more: false }], codex: [{ value: '', name: 'Default', description: '', more: false }], opencode: [{ value: '', name: "OpenCode's default", description: '', more: false }] });
   useEffect(() => { swarm.listModels().then(setModels).catch(() => undefined); }, []);
   return models;
 }
@@ -42,7 +42,7 @@ interface Draft {
 }
 const EMPTY: Draft = { name: '', tool: 'claude-code', model: '', chatModel: '', roles: ['dev'], personality: '', account: null, backup: null, returnToMain: 'ticket-end' };
 const draftOf = (c: Character, accounts: AccountRow[]): Draft => ({
-  name: c.name, tool: c.tool === 'codex' ? 'codex' : 'claude-code', model: c.model ?? '', chatModel: c.chatModel ?? '', roles: c.roles, personality: c.personality,
+  name: c.name, tool: c.tool, model: c.model ?? '', chatModel: c.chatModel ?? '', roles: c.roles, personality: c.personality,
   backup: c.backup ?? null, returnToMain: c.returnToMain ?? 'ticket-end',
   account: accounts.find((a) => String(a.id) === c.account || a.label === c.account)?.id ?? null,
 });
@@ -154,7 +154,7 @@ function CharactersTab({ characters, errors, accounts, onChanged }: {
           <button key={c.name} className={`settings-item ${c.name === selected ? 'on' : ''}`} onClick={() => setSelected(c.name)}>
             <Avatar name={c.name} />
             <span className="title">{c.name}</span>
-            <span className="note">{c.roles.join(', ')} · {c.tool === 'codex' ? 'Codex' : 'Claude'}{c.model ? ` ${modelName(models[c.tool === 'codex' ? 'codex' : 'claude-code'], c.model)}` : ''}{c.backup ? ` → ${c.backup === 'codex' ? 'Codex' : 'Claude'}` : ''}</span>
+            <span className="note">{c.roles.join(', ')} · {toolName(c.tool)}{c.model ? ` ${modelName(models[c.tool], c.model)}` : ''}{c.backup ? ` → ${toolName(c.backup)}` : ''}</span>
           </button>
         ))}
         <button className={`settings-item new ${selected === 'new' ? 'on' : ''}`} onClick={() => setSelected('new')}>+ New character</button>
@@ -194,14 +194,18 @@ function AccountRowView({ a, onError }: { a: AccountRow; onError: (m: string) =>
         <span className="note">{who}</span>
         <label className="check toggle"><input type="checkbox" checked={a.enabled} onChange={(e) => swarm.updateAccount(a.id, { enabled: e.target.checked })} /> On</label>
       </div>
-      <Bar label="5-hour" pct={a.usage?.fiveHour ?? null} cap={a.cap} />
-      <Bar label={a.provider === 'codex' ? 'Longer' : 'Weekly'} pct={a.usage?.weekly ?? null} cap={a.cap} />
-      <div className="account-foot">
+      {a.provider === 'opencode' ? <p className="note">OpenCode reports what each turn costs, not usage limits: no cap.</p> : (
+        <>
+          <Bar label="5-hour" pct={a.usage?.fiveHour ?? null} cap={a.cap} />
+          <Bar label={a.provider === 'codex' ? 'Longer' : 'Weekly'} pct={a.usage?.weekly ?? null} cap={a.cap} />
+        </>
+      )}
+      {a.provider !== 'opencode' && <div className="account-foot">
         <label>Cap <input type="number" min={10} max={100} step={5} defaultValue={a.cap} key={a.cap}
           onBlur={(e) => { const n = Number(e.target.value); if (n && n !== a.cap) void swarm.updateAccount(a.id, { cap: n }); }} /> %</label>
         <span className="note">{resets}</span>
         {a.configDir != null && <button className="danger-link" onClick={() => swarm.removeAccount(a.id).catch((e) => onError(message(e)))}>Remove</button>}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -217,10 +221,17 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
           <h2 className="memory-h2">{t.label}</h2>
           {accounts.filter((a) => a.provider === t.v).map((a) => <AccountRowView key={a.id} a={a} onError={setError} />)}
           {!accounts.some((a) => a.provider === t.v) && <p className="note">No {t.label} account yet.</p>}
-          <div className="settings-actions">
-            <button className="primary" onClick={() => add(t.v)}>Add {t.label} account</button>
-            <span className="note">{t.v === 'codex' ? 'Opens a terminal tab: sign in in the browser, then click Done.' : 'Opens a terminal tab: type /login there, sign in, then click Done.'}</span>
-          </div>
+          {t.v === 'opencode' ? (
+            <div className="settings-actions">
+              <button className="primary" onClick={() => add('opencode')}>Sign in OpenCode for agents</button>
+              <span className="note">Agents use their own OpenCode, separate from yours. Free models work without signing in; sign in for paid providers. Agents only reach model providers and package registries, never GitHub.</span>
+            </div>
+          ) : (
+            <div className="settings-actions">
+              <button className="primary" onClick={() => add(t.v)}>Add {t.label} account</button>
+              <span className="note">{t.v === 'codex' ? 'Opens a terminal tab: sign in in the browser, then click Done.' : 'Opens a terminal tab: type /login there, sign in, then click Done.'}</span>
+            </div>
+          )}
         </section>
       ))}
       {error && <div className="error-row" role="alert">{error}</div>}
