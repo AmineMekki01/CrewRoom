@@ -136,6 +136,12 @@ function VerdictDetail({ v }: { v: Verdict }) {
       ))}</ul>}
       {!!passed.length && <div className="note">Passed: {passed.map((r) => r.name).join(' · ')}</div>}
       {!!v.skipped?.length && <div className="note">Skipped: {v.skipped.map((s) => `${s.name} (${s.reason})`).join(' · ')}</div>}
+      {!!v.consoleErrors?.length && (
+        <ul className="findings">{v.consoleErrors.map((e, i) => {
+          const x = typeof e === 'string' ? { errors: [e], after: [] as string[] } : e;
+          return <li key={i}><span className="sev blocking">App error</span>{x.errors.join(' · ')}{x.after.length ? <span className="note"> Right after: {x.after.map((s, j) => `${j + 1}) ${s}`).join(' ')}</span> : null}</li>;
+        })}</ul>
+      )}
       {!!v.questions?.length && <ul className="questions">{v.questions.map((q) => <li key={q}>{q}</li>)}</ul>}
       {!!v.proof?.length && <ProofStrip proofs={v.proof} />}
     </div>

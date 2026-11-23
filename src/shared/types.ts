@@ -18,6 +18,8 @@ export type TicketStatus =
 
 /** A reviewer's or QA's verdict on a ticket's PR. */
 export interface Finding { severity: 'blocking' | 'should_fix' | 'nit'; file?: string; line?: number; text: string }
+/** Errors the app logged during QA, with the browser steps that led to them (spec §29). */
+export interface ConsoleError { errors: string[]; after: string[] }
 export interface ProofLink { name: string; kind: 'image' | 'video'; local: string; url: string | null; /** Identical screenshots folded into this one. */ repeats?: number }
 export interface ScenarioResult { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }
 export interface Verdict {
@@ -27,7 +29,7 @@ export interface Verdict {
   /** Spec §28: checks the acceptance criteria need that couldn't be run, each with why. */
   unverified?: string[];
   /** Errors the app logged in the browser console during QA. */
-  consoleErrors?: string[];
+  consoleErrors?: (string | ConsoleError)[]; // plain strings: verdicts from before the steps were kept
 }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
 export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'designer' | 'chat' | 'meeting';
