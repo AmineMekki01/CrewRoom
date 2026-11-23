@@ -217,3 +217,24 @@ test('terminal logins are checked on every usage poll', async () => {
   stop();
   expect(calls).toBeGreaterThanOrEqual(2);
 });
+
+test("the terminal login is replaced by an account of Crewroom's own: same name, its own folder, signed in once", () => {
+  const { accounts, home } = accountsSetup();
+  const old = accounts.update(accounts.ensureDefault().id, { cap: 70, email: 'me@x.com' });
+  accounts.ownLogins('claude-code');
+  accounts.ownLogins('claude-code'); // once
+  const list = accounts.list('claude-code');
+  expect(list).toHaveLength(1);
+  expect(list[0]).toMatchObject({ label: 'Claude 1', cap: 70, enabled: true, email: null });
+  expect(list[0].configDir).toBe(path.join(home, 'accounts', String(list[0].id)));
+  expect(accounts.usable(list[0].id)).toBe(false); // until it's signed in
+  expect(accounts.get(old.id)).toMatchObject({ retired: true, enabled: false, configDir: null });
+  expect(accounts.usable(old.id)).toBe(false);
+});
+
+test('a fresh install gets an account of its own to sign in to, never the terminal login', () => {
+  const { accounts, home } = accountsSetup();
+  accounts.ensureOwn('claude-code');
+  accounts.ensureOwn('claude-code');
+  expect(accounts.list('claude-code')).toEqual([expect.objectContaining({ label: 'Claude 1', configDir: path.join(home, 'accounts', '1') })]);
+});

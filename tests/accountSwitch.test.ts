@@ -251,3 +251,21 @@ test('I5: work waiting for an account when the app quit is sent once an account 
   expect(opened).toHaveLength(1);
   expect(opened[0].send.mock.calls.map((x: any[]) => x[0])).toEqual(['first prompt', 'Message from Lea: also this']);
 });
+
+test("a session that ran on the retired terminal login keeps its conversation on the account that replaced it", async () => {
+  const c = switchSetup();
+  const s = c.store.createSession({ projectId: c.project.id, character: 'Amine', title: 'old', cwd: c.home });
+  c.store.updateSession(s.id, { nativeId: 'term-native', accountId: c.a1.id });
+  const old = transcriptPath(c.accounts.dirOf(c.a1), c.home, 'term-native');
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  fs.writeFileSync(old, 'x');
+  c.accounts.ownLogins('claude-code');
+  const own = c.accounts.list('claude-code').find((a) => a.label === 'Claude 1')!;
+  c.accounts.update(own.id, { email: 'me@example.com' }); // signed in
+  await c.setUsage(own.id, u(5));
+  await c.setUsage(c.a2.id, u(80));
+  c.mgr.send(s.id, 'continue');
+  expect(c.opened[0].opts.configDir).toBe(own.configDir);
+  expect(c.opened[0].opts.resumeId).toBe('term-native');
+  expect(fs.existsSync(transcriptPath(own.configDir!, c.home, 'term-native'))).toBe(true);
+});

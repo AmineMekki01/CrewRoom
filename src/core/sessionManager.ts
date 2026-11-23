@@ -461,7 +461,7 @@ export class SessionManager extends EventEmitter {
     const accounts = this.opts.accounts!;
     if (account.id === s.accountId) return { account, resume: true };
     // A session from before accounts existed ran on the terminal login (account 1).
-    const prevId = s.accountId ?? accounts.list(s.provider)[0]?.id ?? null;
+    const prevId = s.accountId ?? accounts.listAll(s.provider)[0]?.id ?? null;
     this.store.updateSession(s.id, { accountId: account.id });
     if (prevId == null || prevId === account.id || !s.nativeId) return { account, resume: true };
     const prev = accounts.get(prevId);
@@ -489,7 +489,7 @@ export class SessionManager extends EventEmitter {
     let resume = false;
     if (earlier) {
       // Its conversation on that tool may sit in another account's folder: bring it over.
-      for (const a of accounts.list(to)) {
+      for (const a of accounts.listAll(to)) {
         try {
           resume = a.id === account.id ? hasThread(to, accounts.dirOf(a), cwd, earlier)
             : to === 'codex' ? moveCodexThread(accounts.dirOf(a), accounts.dirOf(account), earlier) : moveTranscript(accounts.dirOf(a), accounts.dirOf(account), cwd, earlier);
