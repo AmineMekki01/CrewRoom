@@ -60,8 +60,10 @@ function createWindow(): void {
   if (process.platform === 'darwin' && fs.existsSync(icon)) app.dock?.setIcon(icon);
   win = new BrowserWindow({
     icon,
-    width: 1400,
+    width: Number(process.env.CREWROOM_SMOKE_WIDTH) || 1400, // smoke checks of narrow windows
     height: 900,
+    minWidth: 480,
+    minHeight: 520,
     title: 'Crewroom',
     webPreferences: {
       preload: path.join(import.meta.dirname, '../preload/index.mjs'),
