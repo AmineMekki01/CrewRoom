@@ -756,3 +756,16 @@ test("review and QA copies get the dev's own dependencies, refreshed every round
   const qaCopy = c.sessionOf(t.id, 'qa')!.cwd!;
   expect(dep(qaCopy, '@playwright/test') && dep(qaCopy, 'zod-extra')).toBe(true);
 });
+
+test("errors the app logged during QA are on the QA comment and the ready line, whatever QA concluded", async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'ok', findings: [] });
+  const q = qa(c, t);
+  const dir = path.join(c.home, 'evidence', String(t.projectId), String(t.id), `r${t.round}-qa`);
+  fs.writeFileSync(path.join(dir, 'console-1.log'), "[ 95ms] TypeError: Cannot read properties of undefined (reading '0')\n");
+  t = await c.team.pipeline.verdict(t.id, q, { results: [{ name: 'opens', ok: true }], summary: 'All good.' });
+  expect(c.github.called('comment').at(-1)!.args[2]).toContain("**Errors in the app's console during QA**\n- TypeError: Cannot read properties of undefined (reading '0')");
+  expect(t.verdicts.at(-1)!.consoleErrors).toEqual(["TypeError: Cannot read properties of undefined (reading '0')"]);
+  expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({ kind: 'review', text: expect.stringContaining("⚠ the app logged errors during QA: TypeError: Cannot read properties of undefined (reading '0')") })]);
+});

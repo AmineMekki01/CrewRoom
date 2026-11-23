@@ -12,7 +12,12 @@ export function ProofStrip({ proofs }: { proofs: ProofLink[] }) {
     <>
       <div className="proof-strip">
         {proofs.map((p) => p.kind === 'image'
-          ? <button key={p.local} className="proof-thumb" onClick={() => setOpen(p)} title={p.name}><img src={proofSrc(p)} alt={p.name} /></button>
+          ? (
+            <button key={p.local} className="proof-thumb" onClick={() => setOpen(p)} title={p.repeats ? `${p.name}: the same screen for ${p.repeats} checks` : p.name}>
+              <img src={proofSrc(p)} alt={p.name} />
+              {p.repeats ? <span className="proof-repeats">×{p.repeats}</span> : null}
+            </button>
+          )
           : <video key={p.local} className="proof-video" src={proofSrc(p)} controls preload="metadata" title={p.name} />)}
       </div>
       {open && (

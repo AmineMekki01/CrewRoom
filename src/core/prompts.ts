@@ -93,8 +93,8 @@ Write Playwright tests for the acceptance criteria (in the repo's existing brows
 const PROOF: Partial<Record<Role, [string, string]>> = {
   dev: [
     `- Before handing in, prove it works: start_app, try your change in the browser, take at least one screenshot of it
-  working with browser_take_screenshot (no filename), and for UI changes record a short video of the main flow
-  (browser_start_video / browser_stop_video).
+  working with browser_take_screenshot (no filename), and for UI changes record a short video of your change being used
+  (browser_start_video, then use the change, then browser_stop_video: not just the page loading).
 `,
     `- Before handing in, run the tests and check your change works.
 `,
@@ -107,7 +107,11 @@ const PROOF: Partial<Record<Role, [string, string]>> = {
     `2. start_app, open the URL with the browser tools, and record a short video of the main flow (browser_start_video /
    browser_stop_video).
 3. Run the plan like a careful user. Take a screenshot of each key pass and of every failure with
-   browser_take_screenshot (no filename).
+   browser_take_screenshot (no filename). Screenshot distinct screens: when several checks end on the same screen, say
+   what differs (stored data, a value) in the scenario instead of another identical screenshot.
+   A crash, an error screen or an error in the console is always a finding, even when your test data caused it: report
+   it as a failed scenario with the data you used, and say whether real users could hit it (old or edited data, slow
+   network, unusual input).
 4. Run the repo's tests and the dev's browser tests if there are any. Then stop_app.`,
     `2. Run the plan by reading the code and running the repo's tests and the dev's tests, if there are any.`,
   ],

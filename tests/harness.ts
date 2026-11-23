@@ -121,7 +121,8 @@ export async function crew(o: {
   });
   const github = o.github ?? fakeGitHub();
   const apps = new AppRunner();
-  team = new Team(store, mgr, { home, charactersDir: chars, github: github.gh, apps, complete, crewMcp, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser });
+  // Ports away from a Crewroom the user may be running (its tickets use 4100+).
+  team = new Team(store, mgr, { portBase: 24100, home, charactersDir: chars, github: github.gh, apps, complete, crewMcp, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser });
   const project = store.addProject(proj);
   await team.setupProject(project.id);
   const projectId = project.id;

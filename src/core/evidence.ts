@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -5,7 +6,7 @@ import { promisify } from 'node:util';
 import type { Ticket } from '../shared/types';
 
 export type ProofRole = 'dev' | 'review' | 'qa';
-export interface Proof { name: string; kind: 'image' | 'video'; local: string; url: string | null }
+export interface Proof { name: string; kind: 'image' | 'video'; local: string; url: string | null; repeats?: number }
 
 export const EVIDENCE_BRANCH = 'crewroom-evidence';
 const IMAGE = /\.(png|jpe?g)$/i;
@@ -19,10 +20,68 @@ export function evidenceDir(home: string, t: Pick<Ticket, 'id' | 'projectId' | '
 /** The images and videos in a proof folder, sorted by name (anything else, like traces, is ignored). */
 export function listProof(dir: string): Proof[] {
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir)
+  const all = fs.readdirSync(dir)
     .filter((f) => IMAGE.test(f) || VIDEO.test(f))
     .sort()
     .map((name) => ({ name, kind: IMAGE.test(name) ? 'image' as const : 'video' as const, local: path.join(dir, name), url: null }));
+  // Identical screenshots (several checks ending on the same screen) are shown once, with how many there were.
+  const seen = new Map<string, Proof>();
+  const out: Proof[] = [];
+  for (const p of all) {
+    if (p.kind !== 'image') { out.push(p); continue; }
+    const hash = crypto.createHash('md5').update(fs.readFileSync(p.local)).digest('hex');
+    const first = seen.get(hash);
+    if (first) { first.repeats = (first.repeats ?? 1) + 1; continue; }
+    seen.set(hash, p);
+    out.push(p);
+  }
+  return out;
+}
+
+/** Errors the app logged in the browser console during a session (Playwright's saved console logs), deduplicated. */
+export function consoleErrors(dir: string, max = 5): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const found = fs.readdirSync(dir).filter((f) => /^console-.*\.log$/.test(f)).sort()
+    .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n'))
+    .map((l) => l.replace(/^\[\s*\d+ms\]\s*/, ''))
+    .filter((l) => l.startsWith('[ERROR]') || /^(Uncaught |Unhandled |\w*Error\b:)/.test(l))
+    .map((l) => l.slice(0, 200));
+  return [...new Set(found)].slice(0, max);
+}
+
+let ffmpeg: Promise<string | null> | undefined;
+/** A full ffmpeg (with the mpdecimate filter) on this machine, or null. Playwright's bundled one can't trim. */
+export function findFfmpeg(): Promise<string | null> {
+  ffmpeg ??= (async () => {
+    for (const bin of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg']) {
+      const filters = await promisify(execFile)(bin, ['-hide_banner', '-filters'], { timeout: 10_000 }).then((r) => r.stdout, () => '');
+      if (filters.includes('mpdecimate')) return bin;
+    }
+    return null;
+  })();
+  return ffmpeg;
+}
+
+/**
+ * Videos of agents driving the app are mostly still (the agent thinking) with changes in bursts. Keeps every change and
+ * fast-forwards the still stretches: video-x.webm becomes video-x-short.webm. Without a full ffmpeg, videos stay as they are.
+ */
+export async function shortenVideos(dir: string): Promise<void> {
+  if (!fs.existsSync(dir)) return;
+  const videos = fs.readdirSync(dir).filter((f) => f.endsWith('.webm') && !f.endsWith('-short.webm'));
+  const bin = videos.length ? await findFfmpeg() : null;
+  if (!bin) return;
+  for (const v of videos) {
+    const out = path.join(dir, v.replace(/\.webm$/, '-short.webm'));
+    try {
+      await promisify(execFile)(bin, ['-v', 'error', '-y', '-i', path.join(dir, v), '-vf', 'mpdecimate=max=8,setpts=N/FRAME_RATE/TB', '-an',
+        '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', out], { timeout: 180_000 });
+      fs.rmSync(path.join(dir, v));
+    } catch (e) {
+      fs.rmSync(out, { force: true }); // keep the original
+      console.error('shortening a proof video failed:', (e as Error).message);
+    }
+  }
 }
 
 const exec = promisify(execFile);
@@ -86,6 +145,7 @@ export async function sweepProof(workdir: string, proofDir: string): Promise<voi
 /** Proof for a PR comment: images inline, videos as links, local-only ones named. */
 export function proofMarkdown(proofs: Proof[]): string {
   return proofs
-    .map((p) => (p.url ? (p.kind === 'image' ? `![${p.name}](${p.url})` : `[▶ ${p.name}](${p.url})`) : `\`${p.name}\` (in Crewroom)`))
+    .map((p) => (p.url ? (p.kind === 'image' ? `![${p.name}](${p.url})` : `[▶ ${p.name}](${p.url})`) : `\`${p.name}\` (in Crewroom)`)
+      + (p.repeats && p.repeats > 1 ? ` (same screen for ${p.repeats} checks)` : ''))
     .join('\n');
 }

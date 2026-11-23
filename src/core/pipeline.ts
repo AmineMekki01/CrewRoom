@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
-import { evidenceDir, listProof, proofMarkdown, publishProof, sweepProof, type Proof } from './evidence';
+import { consoleErrors, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from './evidence';
 import type { Team } from './team';
 import type { Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
@@ -91,6 +91,7 @@ export class Pipeline {
     const p = team.store.getProject(t.projectId)!;
     try {
       const pr = await team.lock(p.id).run(async () => {
+        await shortenVideos(evidenceDir(this.o.home, t, 'dev'));
         const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: p.path, repo: p.githubRepo!, ticketId: t.id,
           round: t.round, role: 'dev', proofs: listProof(evidenceDir(this.o.home, t, 'dev')) });
         const body = prBody(t, done, proofs);
@@ -121,6 +122,7 @@ export class Pipeline {
     const p = team.store.getProject(t.projectId)!;
     const workdir = step === 'qa' ? qaWorktree(this.o.home, t) : reviewWorktree(this.o.home, t);
     if (fs.existsSync(workdir)) await sweepProof(workdir, evidenceDir(this.o.home, t, step));
+    await shortenVideos(evidenceDir(this.o.home, t, step));
     const proofs = listProof(evidenceDir(this.o.home, t, step));
     if (step === 'review' && p.devCommand && team.browser && !team.reviewerRan.has(`${t.id}:${t.round}`)) {
       throw new Error('Run the app first (start_app) and look at the change, then review.');
@@ -164,11 +166,14 @@ export class Pipeline {
     const results = v.results ?? [];
     const ok = v.ok !== false && results.every((r) => r.ok);
     const summary = v.summary ?? v.notes ?? '';
-    const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs) + unverifiedText(v.unverified);
+    // Spec §29: errors the app logged while QA used it are reported whatever QA concluded.
+    const errors = consoleErrors(evidenceDir(this.o.home, t, 'qa'));
+    const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs) + unverifiedText(v.unverified)
+      + (errors.length ? `\n\n**Errors in the app's console during QA**\n${errors.map((x) => `- ${x}`).join('\n')}` : '');
     await team.github.comment(p.path, t.pr!, body).catch((e) =>
       team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` }));
     const scenarios = { passed: results.filter((r) => r.ok).length, total: results.length };
-    const record: Verdict = { by: from.character, step: 'qa', ok, notes: summary, scenarios, at: Date.now(), summary, results, skipped: v.skipped ?? [], proof: proofs, unverified: v.unverified };
+    const record: Verdict = { by: from.character, step: 'qa', ok, notes: summary, scenarios, at: Date.now(), summary, results, skipped: v.skipped ?? [], proof: proofs, unverified: v.unverified, consoleErrors: errors };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
     team.apps.stop(`${t.id}-qa`);
@@ -388,6 +393,7 @@ export class Pipeline {
     if (qa) parts.push(`QA by ${qa.by} ✅${scenarioText(qa.scenarios)}`);
     const unverified = [review, qa].flatMap((v) => (v?.unverified ?? []).map((u) => `${u} (${v!.by})`));
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
+    if (qa?.consoleErrors?.length) parts.push(`⚠ the app logged errors during QA: ${qa.consoleErrors.join('; ')}`);
     const dev = team.store.sessionForTicket(t.id);
     team.addItem({ projectId: p.id, kind: 'review', ticketId: t.id, sessionIds: dev ? [dev.id] : [],
       text: `PR #${t.pr} "${t.title}" ready: ${parts.join(' · ')}` });
