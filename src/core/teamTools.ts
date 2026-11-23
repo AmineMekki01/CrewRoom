@@ -16,6 +16,7 @@ export interface TeamPort {
   askHuman(projectId: number, sessionId: number, from: string, text: string, options?: string[]): number;
   proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal;
   submitVerdict(ctx: ToolCtx, v: VerdictInput): Promise<Ticket>;
+  runTests(ctx: ToolCtx, script: string, installBrowsers?: boolean): Promise<string>;
   submitDesignBrief(ctx: ToolCtx, brief: string): Ticket;
   submitDesignCheck(ctx: ToolCtx, v: { summary: string; findings: Finding[] }): Promise<Ticket>;
   /** Starts the caller's app on its port; resolves with the URL. */
@@ -96,6 +97,10 @@ export const shapes = {
     summary: z.string().describe('One line: does the build match the brief and work for users?'),
     findings: z.array(z.object({ severity: z.enum(['blocking', 'should_fix', 'nit']), text: z.string() })).describe('Only real findings; empty when none'),
   },
+  run_tests: {
+    script: z.string().describe('A script in package.json, e.g. "test" or "test:e2e"'),
+    install_browsers: z.boolean().optional().describe('Run npx playwright install chromium first (only if the run says a browser is missing)'),
+  },
   start_app: {},
   stop_app: {},
   app_logs: {},
@@ -138,6 +143,7 @@ export const describe: Record<keyof typeof shapes, string> = {
   propose_features: 'Lead of an Improve run only: propose the ranked features once. The user picks which to build.',
   submit_review: 'Reviewer or QA only: give your verdict on the ticket\'s PR, once. Crewroom posts it on the PR.',
   submit_design_check: 'Designer only, during a design check: your verdict on the built design, once. Crewroom posts it on the PR.',
+  run_tests: 'Run a package.json script (tests, e2e, build) in your folder. Crewroom runs it where ports and browsers work, which your shell cannot. Returns the exit code and output.',
   start_app: 'Start the app from your folder on your own port and get its URL (open it with the browser tools).',
   stop_app: 'Stop your app.',
   app_logs: 'The last lines of your app\'s output (errors, build problems).',
@@ -242,6 +248,13 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     try {
       await ctx.team.submitDesignCheck(ctx, { summary, findings: findings ?? [] });
       return 'Your design check was posted on the PR. You are done with this ticket.';
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async run_tests(ctx, { script, install_browsers }: { script: string; install_browsers?: boolean }) {
+    try {
+      return await ctx.team.runTests(ctx, script, install_browsers);
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }
