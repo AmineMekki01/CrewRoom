@@ -78,8 +78,11 @@ export interface Session {
   id: number;
   projectId: number;
   character: string;
-  provider: 'claude-code';
+  /** The tool this session runs on now (spec §24). */
+  provider: Provider;
   nativeId: string | null;
+  /** The native session id on each tool it has run on (spec §24: moving back resumes the original). */
+  nativeIds: Partial<Record<Provider, string>>;
   model: string | null;
   status: SessionStatus;
   title: string;
@@ -95,6 +98,8 @@ export interface Session {
 export interface StoredEvent { id: number; sessionId: number; ts: number; event: SwarmEvent }
 
 export type Tool = 'claude-code' | 'codex' | 'opencode';
+/** The tools agents can run on (spec §24). */
+export type Provider = 'claude-code' | 'codex';
 
 export interface Character {
   name: string;
@@ -105,6 +110,10 @@ export interface Character {
   personality: string;
   file: string;
   unsupported: boolean;
+  /** The tool to continue on when every account of the main tool is full (spec §24). */
+  backup?: Provider;
+  /** Back to the main tool as soon as it has room, or only for the next ticket. */
+  returnToMain?: 'ticket-end' | 'asap';
 }
 
 export interface CharacterError { file: string; message: string }
@@ -257,7 +266,7 @@ export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
 
 /** A Claude Code login Crewroom can run agents on (spec §23). configDir null = the terminal login (~/.claude). */
 export interface Account {
-  id: number; label: string; configDir: string | null; cap: number; enabled: boolean; email: string | null; plan: string | null; createdAt: number;
+  id: number; provider: Provider; label: string; configDir: string | null; cap: number; enabled: boolean; email: string | null; plan: string | null; createdAt: number;
 }
 /** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
 export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }

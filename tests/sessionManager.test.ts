@@ -10,7 +10,7 @@ import type { ClaudeSessionOpts } from '../src/core/claudeSession';
 function setup() {
   const chars = fs.mkdtempSync(path.join(os.tmpdir(), 'chars-'));
   fs.writeFileSync(path.join(chars, 'Amine.md'), '---\nname: Amine\nmodel: sonnet\n---\nBe Amine.');
-  fs.writeFileSync(path.join(chars, 'Lina.md'), '---\nname: Lina\ntool: codex\n---\nBe Lina.');
+  fs.writeFileSync(path.join(chars, 'Lina.md'), '---\nname: Lina\ntool: opencode\n---\nBe Lina.');
   const store = new Store(openDb(':memory:'));
   const project = store.addProject('/tmp/proj');
   const opened: { opts: ClaudeSessionOpts; send: any; interrupt: any; close: any }[] = [];

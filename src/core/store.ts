@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Db } from './db';
-import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider } from '../shared/types';
 
 type Row = Record<string, any>;
 
@@ -39,6 +39,7 @@ const toSession = (r: Row): Session => ({
   character: r.character,
   provider: r.provider,
   nativeId: r.native_id,
+  nativeIds: JSON.parse(r.native_ids ?? '{}'),
   model: r.model,
   status: r.status,
   title: r.title,
@@ -50,7 +51,7 @@ const toSession = (r: Row): Session => ({
   updatedAt: r.updated_at,
 });
 
-const sessionColumns = { nativeId: 'native_id', model: 'model', status: 'status', title: 'title', accountId: 'account_id' } as const;
+const sessionColumns = { nativeId: 'native_id', model: 'model', status: 'status', title: 'title', accountId: 'account_id', provider: 'provider' } as const;
 
 export class Store {
   constructor(readonly db: Db) {}
@@ -148,14 +149,14 @@ export class Store {
     })();
   }
 
-  createSession(i: { projectId: number; character: string; title: string; role?: Role; ticketId?: number; cwd?: string }): Session {
+  createSession(i: { projectId: number; character: string; title: string; role?: Role; ticketId?: number; cwd?: string; provider?: Provider }): Session {
     const now = Date.now();
     const { lastInsertRowid } = this.db
       .prepare(
         `INSERT INTO sessions (project_id, character, provider, status, title, role, ticket_id, cwd, created_at, updated_at)
-         VALUES (?, ?, 'claude-code', 'idle', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?)`,
       )
-      .run(i.projectId, i.character, i.title, i.role ?? 'dev', i.ticketId ?? null, i.cwd ?? null, now, now);
+      .run(i.projectId, i.character, i.provider ?? 'claude-code', i.title, i.role ?? 'dev', i.ticketId ?? null, i.cwd ?? null, now, now);
     return this.getSession(Number(lastInsertRowid))!;
   }
 
@@ -164,11 +165,16 @@ export class Store {
     return r && toSession(r);
   }
 
-  updateSession(id: number, patch: Partial<Pick<Session, 'nativeId' | 'model' | 'status' | 'title' | 'accountId'>>): Session {
+  updateSession(id: number, patch: Partial<Pick<Session, 'nativeId' | 'model' | 'status' | 'title' | 'accountId' | 'provider'>>): Session {
     const keys = Object.keys(patch) as (keyof typeof sessionColumns)[];
     if (keys.length) {
       const sets = keys.map((k) => `${sessionColumns[k]} = @${k}`).join(', ');
       this.db.prepare(`UPDATE sessions SET ${sets} WHERE id = @id`).run({ ...patch, id });
+      if (patch.nativeId) {
+        // Remember the id per tool, so a session can go back to its conversation on another tool.
+        const s = this.getSession(id)!;
+        this.db.prepare('UPDATE sessions SET native_ids = ? WHERE id = ?').run(JSON.stringify({ ...s.nativeIds, [s.provider]: patch.nativeId }), id);
+      }
       this.touch(id);
     }
     return this.getSession(id)!;

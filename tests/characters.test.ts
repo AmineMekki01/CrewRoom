@@ -45,9 +45,9 @@ test('unknown tool and duplicate name are errors', () => {
   expect(errors.map((e) => path.basename(e.file)).sort()).toEqual(['B.md', 'C.md']);
 });
 
-test('codex character loads as unsupported', () => {
+test('opencode characters load as unsupported (Codex ones run since Stage 5b)', () => {
   const d = tmp();
-  write(d, 'Lina.md', '---\nname: Lina\ntool: codex\n---\nx');
+  write(d, 'Lina.md', '---\nname: Lina\ntool: opencode\n---\nx');
   expect(loadCharacters(d).characters[0].unsupported).toBe(true);
 });
 
@@ -108,6 +108,18 @@ test('a number-like name stays a name', async () => {
   const { saveCharacter } = await import('../src/core/characters');
   const d = tmp();
   saveCharacter(d, { name: '007', model: 'haiku', roles: ['dev', 'qa'], personality: 'Bond.' });
-  expect(fs.readFileSync(path.join(d, '007.md'), 'utf8')).toBe('---\nname: "007"\ntool: claude-code\nmodel: haiku\nroles: [dev, qa]\n---\nBond.\n');
+  expect(fs.readFileSync(path.join(d, '007.md'), 'utf8')).toBe('---\nname: "007"\ntool: claude-code\nmodel: "haiku"\nroles: [dev, qa]\n---\nBond.\n');
   expect(loadCharacters(d).characters[0].name).toBe('007');
+});
+
+test('a character can use Codex with Claude as backup and saves back the same', async () => {
+  const { saveCharacter } = await import('../src/core/characters');
+  const d = tmp();
+  saveCharacter(d, { name: 'Lina', tool: 'codex', model: 'gpt-6-luna', roles: ['reviewer'], personality: 'Lina reviews.', backup: 'claude-code', returnToMain: 'asap' });
+  const [c] = loadCharacters(d).characters;
+  expect(c).toMatchObject({ name: 'Lina', tool: 'codex', model: 'gpt-6-luna', backup: 'claude-code', returnToMain: 'asap', unsupported: false });
+  saveCharacter(d, { name: 'Lina', tool: 'codex', roles: ['reviewer'], personality: 'Lina reviews.' }, 'Lina');
+  expect(loadCharacters(d).characters[0]).toMatchObject({ backup: undefined, returnToMain: 'ticket-end' });
+  write(d, 'Oz.md', '---\nname: Oz\ntool: opencode\n---\nOz.');
+  expect(loadCharacters(d).characters.find((x) => x.name === 'Oz')!.unsupported).toBe(true);
 });
