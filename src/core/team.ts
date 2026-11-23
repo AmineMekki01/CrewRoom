@@ -605,6 +605,49 @@ export class Team extends EventEmitter implements TeamPort {
     return value;
   }
 
+  /**
+   * Spec §26: what the user keeps from a meeting's outcome. Each item is applied once (recorded in `applied`):
+   * planned tickets, a plan from the meeting, decisions as project notes, help requests into live work.
+   */
+  applyMeeting(meetingId: number, choice: { tickets: number[]; plan: boolean; decisions: boolean; help: number[] }): Meeting {
+    const m = this.store.getMeeting(meetingId);
+    if (!m?.outcome) throw new Error('This meeting has no outcome yet.');
+    const o = m.outcome;
+    const applied = new Set(m.applied);
+    const once = (key: string, fn: () => void) => { if (applied.has(key)) return; fn(); applied.add(key); };
+    for (const i of choice.tickets) {
+      const a = o.actions[i];
+      if (a) once(`ticket:${i}`, () => this.proposeTicket(m.projectId, m.host, { title: a.title, spec: `${a.detail}\n\n(From the meeting "${m.title}".)`, acceptance: [a.detail.split('\n')[0]], assignee: a.assignee }, 'meeting'));
+    }
+    if (choice.decisions) {
+      once('decisions', () => { for (const d of o.decisions) this.memory.addNote({ scope: 'project', kind: 'decision', projectId: m.projectId, text: d.slice(0, 300) }); });
+    }
+    for (const i of choice.help) {
+      const a = o.actions[i];
+      if (!a) continue;
+      once(`help:${i}`, () => {
+        const t = a.ticket != null ? this.store.getTicket(a.ticket) : undefined;
+        const work = t && t.projectId === m.projectId && OPEN_WORK.includes(t.status)
+          ? this.store.listSessions(m.projectId).find((s) => s.ticketId === t.id && s.role === 'dev') : undefined;
+        // Into the live work when there is some; otherwise it becomes a planned ticket for the helper.
+        if (work) this.mgr.deliver(work.id, `the meeting "${m.title}"`, a.detail, { wake: true });
+        else this.proposeTicket(m.projectId, m.host, { title: a.title, spec: a.detail, acceptance: [a.detail.split('\n')[0]], assignee: a.helper }, 'meeting');
+      });
+    }
+    if (choice.plan) {
+      once('plan', () => {
+        const lead = this.characters().find((c) => c.name === m.host && c.roles.includes('lead'))?.name
+          ?? this.characters().find((c) => c.roles.includes('lead') && !c.unsupported)?.name ?? m.host;
+        const work = o.actions.filter((a) => a.kind === 'ticket').map((a) => `- ${a.title}: ${a.detail}`).join('\n');
+        this.startPlan(m.projectId, lead, [`From the meeting "${m.title}":`, o.summary,
+          o.decisions.length ? `Decisions:\n${o.decisions.map((d) => `- ${d}`).join('\n')}` : '', work ? `Work discussed:\n${work}` : ''].filter(Boolean).join('\n\n'));
+      });
+    }
+    const done = this.store.updateMeeting(m.id, { applied: [...applied] });
+    this.meetings.emit('meeting', done);
+    return done;
+  }
+
   /** Spec §26: the host's end_meeting; only the host of that meeting, from its meeting session. */
   endMeeting(ctx: ToolCtx, outcome: MeetingOutcome): void {
     const s = this.store.getSession(ctx.sessionId);
@@ -616,11 +659,11 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Spec §25: from a chat, one planned ticket next to any pending plan (nothing planned is replaced). */
-  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string }): Ticket {
+  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     if (!devs.length) throw new Error('there is no dev to build it. Ask the user to add a character with the dev role.');
     const assignee = d.assignee && devs.includes(d.assignee) ? d.assignee : devs.includes(from) ? from : devs[0];
-    const [t] = this.store.createTickets(projectId, [{ key: 'chat', title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }], 'chat');
+    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }], origin);
     this.emit('ticket', t);
     this.addItem({ projectId, kind: 'plan', text: `${from} proposed a ticket: ${t.title}` });
     return t;
