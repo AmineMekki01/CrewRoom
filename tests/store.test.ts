@@ -63,7 +63,7 @@ test('reopening a file db keeps data and user_version', () => {
   new Store(db1).addProject('/tmp/keep');
   db1.close();
   const db2 = openDb(file);
-  expect(db2.pragma('user_version', { simple: true })).toBe(9);
+  expect(db2.pragma('user_version', { simple: true })).toBe(10);
   expect(new Store(db2).listProjects()[0].path).toBe('/tmp/keep');
 });
 
@@ -153,4 +153,17 @@ test('projects carry githubRepo and devCommand', () => {
   expect(p).toMatchObject({ githubRepo: null, devCommand: null });
   expect(s.updateProject(p.id, { githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' }))
     .toMatchObject({ githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' });
+});
+
+test('sessions keep one native id per tool', () => {
+  const store = new Store(openDb(':memory:'));
+  const p = store.addProject('/tmp/x');
+  const s = store.createSession({ projectId: p.id, character: 'Amine', title: 't', provider: 'codex' });
+  expect(s.provider).toBe('codex');
+  store.updateSession(s.id, { nativeId: 'thread-1' });
+  expect(store.getSession(s.id)!.nativeIds).toEqual({ codex: 'thread-1' });
+  store.updateSession(s.id, { provider: 'claude-code', nativeId: 'claude-1' });
+  expect(store.getSession(s.id)!.nativeIds).toEqual({ codex: 'thread-1', 'claude-code': 'claude-1' });
+  store.updateSession(s.id, { provider: 'codex', nativeId: store.getSession(s.id)!.nativeIds.codex ?? null });
+  expect(store.getSession(s.id)!.nativeId).toBe('thread-1');
 });

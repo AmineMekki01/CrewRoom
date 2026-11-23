@@ -5,6 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Memory } from './memory';
+import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
 import { buildSystemPrompt, readAgentsMd } from './prompts';
@@ -15,7 +16,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -34,7 +35,7 @@ const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
-const ACCOUNTS_FULL = 'All Claude accounts are at their cap';
+const ACCOUNTS_FULL = /^All (Claude|Codex) accounts are at their cap/;
 const BROADCAST = 'all';
 
 /** Whether the project has a browser-test setup: @playwright/test in package.json. */
@@ -85,7 +86,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** Long-term memory (spec §10, §22). */
   readonly memory: Memory;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
@@ -97,13 +98,18 @@ export class Team extends EventEmitter implements TeamPort {
       this.watch(se);
     });
     // Spec §23: one alert per project while sessions wait for an account with room; cleared when work resumes.
-    mgr.on('accounts-full', (x: { projectId: number; resetsAt: number | null }) => {
-      if (this.store.openInbox(x.projectId).some((i) => i.text.startsWith(ACCOUNTS_FULL))) return;
+    mgr.on('accounts-full', (x: { projectId: number; resetsAt: number | null; tool?: Provider }) => {
+      const head = `All ${x.tool === 'codex' ? 'Codex' : 'Claude'} accounts are at their cap`;
+      if (this.store.openInbox(x.projectId).some((i) => i.text.startsWith(head))) return;
       const at = x.resetsAt ? ` The first resets at ${new Date(x.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : '';
-      this.addItem({ projectId: x.projectId, kind: 'alert', text: `${ACCOUNTS_FULL}.${at}` });
+      this.addItem({ projectId: x.projectId, kind: 'alert', text: `${head}.${at}` });
+    });
+    mgr.on('accounts-missing', (x: { projectId: number; sessionId: number; text: string }) => {
+      const s = this.store.getSession(x.sessionId);
+      this.addItem({ projectId: x.projectId, kind: 'alert', sessionIds: [x.sessionId], ticketId: s?.ticketId ?? null, text: `${s?.character ?? 'An agent'} can't start: ${x.text}` });
     });
     mgr.on('accounts-free', (x: { projectId: number }) => {
-      for (const i of this.store.openInbox(x.projectId)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
+      for (const i of this.store.openInbox(x.projectId)) if (ACCOUNTS_FULL.test(i.text)) this.dismiss(i.id);
     });
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
@@ -643,7 +649,7 @@ export class Team extends EventEmitter implements TeamPort {
   recover(): void {
     // Spec §23: "accounts full" alerts from before the restart are stale; waiting work is queued again below.
     for (const p of this.store.listProjects()) {
-      for (const i of this.store.openInbox(p.id)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
+      for (const i of this.store.openInbox(p.id)) if (ACCOUNTS_FULL.test(i.text)) this.dismiss(i.id);
     }
     this.mgr.resumeWaiting();
     for (const p of this.store.listProjects()) {
@@ -747,8 +753,11 @@ export class Team extends EventEmitter implements TeamPort {
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
     const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd });
     const mcpServers = { crew: crewServer(ctx) };
+    // Codex reaches the same crew tools over the local MCP server (spec §24).
+    const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
-      return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers };
+      return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'reviewer' && ticket?.worktree) {
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
@@ -770,6 +779,9 @@ export class Team extends EventEmitter implements TeamPort {
           ...this.agentCacheEnv(), ...(review ? { CREWROOM_PROOF_DIR: review.proofDir } : {}),
         },
         ...(review ? { mcpServers: { ...mcpServers, ...review.mcpServers }, allowedTools: review.allowedTools } : {}),
+        // On Codex: writes only in its own copy (cwd), its git data and scratch; an old reviewer reads only.
+        codex: ownCopy ? { sandboxMode: 'workspace-write', writable: [own!.own], crew, browser: review?.mcpServers.playwright }
+          : { sandboxMode: 'read-only', writable: [], crew },
       };
     }
     if (s.role === 'qa' && ticket && s.cwd) {
@@ -786,6 +798,7 @@ export class Team extends EventEmitter implements TeamPort {
         env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...this.agentCacheEnv(), ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
         mcpServers: { ...mcpServers, ...qaBrowser?.mcpServers },
         allowedTools: qaBrowser?.allowedTools ?? [],
+        codex: { sandboxMode: 'workspace-write', writable: [dirs.own], crew, browser: qaBrowser?.mcpServers.playwright },
       };
     }
     if (s.role === 'dev' && ticket?.worktree) {
@@ -797,14 +810,17 @@ export class Team extends EventEmitter implements TeamPort {
         PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...this.agentCacheEnv(), ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
       };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
+      const dirs = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
       return {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
-        sandbox: (() => {
-          const dirs = gitDirsSync(ticket.worktree!, p.defaultBranch ?? 'main');
-          return devSandbox({ worktree: ticket.worktree!, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache() });
-        })(),
+        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache() }),
+        // On Codex: commits need the worktree's and the repo's git data; the git hooks still refuse other branches.
+        // On Codex (no deny list, and the hooks trust an env var the agent controls): only what a commit on its own
+        // branch writes. Never the repo's config, hooks, HEAD or the user's branches (review of 5b, C1).
+        codex: { sandboxMode: 'workspace-write', crew, browser: devBrowser?.mcpServers.playwright,
+          writable: [dirs.own, `${dirs.common}/objects`, `${dirs.common}/refs/heads/swarm`, `${dirs.common}/logs`, this.agentCache()] },
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,
@@ -814,7 +830,7 @@ export class Team extends EventEmitter implements TeamPort {
       };
     }
     // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.
-    return { cwd: s.cwd ?? p.path, systemPromptAppend: ch.personality };
+    return { cwd: s.cwd ?? p.path, systemPromptAppend: ch.personality, codex: { sandboxMode: 'workspace-write', writable: [] } };
   }
 
   /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */

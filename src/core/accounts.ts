@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Db } from './db';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { AsyncQueue } from './asyncQueue';
-import type { Account, SwarmEvent, Usage } from '../shared/types';
+import type { Account, Provider, SwarmEvent, Usage } from '../shared/types';
 
 type RateLimit = Extract<SwarmEvent, { kind: 'rate_limit' }>;
 const HOUR = 60 * 60_000;
@@ -30,6 +30,66 @@ export async function sdkUsage(configDir: string | null): Promise<Usage> {
   }
 }
 
+interface CodexWindow { used_percent?: number; window_minutes?: number; resets_at?: number }
+
+/**
+ * Codex usage from its own session logs (spec §24, verified 2026-11-23): after every turn Codex writes
+ * `rate_limits` into `<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl`. The newest log's last entry wins. No tokens.
+ * Windows up to 5 hours count as the 5-hour limit, longer ones as the weekly (or monthly) limit.
+ */
+export function codexUsage(codexHome: string): Usage {
+  const empty: Usage = { fiveHour: null, weekly: null, resetsAt: null, at: Date.now() };
+  const root = path.join(codexHome, 'sessions');
+  const files: { f: string; t: number }[] = [];
+  const walk = (dir: string, depth: number) => {
+    let names: string[];
+    try { names = fs.readdirSync(dir).sort().reverse(); } catch { return; }
+    for (const n of depth < 3 ? names.slice(0, 31) : names) { // newest folders first; a month of days is plenty
+      const p = path.join(dir, n);
+      if (depth < 3) walk(p, depth + 1);
+      else if (n.startsWith('rollout-') && n.endsWith('.jsonl')) files.push({ f: p, t: fs.statSync(p).mtimeMs });
+    }
+  };
+  walk(root, 0);
+  for (const { f } of files.sort((a, b) => b.t - a.t).slice(0, 20)) {
+    const lines = fs.readFileSync(f, 'utf8').trimEnd().split('\n').reverse();
+    for (const l of lines) {
+      if (!l.includes('"rate_limits"')) continue;
+      try {
+        const rl = (JSON.parse(l) as { payload?: { rate_limits?: { primary?: CodexWindow | null; secondary?: CodexWindow | null } } }).payload?.rate_limits;
+        if (!rl) continue;
+        const u: Usage = { ...empty };
+        const resets: number[] = [];
+        for (const w of [rl.primary, rl.secondary]) {
+          if (!w || w.used_percent == null) continue;
+          const key = (w.window_minutes ?? 0) <= 300 ? 'fiveHour' : 'weekly';
+          u[key] = Math.max(u[key] ?? 0, Math.round(w.used_percent));
+          if (w.resets_at) resets.push(w.resets_at * 1000);
+        }
+        u.resetsAt = resets.length ? Math.min(...resets) : null;
+        return u;
+      } catch {
+        // a half-written line: try the one before
+      }
+    }
+  }
+  return empty;
+}
+
+/** Email and plan of a Codex login, read from its login file (no network, no tokens used or shown). */
+export function codexInfo(codexHome: string): { email: string; plan: string } {
+  let idToken: unknown;
+  try {
+    idToken = (JSON.parse(fs.readFileSync(path.join(codexHome, 'auth.json'), 'utf8')) as { tokens?: { id_token?: unknown } }).tokens?.id_token;
+  } catch {
+    throw new Error('Not logged in to Codex yet.');
+  }
+  if (typeof idToken !== 'string' || idToken.split('.').length !== 3) throw new Error('Not logged in to Codex yet.');
+  const claims = JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+  const auth = (claims['https://api.openai.com/auth'] ?? {}) as { chatgpt_plan_type?: string };
+  return { email: String(claims.email ?? ''), plan: auth.chatgpt_plan_type ?? '' };
+}
+
 /** Email and plan of a login (no tokens). */
 export async function sdkInfo(configDir: string | null): Promise<{ email: string; plan: string }> {
   const input = new AsyncQueue<never>();
@@ -43,16 +103,19 @@ export async function sdkInfo(configDir: string | null): Promise<{ email: string
   }
 }
 
-interface Row { id: number; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number }
+interface Row { id: number; provider: Provider; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number }
 const toAccount = (r: Row): Account => ({
-  id: r.id, label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at,
+  id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at,
 });
+const NAME: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex' };
 const clampCap = (n: number) => Math.min(100, Math.max(10, Math.round(n)));
 
 export interface AccountsOptions {
   home: string;
   /** Where the terminal login keeps its files (default ~/.claude). Tests point it elsewhere. */
   terminalDir?: string;
+  /** Where the terminal's Codex login keeps its files (default ~/.codex). */
+  codexHomeDir?: string;
   /** Usage of the login in this config dir (null = the terminal login). Tests inject it. */
   usageOf?: (configDir: string | null) => Promise<Usage>;
   /** Email and plan of the login in this config dir. */
@@ -97,10 +160,10 @@ export class Accounts {
   /** Asks each account (or one) for its usage; a failure keeps the last known value. */
   async refresh(id?: number): Promise<void> {
     const usageOf = this.o.usageOf;
-    if (!usageOf) return;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
+      if (a.provider === 'claude-code' && !usageOf) return;
       try {
-        const u = await usageOf(a.configDir);
+        const u = a.provider === 'codex' ? codexUsage(this.dirOf(a)) : await usageOf!(a.configDir);
         // A limit we hit stays full until its reset, even if the usage call disagrees for a moment.
         const prev = this.usages.get(a.id);
         const held = prev && prev.fiveHour === 100 && prev.weekly === 100 && prev.resetsAt && prev.resetsAt > Date.now();
@@ -114,10 +177,10 @@ export class Accounts {
   /** Reads email and plan for each account (after a login); failures leave them as they were. */
   async refreshInfo(id?: number): Promise<void> {
     const infoOf = this.o.infoOf;
-    if (!infoOf) return;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
+      if (a.provider === 'claude-code' && !infoOf) return;
       try {
-        const i = await infoOf(a.configDir);
+        const i = a.provider === 'codex' ? codexInfo(this.dirOf(a)) : await infoOf!(a.configDir);
         this.update(a.id, { email: i.email || null, plan: i.plan || null });
       } catch (e) {
         console.error(`accounts: ${a.label} isn't logged in yet:`, (e as Error).message);
@@ -158,15 +221,17 @@ export class Accounts {
   }
 
   /** The usable account with the most room (a pinned one first while it's usable); null when every one is full. */
-  pick(pinned?: number | null): Account | null {
-    const usable = this.list().filter((a) => this.usable(a.id));
+  pick(a?: number | null | Provider, b: Provider = 'claude-code'): Account | null {
+    const provider = typeof a === 'string' ? a : b;
+    const pinned = typeof a === 'number' ? a : null;
+    const usable = this.list(provider).filter((x) => this.usable(x.id));
     const p = pinned != null ? usable.find((a) => a.id === pinned) : undefined;
     return p ?? usable.sort((a, b) => this.room(b.id) - this.room(a.id) || a.id - b.id)[0] ?? null;
   }
 
   /** The config folder an account's sessions live in. */
   dirOf(a: Account): string {
-    return a.configDir ?? this.o.terminalDir ?? path.join(os.homedir(), '.claude');
+    return a.configDir ?? this.defaultDir(a.provider);
   }
 
   /** A character's `account:` (an account id or label) → its id, or null. */
@@ -179,7 +244,22 @@ export class Accounts {
   /** Enabled, under its cap, and logged in (an added account counts once its email is known). */
   usable(id: number | null | undefined): boolean {
     const a = id != null ? this.get(id) : undefined;
-    return !!a && a.enabled && (a.configDir == null || !!a.email) && !this.overCap(a.id);
+    return !!a && a.enabled && this.loggedIn(a) && !this.overCap(a.id);
+  }
+
+  /** The terminal logins count as logged in; an added account once Crewroom saw its login. */
+  private loggedIn(a: Account): boolean {
+    if (a.configDir == null) return true;
+    return a.provider === 'codex' ? fs.existsSync(path.join(a.configDir, 'auth.json')) : !!a.email;
+  }
+
+  private defaultDir(provider: Provider): string {
+    return provider === 'codex' ? this.o.codexHomeDir ?? path.join(os.homedir(), '.codex') : this.o.terminalDir ?? path.join(os.homedir(), '.claude');
+  }
+
+  /** Whether the tool has at least one account switched on and logged in (full or not). */
+  ready(provider: Provider): boolean {
+    return this.list(provider).some((a) => a.enabled && this.loggedIn(a));
   }
 
   /** An account's folder by id, also for one that was removed (its folder stays on disk). */
@@ -189,8 +269,8 @@ export class Accounts {
   }
 
   /** The earliest time an enabled account's limit resets, when known. */
-  earliestReset(): number | null {
-    const r = this.list().filter((a) => a.enabled).map((a) => this.usages.get(a.id)?.resetsAt).filter((x): x is number => !!x);
+  earliestReset(provider?: Provider): number | null {
+    const r = this.list(provider).filter((a) => a.enabled).map((a) => this.usages.get(a.id)?.resetsAt).filter((x): x is number => !!x);
     return r.length ? Math.min(...r) : null;
   }
 
@@ -199,8 +279,9 @@ export class Accounts {
     return !a || 100 - this.room(id) >= a.cap;
   }
 
-  list(): Account[] {
-    return (this.db.prepare('SELECT * FROM accounts ORDER BY id').all() as Row[]).map(toAccount);
+  list(provider?: Provider): Account[] {
+    const all = (this.db.prepare('SELECT * FROM accounts ORDER BY id').all() as Row[]).map(toAccount);
+    return provider ? all.filter((a) => a.provider === provider) : all;
   }
 
   get(id: number): Account | undefined {
@@ -209,23 +290,23 @@ export class Accounts {
   }
 
   /** Account 1: the user's terminal login, so a single-account setup works exactly as before. */
-  ensureDefault(): Account {
-    const first = this.list()[0];
+  ensureDefault(provider: Provider = 'claude-code'): Account {
+    const first = this.list(provider)[0];
     if (first) return first;
-    this.db.prepare('INSERT INTO accounts (id, label, config_dir, created_at) VALUES (1, ?, NULL, ?)').run('Claude 1', Date.now());
-    return this.get(1)!;
+    const r = this.db.prepare('INSERT INTO accounts (provider, label, config_dir, created_at) VALUES (?, ?, NULL, ?)').run(provider, `${NAME[provider]} 1`, Date.now());
+    return this.get(Number(r.lastInsertRowid))!;
   }
 
   /** A new account with its own config folder; the user logs in there once. */
-  add(): Account {
-    const n = this.list().length + 1;
-    const r = this.db.prepare('INSERT INTO accounts (label, config_dir, created_at) VALUES (?, NULL, ?)').run(`Claude ${n}`, Date.now());
+  add(provider: Provider = 'claude-code'): Account {
+    const n = this.list(provider).length + 1;
+    const r = this.db.prepare('INSERT INTO accounts (provider, label, config_dir, created_at) VALUES (?, ?, NULL, ?)').run(provider, `${NAME[provider]} ${n}`, Date.now());
     const id = Number(r.lastInsertRowid);
     const dir = path.join(this.o.home, 'accounts', String(id));
     fs.mkdirSync(dir, { recursive: true });
     // The same agents on another account: share the terminal login's Claude settings, instructions and subagents.
-    const terminal = this.o.terminalDir ?? path.join(os.homedir(), '.claude');
-    for (const f of ['settings.json', 'CLAUDE.md', 'agents']) {
+    const terminal = provider === 'codex' ? this.defaultDir('codex') : this.defaultDir('claude-code');
+    for (const f of provider === 'codex' ? ['config.toml', 'AGENTS.md'] : ['settings.json', 'CLAUDE.md', 'agents']) {
       if (fs.existsSync(path.join(terminal, f)) && !fs.existsSync(path.join(dir, f))) fs.symlinkSync(path.join(terminal, f), path.join(dir, f));
     }
     this.db.prepare('UPDATE accounts SET config_dir = ? WHERE id = ?').run(dir, id);

@@ -78,8 +78,11 @@ export interface Session {
   id: number;
   projectId: number;
   character: string;
-  provider: 'claude-code';
+  /** The tool this session runs on now (spec §24). */
+  provider: Provider;
   nativeId: string | null;
+  /** The native session id on each tool it has run on (spec §24: moving back resumes the original). */
+  nativeIds: Partial<Record<Provider, string>>;
   model: string | null;
   status: SessionStatus;
   title: string;
@@ -95,6 +98,8 @@ export interface Session {
 export interface StoredEvent { id: number; sessionId: number; ts: number; event: SwarmEvent }
 
 export type Tool = 'claude-code' | 'codex' | 'opencode';
+/** The tools agents can run on (spec §24). */
+export type Provider = 'claude-code' | 'codex';
 
 export interface Character {
   name: string;
@@ -105,6 +110,10 @@ export interface Character {
   personality: string;
   file: string;
   unsupported: boolean;
+  /** The tool to continue on when every account of the main tool is full (spec §24). */
+  backup?: Provider;
+  /** Back to the main tool as soon as it has room, or only for the next ticket. */
+  returnToMain?: 'ticket-end' | 'asap';
 }
 
 export interface CharacterError { file: string; message: string }
@@ -176,7 +185,7 @@ export interface SwarmApi {
   /** Claude accounts with their latest usage (spec §23). */
   listAccounts(): Promise<(Account & { usage: Usage | null })[]>;
   /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
-  addAccount(): Promise<{ account: Account; ptyId: string; title: string }>;
+  addAccount(provider?: Provider): Promise<{ account: Account; ptyId: string; title: string }>;
   /** The login tab is done: closes it and reads the account's email, plan and usage. */
   loginDone(accountId: number, ptyId: string): Promise<void>;
   updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string }): Promise<Account>;
@@ -185,7 +194,7 @@ export interface SwarmApi {
   refreshAccounts(): Promise<void>;
   onAccounts(cb: () => void): Unsubscribe;
   /** Creates or edits a character file from Settings (spec §23); the name can't change. */
-  saveCharacter(c: { name: string; model?: string; roles: string[]; personality: string; account?: number | null }, originalName?: string): Promise<Character>;
+  saveCharacter(c: { name: string; tool?: Provider; model?: string; roles: string[]; personality: string; account?: number | null; backup?: Provider | null; returnToMain?: 'ticket-end' | 'asap' }, originalName?: string): Promise<Character>;
   /** Asks, then removes a character's file; refused while they work on an open ticket. */
   deleteCharacter(name: string): Promise<void>;
   /** Memory notes for a project: its notes, every character's and the user's (spec §22). */
@@ -257,7 +266,7 @@ export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
 
 /** A Claude Code login Crewroom can run agents on (spec §23). configDir null = the terminal login (~/.claude). */
 export interface Account {
-  id: number; label: string; configDir: string | null; cap: number; enabled: boolean; email: string | null; plan: string | null; createdAt: number;
+  id: number; provider: Provider; label: string; configDir: string | null; cap: number; enabled: boolean; email: string | null; plan: string | null; createdAt: number;
 }
 /** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
 export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }
