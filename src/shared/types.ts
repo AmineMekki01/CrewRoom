@@ -27,7 +27,7 @@ export interface Verdict {
   /** Spec §28: checks the acceptance criteria need that couldn't be run, each with why. */
   unverified?: string[];
   /** Errors the app logged in the browser console during QA. */
-  consoleErrors?: string[];
+  consoleErrors?: { errors: string[]; after: string[] }[];
 }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
 export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'designer' | 'chat' | 'meeting';
