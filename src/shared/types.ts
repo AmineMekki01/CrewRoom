@@ -194,6 +194,8 @@ export interface SwarmApi {
   characterChat(projectId: number, name: string, create?: boolean): Promise<Session | null>;
   /** Open tickets whose branches change the same files (spec §25). */
   overlaps(projectId: number): Promise<{ ticketId: number; with: number; files: string[] }[]>;
+  /** The models each tool offers, as the tool names them (no tokens; cached for the app run). */
+  listModels(): Promise<Record<Provider, ModelChoice[]>>;
   /** Claude accounts with their latest usage (spec §23). */
   listAccounts(): Promise<(Account & { usage: Usage | null })[]>;
   /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
@@ -288,3 +290,6 @@ export interface TimelineItem {
   ticketId: number; title: string; role: 'dev' | 'reviewer' | 'qa'; status: Ticket['status'];
   pr: number | null; result: string | null; updatedAt: number;
 }
+
+/** A model a tool offers, as the tool names it (Settings → Characters). value '' = the tool's default. */
+export interface ModelChoice { value: string; name: string; description: string; more: boolean }
