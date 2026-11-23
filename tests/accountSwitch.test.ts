@@ -269,3 +269,14 @@ test("a session that ran on the retired terminal login keeps its conversation on
   expect(c.opened[0].opts.resumeId).toBe('term-native');
   expect(fs.existsSync(transcriptPath(own.configDir!, c.home, 'term-native'))).toBe(true);
 });
+
+test('a session on an API-key account runs with that key', async () => {
+  const c = switchSetup();
+  const key = c.accounts.addApiKey('claude-code', 'sealed', 'sk-ant-api03-xxxx1234');
+  (c.mgr as any).opts.apiKeyOf = (id: number) => (id === key.id ? 'sk-ant-api03-real' : undefined);
+  c.accounts.update(c.a1.id, { enabled: false });
+  c.accounts.update(c.a2.id, { enabled: false });
+  c.mgr.start({ projectId: c.project.id, character: 'Amine', prompt: 'hi' });
+  expect(c.opened[0].opts.configDir).toBe(key.configDir);
+  expect(c.opened[0].opts.env).toMatchObject({ ANTHROPIC_API_KEY: 'sk-ant-api03-real' });
+});
