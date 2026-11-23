@@ -65,6 +65,13 @@ const migrations: string[] = [
    UPDATE sessions SET native_ids = json_object(provider, native_id) WHERE native_id IS NOT NULL;`,
   `ALTER TABLE tickets ADD COLUMN origin TEXT NOT NULL DEFAULT 'plan';
    ALTER TABLE sessions ADD COLUMN learned_event INTEGER NOT NULL DEFAULT 0;`,
+  `CREATE TABLE meetings (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
+     kind TEXT NOT NULL, host TEXT NOT NULL, participants TEXT NOT NULL, max_replies INTEGER NOT NULL DEFAULT 6,
+     status TEXT NOT NULL, outcome TEXT, applied TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, ended_at INTEGER);
+   CREATE TABLE meeting_messages (id INTEGER PRIMARY KEY, meeting_id INTEGER NOT NULL REFERENCES meetings(id),
+     speaker TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+   CREATE INDEX meeting_messages_by_meeting ON meeting_messages(meeting_id, id);
+   ALTER TABLE sessions ADD COLUMN meeting_id INTEGER;`,
 ];
 
 export function openDb(file: string): Db {
