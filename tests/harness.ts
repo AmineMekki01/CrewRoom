@@ -55,6 +55,8 @@ export async function crew(o: {
   github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null; codexCharacter?: boolean;
   /** Adds Maya, a designer. */
   designer?: boolean;
+  /** Adds Ola, a dev and lead on OpenCode. */
+  opencodeCharacter?: boolean;
   /** Fake sessions answer by themselves: the reply for (character, message), null = the turn fails. */
   autoReply?: (character: string, text: string) => string | null | Promise<string | null>;
 } = {}) {
@@ -71,10 +73,13 @@ export async function crew(o: {
   fs.writeFileSync(path.join(chars, 'Amine.md'), '---\nname: Amine\nroles: [dev]\n---\nAmine builds.');
   fs.writeFileSync(path.join(chars, 'Nora.md'), '---\nname: Nora\nroles: [dev, qa]\n---\nNora builds.');
   fs.writeFileSync(path.join(chars, 'Kai.md'), '---\nname: Kai\nroles: [qa]\n---\nKai tests thoroughly.');
+  if (o.opencodeCharacter) fs.writeFileSync(path.join(chars, 'Ola.md'), '---\nname: Ola\ntool: opencode\nmodel: opencode/deepseek-v4.1-flash-free\nroles: [dev, lead]\n---\nOla is quick.');
   if (o.designer) fs.writeFileSync(path.join(chars, 'Maya.md'), '---\nname: Maya\nroles: [designer]\n---\nMaya designs the product.');
   if (o.codexCharacter) fs.writeFileSync(path.join(chars, 'Lina.md'), '---\nname: Lina\ntool: codex\nroles: [dev, lead]\n---\nLina is quick.');
   /** Codex sessions opened (a fake: no Codex runs in tests). */
   const codexOpened: { opts: import('../src/core/codexSession').CodexSessionOpts; send: any; interrupt: any; close: any }[] = [];
+  /** OpenCode sessions opened (a fake). */
+  const opencodeOpened: { opts: import('../src/core/opencodeSession').OpencodeSessionOpts; send: any; interrupt: any; close: any }[] = [];
   const crewMcp = new CrewMcpHttp();
   const store = new Store(openDb(':memory:'));
   /** Usage per account config dir (null = the terminal login); unknown = empty. */
@@ -82,6 +87,7 @@ export async function crew(o: {
   const accounts = new Accounts(store.db, { home, usageOf: async (dir) => usage.get(dir) ?? { fiveHour: null, weekly: null, resetsAt: null, at: Date.now() } });
   accounts.ensureDefault();
   accounts.ensureDefault('codex');
+  accounts.ensureDefault('opencode');
   const opened: Fake[] = [];
   let team!: Team;
   const mgr = new SessionManager(store, {
@@ -118,6 +124,12 @@ export async function crew(o: {
       codexOpened.push(f);
       return f as any;
     },
+    createOpencodeSession: (opts) => {
+      const f = { opts, send: vi.fn(), interrupt: vi.fn(async () => {}), close: vi.fn() };
+      opencodeOpened.push(f);
+      return f as any;
+    },
+    opencodeProxy: () => 'http://127.0.0.1:9',
   });
   const github = o.github ?? fakeGitHub();
   const apps = new AppRunner();
@@ -137,7 +149,7 @@ export async function crew(o: {
     const fakeFor = (ticketId: number) => opened.find((o) => o.opts.cwd === store.getTicket(ticketId)!.worktree)!;
     return { a, b, amine: fakeFor(a.id), nora: fakeFor(b.id) };
   };
-  return { store, mgr, team, opened, codexOpened, proj, home, projectId, draft, twoDevs, github, apps, complete, accounts, usage };
+  return { store, mgr, team, opened, codexOpened, opencodeOpened, proj, home, projectId, draft, twoDevs, github, apps, complete, accounts, usage };
 }
 
 /** A deterministic embedder for tests: words (after synonyms) hashed into 64 dims, normalised. */
