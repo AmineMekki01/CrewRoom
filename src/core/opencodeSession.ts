@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { opencodeSandboxProfile } from './apps';
 import type { SwarmEvent } from '../shared/types';
 
@@ -16,8 +16,10 @@ export interface OpencodeSessionOpts {
   resumeId?: string;
   /** The character's prompt: OpenCode ignores ACP's system prompt, so it goes on the first message of each process. */
   instructions: string;
-  /** Folders the agent may write besides OpenCode's own data (the whole process is sandboxed). */
+  /** Folders the agent may write besides its OpenCode home (the whole process is sandboxed). */
   writable: string[];
+  /** The agents' own OpenCode home (data, state, cache, config, tmp): never the user's own OpenCode (spec §30). */
+  home: string;
   env?: Record<string, string>;
   mcpServers: AcpMcpServer[];
   /** Crewroom's egress proxy: the process's only way out (spec §30). */
@@ -28,6 +30,22 @@ export interface OpencodeSessionOpts {
   /** Tests: the command instead of `opencode acp`, and no sandbox. */
   command?: string[];
   sandbox?: boolean;
+  /** How long a stopped turn may take to end before the process is closed (default 10 s). */
+  cancelGraceMs?: number;
+}
+
+/** The environment that points OpenCode at the agents' own home instead of the user's. */
+export function opencodeHomeEnv(home: string): Record<string, string> {
+  return { XDG_DATA_HOME: path.join(home, 'data'), XDG_STATE_HOME: path.join(home, 'state'), XDG_CACHE_HOME: path.join(home, 'cache'), XDG_CONFIG_HOME: path.join(home, 'config') };
+}
+
+/**
+ * Files on a branch that change OpenCode's project config (plugins, MCP commands): `opencode` run outside the sandbox
+ * there (take over) would run that code. Compared with the default branch.
+ */
+export function opencodeConfigChanges(cwd: string, base: string): Promise<string[]> {
+  return new Promise((resolve) => execFile('git', ['diff', '--name-only', `${base}...HEAD`], { cwd }, (_e, out) =>
+    resolve(String(out ?? '').split('\n').filter((f) => f.startsWith('.opencode/') || /^opencode\.jsonc?$/.test(f)))));
 }
 
 const MAX_OUTPUT = 4000;
@@ -62,22 +80,34 @@ export class OpencodeSession {
   private replaying = true;
   private text = '';
   private cost = 0;
-  private turnCost = 0;
   private permissions = new Map<number, AbortController>();
   /** Tool calls announced before their input: shown once the input is known (or the call ends). */
   private tools = new Map<string, { name: string; input: unknown; shown: boolean }>();
+  private blocked: string | null = null;
+  /** The running turn was ended by interrupt(): its late answer reports nothing. */
+  private stopped = false;
 
   constructor(private o: OpencodeSessionOpts) {
     const [bin, ...args] = o.command ?? [opencodeBinary(), 'acp'];
     const sandboxed = o.sandbox ?? true;
     const proxy = o.proxyUrl ? { HTTPS_PROXY: o.proxyUrl, HTTP_PROXY: o.proxyUrl, https_proxy: o.proxyUrl, http_proxy: o.proxyUrl } : {};
     const local = '127.0.0.1,localhost,::1';
-    this.proc = spawn(sandboxed ? '/usr/bin/sandbox-exec' : bin, sandboxed ? ['-p', opencodeSandboxProfile([...o.writable]), bin, ...args] : args, {
-      cwd: o.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...o.env, ...proxy, NO_PROXY: local, no_proxy: local } as Record<string, string>,
+    // Its own OpenCode home and temp folder; no ssh agent (spec §30).
+    const own = opencodeHomeEnv(o.home);
+    for (const d of [...Object.values(own), path.join(o.home, 'tmp')]) fs.mkdirSync(d, { recursive: true });
+    const tmp = fs.mkdtempSync(path.join(o.home, 'tmp', 's-'));
+    const env: Record<string, string> = { ...process.env, ...o.env, ...proxy, ...own, TMPDIR: tmp, NO_PROXY: local, no_proxy: local } as Record<string, string>;
+    delete env.SSH_AUTH_SOCK;
+    // No network without the proxy: rather than an agent whose model calls fail and retry, a clear error.
+    const blocked = sandboxed && !o.proxyUrl ? "OpenCode can't start yet: Crewroom's network proxy isn't running. Try again in a moment." : null;
+    this.proc = spawn(blocked ? '/usr/bin/false' : sandboxed ? '/usr/bin/sandbox-exec' : bin, blocked ? [] : sandboxed ? ['-p', opencodeSandboxProfile([...o.writable], o.home), bin, ...args] : args, {
+      cwd: o.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'], env,
     });
-    this.proc.stdout!.on('data', (d: Buffer) => this.read(d));
-    this.proc.stderr!.on('data', (d: Buffer) => { this.stderr.push(...d.toString().split('\n').filter(Boolean)); this.stderr.splice(0, Math.max(0, this.stderr.length - 20)); });
+    if (blocked) this.blocked = blocked;
+    this.proc.stdout!.setEncoding('utf8');
+    this.proc.stderr!.setEncoding('utf8');
+    this.proc.stdout!.on('data', (d: string) => this.read(d));
+    this.proc.stderr!.on('data', (d: string) => { this.stderr.push(...d.split('\n').filter(Boolean)); this.stderr.splice(0, Math.max(0, this.stderr.length - 20)); });
     this.proc.on('error', (e) => this.died(e.message));
     this.proc.on('exit', (code) => { if (!this.closed) this.died(`exit code ${code}`); });
     this.proc.stdin!.on('error', () => undefined);
@@ -86,14 +116,19 @@ export class OpencodeSession {
   }
 
   private async start(): Promise<string> {
+    if (this.blocked) throw new Error(this.blocked);
     await this.call('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'crewroom', version: '1' } });
-    let id: string;
+    let id: string | null = null;
     if (this.o.resumeId) {
-      await this.call('session/load', { sessionId: this.o.resumeId, cwd: this.o.cwd, mcpServers: this.o.mcpServers });
-      id = this.o.resumeId;
-    } else {
-      id = (await this.call('session/new', { cwd: this.o.cwd, mcpServers: this.o.mcpServers })).sessionId;
+      try {
+        await this.call('session/load', { sessionId: this.o.resumeId, cwd: this.o.cwd, mcpServers: this.o.mcpServers });
+        id = this.o.resumeId;
+      } catch (e) {
+        if (this.closed) throw e;
+        this.o.onEvent({ kind: 'note', text: `OpenCode couldn't reopen the earlier conversation (${(e as Error).message}): starting a new one.` });
+      }
     }
+    id ??= (await this.call('session/new', { cwd: this.o.cwd, mcpServers: this.o.mcpServers })).sessionId as string;
     this.sessionId = id;
     this.replaying = false; // what came before this point was the replayed history
     if (this.o.model) await this.call('session/set_config_option', { sessionId: id, configId: 'model', value: this.o.model });
@@ -119,8 +154,18 @@ export class OpencodeSession {
 
   async interrupt(): Promise<void> {
     this.queue = [];
-    if (this.running && this.sessionId) this.notify('session/cancel', { sessionId: this.sessionId });
     for (const c of this.permissions.values()) c.abort();
+    if (!this.running) return;
+    if (this.sessionId) this.notify('session/cancel', { sessionId: this.sessionId });
+    // A turn that doesn't end (OpenCode ignores the stop, or it's still starting): end it and close the process.
+    const turn = this.running;
+    setTimeout(() => {
+      if (this.running !== turn || this.closed) return;
+      this.flush();
+      this.end({ isError: false, stopped: true });
+      this.stopped = true;
+      this.close();
+    }, this.o.cancelGraceMs ?? 10_000).unref();
   }
 
   close(): void {
@@ -128,9 +173,10 @@ export class OpencodeSession {
     this.closed = true;
     this.quitting = true;
     this.queue = [];
+    for (const c of this.permissions.values()) c.abort();
     this.proc.stdin!.end();
     const pid = this.proc.pid;
-    setTimeout(() => { try { if (pid) process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }, 2000).unref();
+    setTimeout(() => killTree(pid), 2000).unref();
     setTimeout(() => this.o.onEnd(), 0);
   }
 
@@ -160,9 +206,9 @@ export class OpencodeSession {
     // The character's instructions, once per process: OpenCode keeps them in the conversation from then on.
     const prompt = this.instructed ? text : `<crewroom-instructions>\n${this.o.instructions.trim()}\n</crewroom-instructions>\n\n${text}`;
     this.instructed = true;
-    this.turnCost = 0;
     try {
       const r = await this.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
+      if (this.stopped) return;
       this.flush();
       this.end({ isError: false, inputTokens: r?.usage?.inputTokens ?? 0, outputTokens: r?.usage?.outputTokens ?? 0, stopped: r?.stopReason === 'cancelled' });
     } catch (e) {
@@ -171,13 +217,15 @@ export class OpencodeSession {
     }
   }
 
+
   private end(o: { isError: boolean; inputTokens?: number; outputTokens?: number; stopped?: boolean; errorText?: string }): void {
-    this.o.onEvent({ kind: 'turn_done', isError: o.isError, costUsd: this.turnCost, inputTokens: o.inputTokens ?? 0, outputTokens: o.outputTokens ?? 0,
+    // OpenCode reports the session's cost so far, as Claude does: shown as is (spec §30).
+    this.o.onEvent({ kind: 'turn_done', isError: o.isError, costUsd: this.cost, inputTokens: o.inputTokens ?? 0, outputTokens: o.outputTokens ?? 0,
       ...(o.errorText ? { errorText: o.errorText } : { stopped: o.stopped ?? false }) });
   }
 
   private why(msg: string): string {
-    if (/auth/i.test(msg)) return "OpenCode isn't signed in: run `opencode auth login` in a terminal, then try again.";
+    if (/auth_required|authenticat|unauthori[sz]ed|not (signed|logged) in/i.test(msg)) return "OpenCode isn't signed in: run `opencode auth login` in a terminal, then try again.";
     return msg.startsWith('OpenCode') ? msg : `OpenCode: ${msg}`;
   }
 
@@ -187,6 +235,8 @@ export class OpencodeSession {
     const why = `OpenCode stopped (${reason})${this.stderr.length ? `: ${this.stderr.slice(-3).join(' / ')}` : ''}`;
     for (const c of this.calls.values()) c.reject(new Error(why));
     this.calls.clear();
+    for (const c of this.permissions.values()) c.abort(); // the question is moot: withdraw it from the Inbox
+    killTree(this.proc.pid);
     this.o.onEnd(why);
   }
 
@@ -216,8 +266,8 @@ export class OpencodeSession {
     this.write({ jsonrpc: '2.0', method, params });
   }
 
-  private read(d: Buffer): void {
-    this.buf += d.toString();
+  private read(d: string): void {
+    this.buf += d;
     let n: number;
     while ((n = this.buf.indexOf('\n')) >= 0) {
       const line = this.buf.slice(0, n).trim();
@@ -250,10 +300,7 @@ export class OpencodeSession {
         this.toolUpdate(u);
         break;
       case 'usage_update':
-        if (typeof u.cost?.amount === 'number') {
-          this.turnCost += Math.max(0, u.cost.amount - this.cost);
-          this.cost = u.cost.amount;
-        }
+        if (typeof u.cost?.amount === 'number') this.cost = u.cost.amount;
         break;
       default:
     }
@@ -295,4 +342,14 @@ export class OpencodeSession {
     const optionId = abort.signal.aborted ? undefined : decision === 'allow' ? pick('allow_once') : pick('reject_once');
     this.write({ jsonrpc: '2.0', id, result: { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } } });
   }
+}
+
+/** Kills a process and everything it started (OpenCode's own server runs in its own process group). */
+function killTree(pid: number | undefined): void {
+  if (!pid) return;
+  let kids: number[] = [];
+  try { kids = execFileSync('pgrep', ['-P', String(pid)], { timeout: 2000 }).toString().split('\n').map(Number).filter(Boolean); } catch { /* none */ }
+  for (const k of kids) killTree(k);
+  try { process.kill(-pid, 'SIGKILL'); } catch { /* not a group leader, or gone */ }
+  try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
 }

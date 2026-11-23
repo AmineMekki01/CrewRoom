@@ -200,12 +200,12 @@ function AccountRowView({ a, onError }: { a: AccountRow; onError: (m: string) =>
           <Bar label={a.provider === 'codex' ? 'Longer' : 'Weekly'} pct={a.usage?.weekly ?? null} cap={a.cap} />
         </>
       )}
-      <div className="account-foot">
+      {a.provider !== 'opencode' && <div className="account-foot">
         <label>Cap <input type="number" min={10} max={100} step={5} defaultValue={a.cap} key={a.cap}
           onBlur={(e) => { const n = Number(e.target.value); if (n && n !== a.cap) void swarm.updateAccount(a.id, { cap: n }); }} /> %</label>
         <span className="note">{resets}</span>
         {a.configDir != null && <button className="danger-link" onClick={() => swarm.removeAccount(a.id).catch((e) => onError(message(e)))}>Remove</button>}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -222,7 +222,10 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
           {accounts.filter((a) => a.provider === t.v).map((a) => <AccountRowView key={a.id} a={a} onError={setError} />)}
           {!accounts.some((a) => a.provider === t.v) && <p className="note">No {t.label} account yet.</p>}
           {t.v === 'opencode' ? (
-            <p className="note">OpenCode uses its own sign-in, with all the providers you added to it: run <code>opencode auth login</code> in a terminal. Its agents only reach model providers and package registries, never GitHub.</p>
+            <div className="settings-actions">
+              <button className="primary" onClick={() => add('opencode')}>Sign in OpenCode for agents</button>
+              <span className="note">Agents use their own OpenCode, separate from yours. Free models work without signing in; sign in for paid providers. Agents only reach model providers and package registries, never GitHub.</span>
+            </div>
           ) : (
             <div className="settings-actions">
               <button className="primary" onClick={() => add(t.v)}>Add {t.label} account</button>

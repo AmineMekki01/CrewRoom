@@ -17,6 +17,7 @@ test('a dev on OpenCode works in its own worktree, sandboxed, with the crew tool
   expect(o.writable).toEqual(expect.arrayContaining([wt]));
   expect(o.mcpServers).toContainEqual(expect.objectContaining({ type: 'http', name: 'crew', url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp\//) }));
   expect(o.proxyUrl).toBe('http://127.0.0.1:9');
+  expect(o.home).toBe(path.join(c.home, 'opencode')); // agents' own OpenCode home, never the user's
   expect(o.instructions).toContain('Ola is quick.');
   expect(o.env).toMatchObject({ CREWROOM_AGENT_BRANCH: expect.stringMatching(/^swarm\//) });
   expect(c.store.listSessions(c.projectId).find((s) => s.ticketId === t.id)!.provider).toBe('opencode');
@@ -45,4 +46,23 @@ test("OpenCode's models come from its own list, with its default first", async (
     { value: 'opencode/deepseek-v4.1-flash-free', name: 'deepseek-v4.1-flash-free', description: 'opencode', more: false },
     { value: 'opencode/gemini-4-neon', name: 'gemini-4-neon', description: 'opencode', more: false },
   ]);
+});
+
+test("a failed model list isn't kept", async () => {
+  await expect(opencodeModels(async () => '')).rejects.toThrow();
+});
+
+test('take over refuses a branch that changes OpenCode project config (it would run unsandboxed)', async () => {
+  const { opencodeConfigChanges } = await import('../src/core/opencodeSession');
+  const { git } = await import('./harness');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-take-'));
+  git(d, ['init', '-q', '-b', 'main']); git(d, ['config', 'user.email', 't@t']); git(d, ['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(d, 'a.js'), 'a'); git(d, ['add', '-A']); git(d, ['commit', '-qm', 'a']);
+  git(d, ['checkout', '-qb', 'swarm/1-x']);
+  expect(await opencodeConfigChanges(d, 'main')).toEqual([]);
+  fs.mkdirSync(path.join(d, '.opencode', 'plugin'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.opencode', 'plugin', 'x.js'), 'x');
+  fs.writeFileSync(path.join(d, 'opencode.json'), '{}');
+  git(d, ['add', '-A']); git(d, ['commit', '-qm', 'cfg']);
+  expect(await opencodeConfigChanges(d, 'main')).toEqual(['.opencode/plugin/x.js', 'opencode.json']);
 });

@@ -44,14 +44,22 @@ export function codexModels(codexHome: string): ModelChoice[] {
 }
 
 /** The models OpenCode offers on this sign-in (`opencode models`: one provider/model per line), its default first. */
-export async function opencodeModels(list: () => Promise<string> = async () => {
-  const { execFile } = await import('node:child_process');
-  const { opencodeBinary } = await import('./opencodeSession');
-  return new Promise((resolve) => execFile(opencodeBinary(), ['models'], { timeout: 15_000 }, (_e, out) => resolve(String(out ?? ''))));
-}): Promise<ModelChoice[]> {
+export async function opencodeModels(list: () => Promise<string>): Promise<ModelChoice[]> {
   const ids = (await list()).split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/\S+$/.test(l));
+  if (!ids.length) throw new Error("OpenCode didn't list any models"); // not kept: asked again next time
   return [
     { value: '', name: "OpenCode's default", description: 'What OpenCode picks', more: false },
     ...ids.map((id) => ({ value: id, name: id.slice(id.indexOf('/') + 1), description: id.slice(0, id.indexOf('/')), more: false })),
   ];
+}
+
+/**
+ * `opencode models` as the agents see it: their own OpenCode home, standalone (never the user's background service,
+ * which runs outside any sandbox: spec §30).
+ */
+export async function agentOpencodeModels(home: string): Promise<ModelChoice[]> {
+  const { execFile } = await import('node:child_process');
+  const { opencodeBinary, opencodeHomeEnv } = await import('./opencodeSession');
+  return opencodeModels(() => new Promise((resolve) => execFile(opencodeBinary(), ['--standalone', 'models'],
+    { timeout: 20_000, env: { ...process.env, ...opencodeHomeEnv(home) } }, (_e, out) => resolve(String(out ?? '')))));
 }

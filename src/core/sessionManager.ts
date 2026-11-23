@@ -1,3 +1,5 @@
+import path from 'node:path';
+import os from 'node:os';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -60,6 +62,8 @@ export interface SessionManagerOpts {
   createOpencodeSession?: (o: OpencodeSessionOpts) => Live;
   /** Crewroom's egress proxy for OpenCode agents (spec §30). */
   opencodeProxy?: () => string | undefined;
+  /** The agents' own OpenCode home (spec §30), never the user's. */
+  opencodeHome?: string;
 }
 
 const SHORT: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode' };
@@ -370,6 +374,7 @@ export class SessionManager extends EventEmitter {
       ];
       live = (this.opts.createOpencodeSession ?? ((o) => new OpencodeSession(o)))({
         cwd: setup.cwd, model, resumeId, instructions: setup.systemPromptAppend, env: setup.env, mcpServers, proxyUrl: this.opts.opencodeProxy?.(),
+        home: this.opts.opencodeHome ?? path.join(os.homedir(), '.crewroom', 'opencode'),
         writable: cx.sandboxMode === 'workspace-write' ? [setup.cwd, ...cx.writable, ...(setup.additionalDirectories ?? [])] : [],
         onEvent: (e) => this.onEvent(sessionId, e), onEnd,
         onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),
