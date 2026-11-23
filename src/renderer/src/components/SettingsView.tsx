@@ -184,20 +184,41 @@ function Bar({ label, pct, cap }: { label: string; pct: number | null; cap: numb
   );
 }
 
-function AccountRowView({ a, onError, onLogin }: { a: AccountRow; onError: (m: string) => void; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void }) {
+type SignInState = { waiting?: boolean; url?: string; error?: string };
+
+/** A sign-in in progress on an account: the browser is open; a link in case it isn't; a code if the page shows one. */
+function SignInPanel({ a, s }: { a: AccountRow; s: SignInState }) {
+  const [code, setCode] = useState('');
+  if (s.error) return <div className="callout small bad" role="alert">Sign-in didn't finish: {s.error}</div>;
+  if (!s.waiting) return null;
+  return (
+    <div className="signin-panel" role="status">
+      <span>Waiting for you in your browser…{a.provider === 'codex' ? ' Sign in with your ChatGPT account.' : ' Approve the sign-in on claude.ai.'}</span>
+      {s.url && <button className="linkish" onClick={() => swarm.openExternal(s.url!)}>Open the sign-in page</button>}
+      <form className="signin-code" onSubmit={(e) => { e.preventDefault(); if (code.trim()) { void swarm.signInCode(a.id, code); setCode(''); } }}>
+        <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code from the page, only if it shows one" aria-label="Sign-in code" />
+        <button type="submit" disabled={!code.trim()}>Send code</button>
+      </form>
+      <button className="linkish" onClick={() => swarm.cancelSignIn(a.id)}>Cancel</button>
+    </div>
+  );
+}
+
+function AccountRowView({ a, onError, signIn: s }: { a: AccountRow; onError: (m: string) => void; signIn?: SignInState }) {
   const resets = a.usage?.resetsAt ? `resets ${new Date(a.usage.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
   const who = [a.configDir == null ? 'Terminal login (follows whatever your terminal is signed in to)' : '', a.email ?? (a.configDir != null ? 'Not signed in yet' : ''), a.plan ?? ''].filter(Boolean).join(' · ');
-  const signIn = async () => { try { const r = await swarm.signIn(a.id); onLogin({ accountId: r.account.id, ptyId: r.ptyId, title: r.title }); } catch (e) { onError(message(e)); } };
+  const signIn = async () => { try { await swarm.signIn(a.id); } catch (e) { onError(message(e)); } };
   return (
     <div className={`account-row ${a.enabled ? '' : 'off'}`}>
       <div className="account-head">
         <span className="title">{a.label}</span>
         <span className="note">{who}</span>
-        {a.provider !== 'opencode' && a.configDir != null && !a.email && <button className="primary" onClick={signIn}>Sign in</button>}
+        {a.provider !== 'opencode' && a.configDir != null && !a.email && !s?.waiting && <button className="primary" onClick={signIn}>Sign in</button>}
         <label className="check toggle"><input type="checkbox" checked={a.enabled} onChange={(e) => swarm.updateAccount(a.id, { enabled: e.target.checked })} /> On</label>
       </div>
       {a.notice && <div className="callout small bad" role="alert">{a.notice}</div>}
-      {a.provider === 'opencode' ? <p className="note">OpenCode reports what each turn costs, not usage limits: no cap.</p> : (
+      {s && <SignInPanel a={a} s={s} />}
+      {a.provider === 'opencode' || a.apiKey ? <p className="note">{a.apiKey ? 'Billed per use with your API key: no usage limits to watch.' : 'OpenCode reports what each turn costs, not usage limits: no cap.'}</p> : (
         <>
           <Bar label="5-hour" pct={a.usage?.fiveHour ?? null} cap={a.cap} />
           <Bar label={a.provider === 'codex' ? 'Longer' : 'Weekly'} pct={a.usage?.weekly ?? null} cap={a.cap} />
@@ -215,14 +236,32 @@ function AccountRowView({ a, onError, onLogin }: { a: AccountRow; onError: (m: s
 
 function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void }) {
   const [error, setError] = useState<string | null>(null);
-  const add = async (p: Provider) => { const r = await swarm.addAccount(p); onLogin({ accountId: r.account.id, ptyId: r.ptyId, title: r.title }); };
+  const [signIns, setSignIns] = useState<Record<number, SignInState>>({});
+  const [sso, setSso] = useState(false);
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [key, setKey] = useState('');
+  useEffect(() => swarm.onSignIn((e) => setSignIns((m) => {
+    const next = { ...m };
+    if (e.done) delete next[e.accountId];
+    else next[e.accountId] = { ...m[e.accountId], ...(e.waiting ? { waiting: true, error: undefined } : {}), ...(e.url ? { url: e.url } : {}), ...(e.error ? { error: e.error, waiting: false } : {}) };
+    return next;
+  })), []);
+  const add = async (p: Provider) => {
+    try {
+      const r = await swarm.addAccount(p, p === 'claude-code' && sso ? { sso: true } : {});
+      if (r.ptyId) onLogin({ accountId: r.account.id, ptyId: r.ptyId, title: r.title ?? '' }); // OpenCode: its terminal sign-in
+    } catch (e) { setError(message(e)); }
+  };
+  const saveKey = async () => {
+    try { await swarm.addApiKey(key); setKey(''); setKeyOpen(false); setError(null); } catch (e) { setError(message(e)); }
+  };
   return (
     <div className="accounts">
       <p className="note">Each account has its own login inside Crewroom: signing in or out in your terminal never changes what agents use. Agents start on the account with the most room. At an account's cap they move to another account of the same tool and keep their conversation; a character with a backup tool continues there when every account of its main tool is full.</p>
       {TOOLS.map((t) => (
         <section key={t.v} className="accounts-tool">
           <h2 className="memory-h2">{t.label}</h2>
-          {accounts.filter((a) => a.provider === t.v).map((a) => <AccountRowView key={a.id} a={a} onError={setError} onLogin={onLogin} />)}
+          {accounts.filter((a) => a.provider === t.v).map((a) => <AccountRowView key={a.id} a={a} onError={setError} signIn={signIns[a.id]} />)}
           {!accounts.some((a) => a.provider === t.v) && <p className="note">No {t.label} account yet.</p>}
           {t.v === 'opencode' ? (
             <div className="settings-actions">
@@ -230,10 +269,21 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
               <span className="note">Agents use their own OpenCode, separate from yours. Free models work without signing in; sign in for paid providers. Agents only reach model providers and package registries, never GitHub.</span>
             </div>
           ) : (
-            <div className="settings-actions">
-              <button className="primary" onClick={() => add(t.v)}>Add {t.label} account</button>
-              <span className="note">{t.v === 'codex' ? 'Opens a terminal tab: sign in in the browser, then click Done.' : 'Opens a terminal tab: type /login there, sign in, then click Done.'}</span>
-            </div>
+            <>
+              <div className="settings-actions">
+                <button className="primary" onClick={() => add(t.v)}>Add {t.label} account</button>
+                {t.v === 'claude-code' && <button onClick={() => setKeyOpen((o) => !o)}>Add API key</button>}
+                {t.v === 'claude-code' && <label className="check"><input type="checkbox" checked={sso} onChange={(e) => setSso(e.target.checked)} /> Team SSO</label>}
+                <span className="note">{t.v === 'codex' ? 'Opens the ChatGPT sign-in in your browser.' : 'Opens the claude.ai sign-in in your browser: approve it and the account is ready.'}</span>
+              </div>
+              {t.v === 'claude-code' && keyOpen && (
+                <form className="settings-actions" onSubmit={(e) => { e.preventDefault(); void saveKey(); }}>
+                  <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-… from console.anthropic.com" aria-label="Anthropic API key" autoFocus />
+                  <button type="submit" className="primary" disabled={!key.trim()}>Save key</button>
+                  <span className="note">Billed per use on your Anthropic Console account. Checked with Anthropic, then kept encrypted in your keychain.</span>
+                </form>
+              )}
+            </>
           )}
         </section>
       ))}

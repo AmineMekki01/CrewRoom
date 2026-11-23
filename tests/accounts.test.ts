@@ -238,3 +238,14 @@ test('a fresh install gets an account of its own to sign in to, never the termin
   accounts.ensureOwn('claude-code');
   expect(accounts.list('claude-code')).toEqual([expect.objectContaining({ label: 'Claude 1', configDir: path.join(home, 'accounts', '1') })]);
 });
+
+test('an API-key account needs no sign-in, has no usage limits to poll, and shows only the end of its key', async () => {
+  let polled = 0;
+  const { accounts } = accountsSetup({ usageOf: async () => { polled++; return { fiveHour: 1, weekly: 1, resetsAt: null, at: Date.now() }; } });
+  const a = accounts.addApiKey('claude-code', 'sealed-secret', 'sk-ant-api03-abcdWXYZ');
+  expect(a).toMatchObject({ label: 'Claude 1', email: 'API key …WXYZ', plan: 'Pay per use', enabled: true });
+  expect(accounts.usable(a.id)).toBe(true);
+  expect(accounts.apiKey(a.id)).toBe('sealed-secret');
+  await accounts.refresh();
+  expect(polled).toBe(0);
+});

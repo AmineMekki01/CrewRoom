@@ -221,9 +221,16 @@ export interface SwarmApi {
   /** Claude accounts with their latest usage (spec §23). */
   listAccounts(): Promise<(Account & { usage: Usage | null; notice?: string | null })[]>;
   /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
-  addAccount(provider?: Provider): Promise<{ account: Account; ptyId: string; title: string }>;
-  /** Signs one of Crewroom's own accounts in, in its own folder. */
-  signIn(accountId: number): Promise<{ account: Account; ptyId: string; title: string }>;
+  /** OpenCode: a terminal tab to sign the agents' OpenCode in. Claude Code and Codex: the browser sign-in (see signIn). */
+  addAccount(provider?: Provider, o?: { sso?: boolean; email?: string }): Promise<{ account: Account; ptyId?: string; title?: string }>;
+  /** The tool's own browser sign-in for one of Crewroom's accounts, in its own folder; progress through onSignIn. */
+  signIn(accountId: number, o?: { sso?: boolean; email?: string }): Promise<{ account: Account }>;
+  /** A code the sign-in page showed, when the tool asks for one. */
+  signInCode(accountId: number, code: string): Promise<void>;
+  cancelSignIn(accountId: number): Promise<void>;
+  onSignIn(cb: (e: { accountId: number; waiting?: boolean; url?: string; done?: boolean; error?: string }) => void): Unsubscribe;
+  /** A Claude account billed per use: the key is checked with Anthropic, then kept encrypted. */
+  addApiKey(key: string): Promise<Account>;
   /** The login tab is done: closes it and reads the account's email, plan and usage. */
   loginDone(accountId: number, ptyId: string): Promise<void>;
   updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string }): Promise<Account>;
@@ -307,6 +314,8 @@ export interface Account {
   id: number; provider: Provider; label: string; configDir: string | null; cap: number; enabled: boolean; email: string | null; plan: string | null; createdAt: number;
   /** A terminal login Crewroom no longer uses (replaced by an account of its own); kept to find old conversations. */
   retired?: boolean;
+  /** Billed per use with an API key instead of a subscription login (no usage limits to poll). */
+  apiKey?: boolean;
 }
 /** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
 export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }
