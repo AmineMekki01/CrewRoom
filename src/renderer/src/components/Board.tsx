@@ -1,5 +1,7 @@
 import type { Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
 import { Avatar } from './Avatar';
+import { Icon } from './Icon';
+import type { CrewStatus } from '../../../shared/crew';
 
 // Without GitHub, "in review" means waiting for the user's local merge.
 const LOCAL_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
@@ -49,8 +51,9 @@ export function Board(p: {
   onApprove: () => void;
   onDiscard: () => void;
   onSelect: (id: number) => void;
-  onSetMax: (n: number) => void;
-  onSetDevCommand: (command: string) => void;
+  /** The crew strip: who is doing what right now. */
+  crew: { name: string; status: CrewStatus }[];
+  onCharacter: (name: string) => void;
   proposals: Proposal[];
   onOpenProposal: () => void;
 }) {
@@ -63,26 +66,22 @@ export function Board(p: {
 
   return (
     <div className="board">
-      <div className="board-head">
-        <h1>{p.project.name}</h1>
-        {ready && (
-          <span className="stepper" title="How many dev agents work at the same time">
-            Agents at once
-            <button onClick={() => p.onSetMax(p.project.maxConcurrent - 1)} disabled={p.project.maxConcurrent <= 1} aria-label="Fewer">−</button>
-            <b>{p.project.maxConcurrent}</b>
-            <button onClick={() => p.onSetMax(p.project.maxConcurrent + 1)} disabled={p.project.maxConcurrent >= 8} aria-label="More">+</button>
-          </span>
-        )}
-        <button className="primary" onClick={p.onNewPlan} disabled={!ready}>New plan</button>
+      <div className="page-head">
+        <h1>Board</h1>
+        <span className="note">{p.project.name}{github ? ` · GitHub: ${p.project.githubRepo}` : ''}</span>
+        <span className="grow" />
+        <button className="primary" onClick={p.onNewPlan} disabled={!ready}><Icon name="plus" size={16} /> New plan</button>
       </div>
 
-      {ready && (
-        <label className="app-command" title="How agents start your app; $PORT is replaced by each agent's own port">
-          App command
-          <input defaultValue={p.project.devCommand ?? ''} key={`${p.project.id}-${p.project.devCommand}`} placeholder="e.g. npm run dev -- --port $PORT"
-            onBlur={(e) => e.target.value.trim() !== (p.project.devCommand ?? '') && p.onSetDevCommand(e.target.value)} />
-          {github ? <span className="note">GitHub: {p.project.githubRepo}</span> : <span className="note">No GitHub remote: merges stay on this Mac</span>}
-        </label>
+      {p.crew.length > 0 && (
+        <section className="crew-strip" aria-label="What the crew is doing">
+          {p.crew.map((c) => (
+            <button key={c.name} className="crew-chip" onClick={() => p.onCharacter(c.name)}>
+              <span className="crew-chip-avatar"><Avatar name={c.name} /><span className={`dot ${c.status.state}`} aria-hidden /></span>
+              <span className="crew-chip-text"><b>{c.name}</b><span className="note">{c.status.doing}</span></span>
+            </button>
+          ))}
+        </section>
       )}
 
       {!ready && (

@@ -1,0 +1,24 @@
+/** The app's few icons, as stroke SVGs that take the text colour. */
+const PATHS: Record<string, string> = {
+  board: 'M4 4h5v16H4zM10.5 4h5v11h-5zM17 4h3.5v7H17z',
+  crew: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19c.9-3.2 3.2-5 6-5s5.1 1.8 6 5M16 5a3 3 0 0 1 0 6M18 14c1.6.7 2.6 2.4 3 5',
+  meetings: 'M3 6h12v8H8l-5 4zM15 9h6v8l-3-2.5h-6',
+  memory: 'M5 4h11l3 3v13H5zM9 10h7M9 14h7M9 18h4',
+  activity: 'M3 12h4l3-7 4 14 3-7h4',
+  chat: 'M4 5h16v11H9l-5 4z',
+  bell: 'M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0',
+  settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14.2 3h-4.4l-.4 2.6a7 7 0 0 0-2 1.2l-2.3-.9-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2 1.2l.4 2.6h4.4l.4-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z',
+  terminal: 'M3 4h18v16H3zM7 9l3 3-3 3M12 15h5',
+  plus: 'M12 5v14M5 12h14',
+  chevron: 'm6 9 6 6 6-6',
+  back: 'm15 6-6 6 6 6',
+  close: 'M6 6l12 12M18 6 6 18',
+};
+
+export function Icon({ name, size = 18 }: { name: keyof typeof PATHS | string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}

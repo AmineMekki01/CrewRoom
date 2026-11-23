@@ -63,14 +63,18 @@ function Term({ cwd, ptyId, theme, visible }: { cwd?: string; ptyId?: string; th
   }, [cwd, ptyId]);
 
   useEffect(() => { if (termRef.current) termRef.current.options.theme = TERM_THEME[theme]; }, [theme]);
-  useEffect(() => { if (visible) { fitRef.current(); termRef.current?.focus(); } }, [visible]);
+  // Focus only when it is shown again, not when it first mounts (the app opening with the terminal open).
+  const wasVisible = useRef(visible);
+  useEffect(() => { if (visible) { fitRef.current(); if (!wasVisible.current) termRef.current?.focus(); } wasVisible.current = visible; }, [visible]);
 
   return <div className="terminal-host" ref={host} style={{ display: visible ? 'block' : 'none' }} />;
 }
 
 /** Your shell in the project folder, plus a tab per agent session you took over. */
-export function TerminalPanel({ cwd, theme, takeOvers, onHandBack }: {
+export function TerminalPanel({ cwd, theme, takeOvers, onHandBack, open }: {
   cwd: string | null;
+  /** Shown as a drawer under the main view; kept alive (hidden) when closed, so the shell keeps running. */
+  open: boolean;
   theme: Theme;
   takeOvers: TakeOver[];
   onHandBack: (t: TakeOver) => void;
@@ -96,10 +100,10 @@ export function TerminalPanel({ cwd, theme, takeOvers, onHandBack }: {
     window.addEventListener('mouseup', up);
   };
 
-  if (!cwd) return null;
+  if (!cwd && !takeOvers.length) return null;
   const current = takeOvers.find((t) => t.ptyId === tab);
   return (
-    <div className="terminal" style={{ height }}>
+    <div className="terminal" style={{ height, display: open ? undefined : 'none' }}>
       <div className="terminal-grip" onMouseDown={startDrag} role="separator" aria-label="Resize terminal" />
       {takeOvers.length > 0 && (
         <div className="term-tabs" role="tablist">
@@ -110,8 +114,8 @@ export function TerminalPanel({ cwd, theme, takeOvers, onHandBack }: {
           {current && <button className="primary hand-back" onClick={() => onHandBack(current)}>{current.sessionId != null ? 'Hand back' : 'Done'}</button>}
         </div>
       )}
-      <Term cwd={cwd} theme={theme} visible={tab === 'shell'} />
-      {takeOvers.map((t) => <Term key={t.ptyId} ptyId={t.ptyId} theme={theme} visible={tab === t.ptyId} />)}
+      {cwd && <Term cwd={cwd} theme={theme} visible={open && tab === 'shell'} />}
+      {takeOvers.map((t) => <Term key={t.ptyId} ptyId={t.ptyId} theme={theme} visible={open && tab === t.ptyId} />)}
     </div>
   );
 }

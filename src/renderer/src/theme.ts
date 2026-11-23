@@ -22,6 +22,7 @@ export function useTheme() {
   }, []);
   const theme = resolveTheme(choice, systemDark);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
-  const cycle = () => setChoice((c) => { const n = nextChoice(c); localStorage.setItem(KEY, n); return n; });
-  return { choice, theme, cycle };
+  const set = (c: ThemeChoice) => { localStorage.setItem(KEY, c); setChoice(c); };
+  const cycle = () => set(nextChoice(choice));
+  return { choice, theme, cycle, set };
 }
