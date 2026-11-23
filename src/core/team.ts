@@ -93,7 +93,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** Meetings (spec §26). */
   readonly meetings: Meetings;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number }) {
     super();
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
@@ -1226,10 +1226,10 @@ export class Team extends EventEmitter implements TeamPort {
       const designer = this.designerFor(t);
       if (designer) { this.startDesign(p, t, designer); return; }
     }
-    const used = new Set(tickets.filter((x) => x.port != null && ACTIVE.includes(x.status)).map((x) => (x.port! - PORT_BASE) / PORT_STEP));
+    const used = new Set(tickets.filter((x) => x.port != null && ACTIVE.includes(x.status)).map((x) => (x.port! - (this.o.portBase ?? PORT_BASE)) / PORT_STEP));
     let slot = 0;
     while (used.has(slot) && slot < MAX_SLOTS) slot++;
-    const port = PORT_BASE + slot * PORT_STEP;
+    const port = (this.o.portBase ?? PORT_BASE) + slot * PORT_STEP;
     const branch = `swarm/${t.id}-${slug(t.title)}`;
     const worktree = path.join(this.o.home, 'worktrees', String(p.id), String(t.id));
     try {

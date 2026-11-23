@@ -35,7 +35,7 @@ function build(dbFile: string, home: string, chars: string) {
     },
     sessionSetup: (s) => team.sessionSetup(s),
   });
-  team = new Team(store, mgr, { home, charactersDir: chars, github: fakeGitHub().gh });
+  team = new Team(store, mgr, { portBase: 24100, home, charactersDir: chars, github: fakeGitHub().gh });
   return { store, mgr, team, opened };
 }
 
@@ -95,7 +95,7 @@ test('approve dispatches up to the limit', async () => {
   const devs = devSessions(opened);
   expect(devs).toHaveLength(2);
   expect(devs.every((o) => o.opts.cwd.startsWith(path.join(home, 'worktrees')))).toBe(true);
-  expect(devs.map((o) => o.opts.env!.PORT)).toEqual(['4100', '4110']);
+  expect(devs.map((o) => o.opts.env!.PORT)).toEqual(['24100', '24110']);
   expect(devs[0].opts.env!.CREWROOM_AGENT_BRANCH).toMatch(/^swarm\/\d+-ticket-a$/);
   expect(devs[0].opts.env!.TMPDIR).toBe(path.join(home, 'tmp', String(projectId), devs[0].opts.cwd.split('/').at(-1)!));
   expect(fs.existsSync(devs[0].opts.env!.TMPDIR)).toBe(true);

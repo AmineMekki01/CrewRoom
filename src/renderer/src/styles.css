@@ -396,3 +396,5 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); border-co
 .meeting-outcome .check { display: flex; gap: 8px; align-items: flex-start; }
 .meeting-outcome .check .note { display: block; }
 .meeting-dialog { max-width: 720px; }
+.proof-thumb { position: relative; }
+.proof-repeats { position: absolute; right: 4px; bottom: 4px; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); }
