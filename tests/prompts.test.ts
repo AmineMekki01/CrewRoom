@@ -86,3 +86,26 @@ test('AGENTS.md is included only when there is no CLAUDE.md', async () => {
   fs.writeFileSync(`${dir}/CLAUDE.md`, 'Claude Code loads this itself.');
   expect(readAgentsMd(dir)).toBeUndefined();
 });
+
+test('agents on a ticket know the machine, run tests through run_tests and never leave servers running', () => {
+  for (const role of ['dev', 'reviewer', 'qa', 'designer'] as const) {
+    const p = buildSystemPrompt({ character: ch('Amine'), role, project, ticket, devs: [], roster: [] });
+    expect(p).toContain('## This machine\nmacOS');
+    expect(p).toContain("sed -i ''");
+    expect(p).toContain('Never start servers or long-running processes in your shell');
+  }
+  expect(buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [] })).toContain('run_tests');
+  expect(buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [] })).not.toContain('## This machine');
+});
+
+test('devs find the cause and push back with evidence; reviewers and QA check it and say what they could not verify', () => {
+  const dev = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [] });
+  expect(dev).toContain('first reproduce it or find the cause');
+  expect(dev).toContain("don't change code for it");
+  for (const role of ['reviewer', 'qa'] as const) {
+    const p = buildSystemPrompt({ character: ch('Lea'), role, project, ticket: { ...ticket, notes: 'Kai\'s port error comes from the sandbox, not the config: see run_tests output.' }, devs: [], roster: [] });
+    expect(p).toContain('check the evidence');
+    expect(p).toContain('unverified');
+    expect(p).toContain("## Latest note on this ticket\nKai's port error comes from the sandbox");
+  }
+});

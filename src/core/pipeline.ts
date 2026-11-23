@@ -23,6 +23,8 @@ export interface VerdictInput {
   summary?: string; findings?: Finding[]; questions?: string[];
   /** QA: the test plan's scenarios and their results, and what was skipped. */
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[];
+  /** Spec §28: checks the acceptance criteria need that couldn't be run, even with run_tests, each with why. */
+  unverified?: string[];
 }
 
 /** Spec §21 QA: verdict + count, one line of summary, failures with steps, passes, skipped, proof. */
@@ -40,6 +42,8 @@ export function qaBody(name: string, ok: boolean, summary: string, results: Scen
     ...(proofs.length ? ['', '**Proof**', proofMarkdown(proofs)] : []),
   ].join('\n');
 }
+
+const unverifiedText = (u?: string[]) => (u?.length ? `\n\n**Couldn't verify**\n${u.map((x) => `- ${x}`).join('\n')}` : '');
 
 const SEVERITY: Record<Finding['severity'], string> = { blocking: 'Blocking', should_fix: 'Should fix', nit: 'Nit' };
 const findingLine = (f: Finding) => `**${SEVERITY[f.severity]}**${f.file ? ` · ${f.file}${f.line ? `:${f.line}` : ''}` : ''} — ${f.text}`;
@@ -131,15 +135,15 @@ export class Pipeline {
     const notes = structured ? v.summary ?? '' : v.notes ?? '';
     const postFailed = (e: unknown) => team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` });
     if (structured) {
-      const body = reviewBody(from.character, ok, notes, findings, v.questions) + (published.length ? `\n\n**Proof**\n${proofMarkdown(published)}` : '');
+      const body = reviewBody(from.character, ok, notes, findings, v.questions) + unverifiedText(v.unverified) + (published.length ? `\n\n**Proof**\n${proofMarkdown(published)}` : '');
       const comments = findings.filter((f) => f.file && f.line).map((f) => ({ path: f.file!, line: f.line!, body: `**${SEVERITY[f.severity]}**: ${f.text}` }));
       // A line outside the diff makes GitHub reject the whole review (422): post the same text as a plain comment.
       await team.github.review(p.path, p.githubRepo!, t.pr!, { body, comments })
         .catch(() => team.github.comment(p.path, t.pr!, body)).catch(postFailed);
     } else {
-      await team.github.comment(p.path, t.pr!, verdictComment(step, from.character, { ...v, ok, notes })).catch(postFailed);
+      await team.github.comment(p.path, t.pr!, verdictComment(step, from.character, { ...v, ok, notes }) + unverifiedText(v.unverified)).catch(postFailed);
     }
-    const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published,
+    const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published, unverified: v.unverified,
       ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}) };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
@@ -147,8 +151,10 @@ export class Pipeline {
       const forDev = structured ? findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n') || notes : notes;
       return this.fail(updated, from.character, step, forDev);
     }
-    if (step === 'review') return this.afterReview(updated, p);
-    return this.ready(updated, p);
+    if (step !== 'review') return this.ready(updated, p);
+    const next = await this.afterReview(updated, p);
+    this.unverifiedAlert(t, from.character, v.unverified); // the ready line repeats it, since ready clears the ticket's items
+    return next;
   }
 
   private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[]): Promise<Ticket> {
@@ -156,11 +162,11 @@ export class Pipeline {
     const results = v.results ?? [];
     const ok = v.ok !== false && results.every((r) => r.ok);
     const summary = v.summary ?? v.notes ?? '';
-    const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs);
+    const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs) + unverifiedText(v.unverified);
     await team.github.comment(p.path, t.pr!, body).catch((e) =>
       team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` }));
     const scenarios = { passed: results.filter((r) => r.ok).length, total: results.length };
-    const record: Verdict = { by: from.character, step: 'qa', ok, notes: summary, scenarios, at: Date.now(), summary, results, skipped: v.skipped ?? [], proof: proofs };
+    const record: Verdict = { by: from.character, step: 'qa', ok, notes: summary, scenarios, at: Date.now(), summary, results, skipped: v.skipped ?? [], proof: proofs, unverified: v.unverified };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
     team.apps.stop(`${t.id}-qa`);
@@ -361,6 +367,13 @@ export class Pipeline {
     return team.store.getTicket(t.id)!;
   }
 
+  /** An approval that leaves required checks unrun: the user decides whether that's enough. */
+  private unverifiedAlert(t: Ticket, by: string, unverified?: string[]): void {
+    if (!unverified?.length) return;
+    this.team.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id,
+      text: `${by} approved #${t.id} but couldn't verify: ${unverified.join('; ')}. Check it yourself before merging, or ask for it to be fixed.` });
+  }
+
   private ready(t: Ticket, p: Project): Ticket {
     const { team } = this;
     const updated = team.store.updateTicket(t.id, { status: 'ready_to_merge' });
@@ -371,6 +384,8 @@ export class Pipeline {
     const parts = [`built by ${t.assignee}`];
     if (review) parts.push(`reviewed by ${review.by} ✅`);
     if (qa) parts.push(`QA by ${qa.by} ✅${scenarioText(qa.scenarios)}`);
+    const unverified = [review, qa].flatMap((v) => (v?.unverified ?? []).map((u) => `${u} (${v!.by})`));
+    if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
     const dev = team.store.sessionForTicket(t.id);
     team.addItem({ projectId: p.id, kind: 'review', ticketId: t.id, sessionIds: dev ? [dev.id] : [],
       text: `PR #${t.pr} "${t.title}" ready: ${parts.join(' · ')}` });

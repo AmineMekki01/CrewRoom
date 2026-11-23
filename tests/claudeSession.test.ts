@@ -142,3 +142,34 @@ test('preCheck denies without asking', async () => {
 test('agent commits and PRs carry no tool attribution', () => {
   expect(make().q.calls[0].options.settings).toEqual({ attribution: { commit: '', pr: '' } });
 });
+
+test("shell commands in a sandbox with no escape are allowed without asking; Crewroom's checks still run first", async () => {
+  const onPermission = vi.fn(async () => 'deny' as const);
+  const strict = { enabled: true, allowUnsandboxedCommands: false } as any;
+  const signal = new AbortController().signal;
+  const can = make({ onPermission, sandbox: strict, preCheck: (t, i) => (String(i.command).includes('push') ? 'no pushing' : null) }).q.calls[0].options.canUseTool;
+  expect(await can('Bash', { command: "cat > a.js <<'EOF'\nx\nEOF" }, { signal })).toMatchObject({ behavior: 'allow' });
+  expect(await can('Bash', { command: 'git push' }, { signal })).toEqual({ behavior: 'deny', message: 'no pushing' });
+  expect(onPermission).not.toHaveBeenCalled();
+  // Anything else, or a sandbox that could be escaped, still asks the user.
+  expect((await can('SandboxNetworkAccess', { host: 'example.com' }, { signal })).behavior).toBe('deny');
+  const loose = make({ onPermission, sandbox: { enabled: true } as any }).q.calls[0].options.canUseTool;
+  expect((await loose('Bash', { command: 'ls' }, { signal })).behavior).toBe('deny');
+  expect(onPermission).toHaveBeenCalledTimes(2);
+});
+
+test("shell commands still ask when the user's own rules want a prompt, or their settings take commands out of the sandbox", async () => {
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const signal = new AbortController().signal;
+  const strict = { enabled: true, allowUnsandboxedCommands: false } as any;
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-'));
+  const excluding = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-'));
+  fs.writeFileSync(path.join(excluding, 'settings.json'), JSON.stringify({ sandbox: { excludedCommands: ['docker:*'] } }));
+  const onPermission = vi.fn(async () => 'deny' as const);
+  const can = make({ onPermission, sandbox: strict, configDir: plain }).q.calls[0].options.canUseTool;
+  expect((await can('Bash', { command: 'ls' }, { signal, matchedAskRule: { source: 'userSettings', toolName: 'Bash' } })).behavior).toBe('deny');
+  expect((await can('Bash', { command: 'ls' }, { signal })).behavior).toBe('allow');
+  const ex = make({ onPermission, sandbox: strict, configDir: excluding }).q.calls[0].options.canUseTool;
+  expect((await ex('Bash', { command: 'docker ps' }, { signal })).behavior).toBe('deny');
+  expect(onPermission).toHaveBeenCalledTimes(2);
+});

@@ -146,6 +146,12 @@ right place. Agent chat never notifies.
   want to change something they're building, they pass it to that work. One chat per day; the next day's starts
   with the end of the last. What you tell them there feeds the crew's memory.
 
+**Running tests.** Agents' shells are sandboxed and can't open ports or launch browsers, so devs, reviewers and QA
+run package.json scripts (tests, e2e, builds) with `run_tests`: Crewroom runs them in the app sandbox, where browsers
+and dev servers work, and returns the result. A server an agent left running on its ticket's port is stopped before
+the app or tests start. Reviewers and QA list checks they couldn't run as *unverified*: shown on the PR, in the Inbox,
+and on the ready-to-merge line. Sandboxed shell commands don't ask you for permission.
+
 **The designer.** Give a character the `designer` role (product owner and UX/UI). The lead then marks tickets that
 change what users see as *needs design* (you can switch it on a planned ticket). Before the dev starts, the designer
 writes a brief into the ticket: who it's for, layout, states (empty, loading, error, long text, small screen), exact
