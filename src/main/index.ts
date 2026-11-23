@@ -98,7 +98,7 @@ function setup(): SessionManager {
   const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
   void team.refreshProjects().catch((e) => console.error('project check failed:', e)).then(pollGitHub);
   setInterval(pollGitHub, 60_000);
-  app.on('before-quit', () => { team.apps.stopAll(); crewMcp.stop(); });
+  app.on('before-quit', () => { team.apps.stopAll(); crewMcp.stop(); void team.learnFromChats(); });
   for (const p of store.listProjects()) {
     if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
     void crewReady.then(() => team.tick(p.id));

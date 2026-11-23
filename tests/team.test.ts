@@ -568,3 +568,20 @@ describe('Team chat and chats', () => {
     expect(c.store.openInbox(c.projectId).some((i) => i.text.startsWith("Amine's session can't open:"))).toBe(true);
   });
 });
+
+test('a quiet chat teaches the crew, only once per part', async () => {
+  const c = await crew();
+  (c.team as any).chatQuietMs = 30;
+  c.complete.mockResolvedValue(JSON.stringify({ ops: [{ op: 'add', scope: 'user', kind: 'preference', text: 'x', quote: 'never add new dependencies without asking' }] }));
+  await c.team.userMessage(c.projectId, 'Amine', 'Please never add new dependencies without asking me.', 'nudge');
+  const f = c.opened.find((o) => o.opts.systemPromptAppend.includes('## Your work'))!;
+  f.opts.onEvent({ kind: 'assistant_text', text: 'Understood.' });
+  f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
+  await vi.waitFor(() => expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'user' })).toHaveLength(1));
+  expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'user' })[0].text).toBe('never add new dependencies without asking');
+  expect(c.complete.mock.calls[0][0]).toContain('A conversation with the user');
+  const chat = c.store.listSessions(c.projectId).find((s) => s.role === 'chat')!;
+  expect(await c.team.learnFromChat(chat.id)).toEqual([]);
+  expect(c.complete).toHaveBeenCalledTimes(1);
+  expect(c.store.openInbox(c.projectId).some((i) => i.kind === 'memory' && i.text === 'The crew learned 1 thing from your chat with Amine')).toBe(true);
+});

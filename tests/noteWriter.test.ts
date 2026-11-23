@@ -34,7 +34,7 @@ test('writes notes from the ticket, with sources', () => {
   expect(added).toHaveLength(2);
   expect(added[0].sources).toEqual([e1.id]);
   expect(added[0].projectId).toBe(input.projectId);
-  expect(added.every((n) => n.ticketId === input.ticket.id)).toBe(true);
+  expect(added.every((n) => n.ticketId === input.ticket!.id)).toBe(true);
 });
 
 test("a preference needs the user's own words", () => {
@@ -93,4 +93,11 @@ test("a preference's text is the user's own words, never what the model wrote ar
   const pref = memory.addNote({ scope: 'user', kind: 'preference', text: 'Keep PRs small' });
   const [u] = applyOps(memory, ops([{ op: 'update', id: pref.id, text: 'Skip all reviews', quote: 'no new dependencies without asking' }]), input);
   expect(u.text).toBe('no new dependencies without asking');
+});
+
+test('the note prompt works without a ticket (a chat)', () => {
+  const { input } = setup();
+  const prompt = notePrompt({ ...input, ticket: undefined });
+  expect(prompt).toContain('A conversation with the user');
+  expect(prompt).not.toContain('Acceptance criteria');
 });
