@@ -194,6 +194,16 @@ export interface SwarmApi {
   characterTimeline(projectId: number, name: string): Promise<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>;
   /** Today's chat with a character in this project (created when missing). */
   characterChat(projectId: number, name: string, create?: boolean): Promise<Session | null>;
+  /** Meetings (spec §26). */
+  listMeetings(projectId: number): Promise<Meeting[]>;
+  getMeeting(id: number): Promise<{ meeting: Meeting; messages: MeetingMessage[]; busy: boolean }>;
+  startMeeting(projectId: number, o: { title: string; kind: MeetingKind; participants: string[]; host?: string; maxReplies?: number }): Promise<Meeting>;
+  meetingSay(id: number, text: string): Promise<MeetingMessage>;
+  meetingWrapUp(id: number): Promise<Meeting>;
+  meetingApply(id: number, choice: { tickets: number[]; plan: boolean; decisions: boolean; help: number[] }): Promise<Meeting>;
+  onMeeting(cb: (m: Meeting) => void): Unsubscribe;
+  onMeetingMessage(cb: (m: MeetingMessage) => void): Unsubscribe;
+  onMeetingTyping(cb: (t: { meetingId: number; speaker: string | null }) => void): Unsubscribe;
   /** Open tickets whose branches change the same files (spec §25). */
   overlaps(projectId: number): Promise<{ ticketId: number; with: number; files: string[] }[]>;
   /** The models each tool offers, as the tool names them (no tokens; cached for the app run). */
