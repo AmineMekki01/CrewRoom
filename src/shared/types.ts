@@ -14,19 +14,19 @@ export type SwarmEvent =
 export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null }
 
 export type TicketStatus =
-  | 'planned' | 'approved' | 'in_progress' | 'changes_needed' | 'in_review' | 'in_qa' | 'ready_to_merge' | 'merged' | 'blocked';
+  | 'planned' | 'approved' | 'in_design' | 'in_progress' | 'changes_needed' | 'in_review' | 'in_design_check' | 'in_qa' | 'ready_to_merge' | 'merged' | 'blocked';
 
 /** A reviewer's or QA's verdict on a ticket's PR. */
 export interface Finding { severity: 'blocking' | 'should_fix' | 'nit'; file?: string; line?: number; text: string }
 export interface ProofLink { name: string; kind: 'image' | 'video'; local: string; url: string | null }
 export interface ScenarioResult { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }
 export interface Verdict {
-  by: string; step: 'review' | 'qa'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
+  by: string; step: 'review' | 'qa' | 'design'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
   summary?: string; findings?: Finding[]; questions?: string[];
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
 }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
-export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'chat' | 'meeting';
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'designer' | 'chat' | 'meeting';
 
 export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
 
@@ -69,10 +69,14 @@ export interface Ticket {
   updatedAt: number;
   /** Where a planned ticket came from: the lead's plan, or a chat (spec §25). */
   origin: 'plan' | 'chat' | 'meeting';
+  /** Spec §27: changes what users see, so the designer writes a brief before the build and checks it after review. */
+  needsDesign: boolean;
+  designer: string | null;
+  designBrief: string | null;
 }
 
 /** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
-export interface TicketDraft { key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string }
+export interface TicketDraft { key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean }
 
 export type SessionStatus = 'running' | 'waiting' | 'idle' | 'error' | 'stopped';
 

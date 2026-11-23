@@ -42,6 +42,7 @@ const draftShape = z.object({
   acceptance: z.array(z.string()).describe('Checkable acceptance criteria'),
   dependsOn: z.array(z.string()).describe('Keys of tickets that must be merged first'),
   assignee: z.string().describe('Name of the dev to build it'),
+  needsDesign: z.boolean().optional().describe('True when it adds or changes what users see (screens, flows, wording): the designer writes a brief first and checks the result'),
 });
 
 export const shapes = {
