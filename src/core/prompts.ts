@@ -192,6 +192,7 @@ export function buildSystemPrompt(o: PromptInput): string {
     parts.push(
       `## Your ticket #${t.id}: ${t.title}\nBranch: ${t.branch ?? '(not created yet)'}${t.port ? ` · your ports: PORT=${t.port} and SWARM_PORT_1..9` : ''}\n\n${t.spec}\n\nAcceptance criteria:\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}`,
     );
+    if (t.designBrief) parts.push(`## Design brief (by ${t.designer ?? 'the designer'})\n${t.designBrief}`);
     if (o.scratchDir) {
       parts.push(`## Scratch folder\nFor throwaway checks and harnesses, use ${o.scratchDir} (write this full path, not $TMPDIR). It is outside the repo, so nothing there ends up in your commit.`);
     }

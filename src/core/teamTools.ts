@@ -16,6 +16,7 @@ export interface TeamPort {
   askHuman(projectId: number, sessionId: number, from: string, text: string, options?: string[]): number;
   proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal;
   submitVerdict(ctx: ToolCtx, v: VerdictInput): Promise<Ticket>;
+  submitDesignBrief(ctx: ToolCtx, brief: string): Ticket;
   /** Starts the caller's app on its port; resolves with the URL. */
   startApp(ctx: ToolCtx): Promise<string>;
   stopApp(ctx: ToolCtx): void;
@@ -47,6 +48,7 @@ const draftShape = z.object({
 
 export const shapes = {
   create_tickets: { tickets: z.array(draftShape) },
+  submit_design_brief: { brief: z.string().describe('Who it is for and the job it does; layout; states (empty, loading, error, long text, small screen); exact wording; how it fits the existing look') },
   list_tickets: {},
   get_ticket: { id: z.number() },
   update_ticket: {
@@ -120,6 +122,7 @@ export const shapes = {
 
 export const describe: Record<keyof typeof shapes, string> = {
   create_tickets: 'Lead only: propose the whole ticket plan at once. The user reviews and approves it before work starts.',
+  submit_design_brief: 'Designer only, while a ticket is in design: the brief the dev builds from. Once.',
   list_tickets: 'List the project tickets with status and assignee.',
   get_ticket: 'Read one ticket in full.',
   update_ticket: 'Set your own ticket to in_review (work committed and tested) or blocked (say why in notes).',
@@ -144,7 +147,7 @@ export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
 
 const ticketLine = (t: Ticket) => `#${t.id} [${t.status}] ${t.title} — ${t.assignee}${t.dependsOn.length ? ` (needs ${t.dependsOn.map((d) => `#${d}`).join(', ')})` : ''}`;
 const ticketText = (t: Ticket) =>
-  `${ticketLine(t)}\n\n${t.spec}\n\nAcceptance criteria:\n${t.acceptance.map((a) => `- ${a}`).join('\n')}${t.notes ? `\n\nNotes: ${t.notes}` : ''}`;
+  `${ticketLine(t)}\n\n${t.spec}\n\nAcceptance criteria:\n${t.acceptance.map((a) => `- ${a}`).join('\n')}${t.designBrief ? `\n\nDesign brief (${t.designer}):\n${t.designBrief}` : ''}${t.notes ? `\n\nNotes: ${t.notes}` : ''}`;
 
 type Handler = (ctx: ToolCtx, args: any) => Promise<string>;
 
@@ -157,6 +160,14 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     if (wrong.length) return `Error: ${wrong.map((t) => t.assignee).join(', ')} can't take dev tickets. Assign to one of: ${devs.join(', ')}.`;
     const made = ctx.team.proposePlan(ctx.projectId, ctx.sessionId, tickets);
     return `Proposed ${made.length} ticket${made.length === 1 ? '' : 's'}. The user will review and approve the plan.\n${made.map(ticketLine).join('\n')}`;
+  },
+  async submit_design_brief(ctx, { brief }: { brief: string }) {
+    try {
+      ctx.team.submitDesignBrief(ctx, brief);
+      return 'Your brief is on the ticket; the dev builds from it. You check the result after the code review.';
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
   },
   async list_tickets(ctx) {
     const all = ctx.team.store.listTickets(ctx.projectId);

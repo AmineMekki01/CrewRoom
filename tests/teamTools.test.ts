@@ -22,6 +22,7 @@ function setup(over: Partial<TeamPort> = {}) {
     askHuman: () => 1,
     proposeFeatures: () => ({}) as any,
     submitVerdict: async () => ({}) as any,
+    submitDesignBrief: () => ({}) as any,
     startApp: async () => 'http://localhost:4100',
     stopApp: () => undefined,
     appLogs: () => '',
