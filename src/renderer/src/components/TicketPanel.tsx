@@ -23,13 +23,13 @@ export function TicketPanel(p: {
   onClose: () => void;
 }) {
   const t = p.ticket;
-  const [draft, setDraft] = useState({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee });
-  useEffect(() => setDraft({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee }), [t]);
+  const [draft, setDraft] = useState({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign });
+  useEffect(() => setDraft({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign }), [t]);
   const devs = p.characters.filter((c) => c.roles.includes('dev') && !c.unsupported);
   const [retryNote, setRetryNote] = useState('');
   const [proof, setProof] = useState<{ folder: string; proofs: ProofLink[] }[]>([]);
   useEffect(() => { swarm.ticketProof(t.id).then(setProof); }, [t.id, t.status, t.verdicts.length]);
-  const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee;
+  const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee || draft.needsDesign !== t.needsDesign;
 
   return (
     <aside className="ticket-panel">
@@ -55,13 +55,13 @@ export function TicketPanel(p: {
           </label>
           {p.characters.some((c) => c.roles.includes('designer') && !c.unsupported) && (
             <label className="check">
-              <input type="checkbox" checked={t.needsDesign} onChange={(e) => p.onSave({ needsDesign: e.target.checked })} />
+              <input type="checkbox" checked={draft.needsDesign} onChange={(e) => setDraft({ ...draft, needsDesign: e.target.checked })} />
               <span>Needs design <span className="note">(changes what users see: the designer writes a brief first and checks the result)</span></span>
             </label>
           )}
           <div className="row-actions">
             <button className="primary" disabled={!changed || !draft.title.trim()} onClick={() => p.onSave({
-              title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee,
+              title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee, needsDesign: draft.needsDesign,
               acceptance: draft.acceptance.split('\n').map((x) => x.trim()).filter(Boolean),
             })}>Save</button>
             <button onClick={p.onDelete}>Delete ticket</button>

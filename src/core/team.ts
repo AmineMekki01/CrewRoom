@@ -1071,7 +1071,11 @@ export class Team extends EventEmitter implements TeamPort {
   private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
     // Never a chat: only the user talks there (spec §25), so teammates and the loop guard reach work sessions.
     const mine = this.store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.role !== 'meeting');
-    return mine.find((s) => ticketId != null && s.ticketId === ticketId) ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
+    // On a ticket, the session for its current stage: someone who both designs and builds gets messages in their dev work.
+    const status = ticketId != null ? this.store.getTicket(ticketId)?.status : undefined;
+    const designing = status === 'in_design' || status === 'in_design_check';
+    const onTicket = mine.filter((s) => ticketId != null && s.ticketId === ticketId);
+    return onTicket.find((s) => (s.role === 'designer') === designing) ?? onTicket[0] ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
   }
 
   private hasActiveWork(s: Session): boolean {
@@ -1212,7 +1216,9 @@ export class Team extends EventEmitter implements TeamPort {
     const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
     if (t.designer && designers.includes(t.designer)) return t.designer;
     const load = (n: string) => this.store.listTickets(t.projectId).filter((x) => x.designer === n && x.status !== 'merged').length;
-    return designers.sort((a, b) => load(a) - load(b) || a.localeCompare(b))[0] ?? null;
+    // Someone other than the dev when possible: a second pair of eyes, and the dev's own messages stay with their work.
+    const others = designers.filter((n) => n !== t.assignee);
+    return (others.length ? others : designers).sort((a, b) => load(a) - load(b) || a.localeCompare(b))[0] ?? null;
   }
 
   private startDesign(p: Project, t: Ticket, designer: string): void {
