@@ -163,3 +163,44 @@ test('each console error comes with the browser steps that led to it', async () 
     after: ['typed "Milk" into quick add input and submitted', "ran in the page: () => {localStorage.setItem('@morrow/notes-v2', JSON.stringify([{id:'healthy',content:'x'}])); return 1}", 'opened http://localhost:4105'],
   }]);
 });
+
+describe('error steps: review fixes', () => {
+  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
+  const ev = (id: number, event: any) => ({ id, sessionId: 1, ts: id, event });
+  const call = (id: number, name: string, input: any) => ev(id, { kind: 'tool_call', toolUseId: `t${id}`, name: `mcp__playwright__browser_${name}`, input });
+  const result = (id: number, of: number, text: string) => ev(id, { kind: 'tool_result', toolUseId: `t${of}`, isError: false, text });
+
+  test('each error is tied to the action whose line range holds it, not the first action that logged anything', async () => {
+    const { consoleErrorsWithSteps } = await import('../src/core/evidence');
+    const d = dir();
+    fs.writeFileSync(path.join(d, 'console-A.log'), '[ 1ms] [INFO] Download the React DevTools\n[ 9ms] TypeError: x is undefined\n[ 9ms] [ERROR] The above error occurred in the <List> component:\n');
+    const events = [
+      call(1, 'navigate', { url: 'http://localhost:4105' }), result(2, 1, '### Events\n- New console entries: ../console-A.log#L1'),
+      call(3, 'click', { element: 'Delete button' }), result(4, 3, '### Events\n- New console entries: ../console-A.log#L2-L3'),
+    ];
+    expect(consoleErrorsWithSteps(d, events as any)).toEqual([{
+      errors: ['TypeError: x is undefined', '[ERROR] The above error occurred in the <List> component:'],
+      after: ['opened http://localhost:4105', 'clicked Delete button'],
+    }]);
+  });
+
+  test('a group lists at most 5 errors, missing input never crashes, and secrets stay hidden', async () => {
+    const { consoleErrorsWithSteps } = await import('../src/core/evidence');
+    const d = dir();
+    fs.writeFileSync(path.join(d, 'console-B.log'), Array.from({ length: 8 }, (_, i) => `[ 1ms] Error: item ${i} not found`).join('\n'));
+    const events = [
+      call(1, 'navigate_back', null),
+      call(2, 'type', { element: 'Password field', text: 'hunter2' }),
+      call(3, 'navigate', { url: 'http://localhost:4105/login?token=abc123' }), result(4, 3, 'New console entries: ../console-B.log#L1-L8'),
+    ];
+    const [g] = consoleErrorsWithSteps(d, events as any);
+    expect(g.errors).toEqual(['Error: item 0 not found', 'Error: item 1 not found', 'Error: item 2 not found', 'Error: item 3 not found', 'Error: item 4 not found', '(+3 more)']);
+    expect(g.after).toEqual(['went back', 'typed (hidden) into Password field', 'opened http://localhost:4105/login']);
+  });
+
+  test('on the PR, errors and steps are code, so tags, @names and markdown show as written', async () => {
+    const { consoleErrorLines } = await import('../src/core/evidence');
+    const md = consoleErrorLines([{ errors: ['[ERROR] The above error occurred in the <NoteCard> component:'], after: ["ran in the page: localStorage.getItem('@morrow/notes-v2') `x`"] }], 'Kai', { markdown: true });
+    expect(md).toBe("- `[ERROR] The above error occurred in the <NoteCard> component:`\n  Right after Kai: 1) `` ran in the page: localStorage.getItem('@morrow/notes-v2') `x` ``");
+  });
+});

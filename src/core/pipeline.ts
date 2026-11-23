@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
 import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from './evidence';
 import type { Team } from './team';
-import type { Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
+import type { ConsoleError, Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -134,9 +134,8 @@ export class Pipeline {
       repo: p.githubRepo!, ticketId: t.id, round: t.round, role: step, proofs }));
     // Spec §29: errors the app logged while QA used it are reported whatever QA concluded, in either verdict form.
     const errors = step === 'qa' ? consoleErrorsWithSteps(evidenceDir(this.o.home, t, 'qa'), team.store.listEvents(from.sessionId)) : [];
-    const errorLines = consoleErrorLines(errors, from.character);
-    const errorsText = errors.length ? `\n\n**Errors in the app's console during QA**\n${errorLines}` : '';
-    const forDevErrors = errors.length ? `\nErrors in the app's console during QA:\n${errorLines}` : '';
+    const errorsText = errors.length ? `\n\n**Errors in the app's console during QA**\n${consoleErrorLines(errors, from.character, { markdown: true })}` : '';
+    const forDevErrors = errors.length ? `\nErrors in the app's console during QA:\n${consoleErrorLines(errors, from.character)}` : '';
     if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published, errors, errorsText, forDevErrors);
     const structured = step === 'review' && (v.summary != null || v.findings != null);
     const findings = v.findings ?? [];
@@ -166,7 +165,7 @@ export class Pipeline {
     return next;
   }
 
-  private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[], errors: Verdict['consoleErrors'] & object, errorsText: string, forDevErrors: string): Promise<Ticket> {
+  private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[], errors: ConsoleError[], errorsText: string, forDevErrors: string): Promise<Ticket> {
     const { team } = this;
     const results = v.results ?? [];
     const ok = v.ok !== false && results.every((r) => r.ok);
@@ -396,7 +395,7 @@ export class Pipeline {
     const unverified = [review, qa].flatMap((v) => (v?.unverified ?? []).map((u) => `${u} (${v!.by})`));
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
     // Older verdicts stored plain strings.
-    const errs = (qa?.consoleErrors ?? []).map((e) => (typeof e === 'string' ? { errors: [e], after: [] as string[] } : e));
+    const errs = (qa?.consoleErrors ?? []).map((e): ConsoleError => (typeof e === 'string' ? { errors: [e], after: [] } : e));
     if (errs.length) {
       const first = errs[0];
       parts.push(`⚠ the app logged errors during QA: ${first.errors[0]}${first.after.length ? ` (right after: ${first.after.at(-1)})` : ''}${errs.length > 1 ? ` and ${errs.length - 1} more (on the PR)` : ''}`);

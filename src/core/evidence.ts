@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { StoredEvent, Ticket } from '../shared/types';
+import type { ConsoleError, StoredEvent, Ticket } from '../shared/types';
 
 export type ProofRole = 'dev' | 'review' | 'qa';
 export interface Proof { name: string; kind: 'image' | 'video'; local: string; url: string | null; repeats?: number }
@@ -38,74 +38,109 @@ export function listProof(dir: string): Proof[] {
   return out;
 }
 
-/** The errors in one of Playwright's saved console logs. */
-function errorsIn(file: string): string[] {
-  const found = fs.readFileSync(file, 'utf8').split('\n')
-    .map((l) => l.replace(/^\[\s*\d+ms\]\s*/, ''))
-    .filter((l) => l.startsWith('[ERROR]') || /^(Uncaught |Unhandled |\w*Error\b:)/.test(l))
+/** The errors in one of Playwright's saved console logs, with their line numbers (1-based). */
+function errorsIn(file: string): { line: number; text: string }[] {
+  return fs.readFileSync(file, 'utf8').split('\n')
+    .map((l, i) => ({ line: i + 1, text: l.replace(/^\[\s*\d+ms\]\s*/, '') }))
+    .filter((e) => e.text.startsWith('[ERROR]') || /^(Uncaught |Unhandled |\w*Error\b:)/.test(e.text))
     // A failed request (a missing favicon, an expected 401) is the browser's note, not an error in the app.
-    .filter((l) => !l.startsWith('[ERROR] Failed to load resource'))
-    .map((l) => l.slice(0, 200));
-  return [...new Set(found)];
+    .filter((e) => !e.text.startsWith('[ERROR] Failed to load resource'))
+    .map((e) => ({ ...e, text: e.text.slice(0, 200) }));
 }
 
 const consoleLogs = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^console-.*\.log$/.test(f)).sort() : []);
 
 /** Errors the app logged in the browser console during a session (Playwright's saved console logs), deduplicated. */
 export function consoleErrors(dir: string, max = 5): string[] {
-  return [...new Set(consoleLogs(dir).flatMap((f) => errorsIn(path.join(dir, f))))].slice(0, max);
+  return [...new Set(consoleLogs(dir).flatMap((f) => errorsIn(path.join(dir, f)).map((e) => e.text)))].slice(0, max);
 }
 
-export interface ConsoleError { errors: string[]; after: string[] }
+export type { ConsoleError } from '../shared/types';
 
-const BROWSER_ACTION = /^mcp__playwright__browser_(navigate|navigate_back|click|type|fill_form|press_key|select_option|handle_dialog|evaluate|hover|drag|file_upload|run_code)$/;
+const BROWSER_ACTION = /^mcp__playwright__browser_(navigate|navigate_back|navigate_forward|reload|click|type|press_sequentially|fill_form|press_key|select_option|check|uncheck|handle_dialog|evaluate|hover|drag|drop|file_upload)$/;
 const cut = (s: string, n: number) => { const one = s.replace(/\s*\n\s*/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
+const SECRET = /pass|secret|token|key|otp|card|cvv|pin\b/i;
+const MAX_PER_GROUP = 5;
 
-/** One browser action in plain words. */
-function stepText(name: string, i: Record<string, unknown>): string {
-  const el = String(i.element ?? i.ref ?? i.target ?? 'an element');
+/** One browser action in plain words. What's typed into secret-looking fields and URL queries is left out. */
+function stepText(name: string, input: unknown): string {
+  const i = (input ?? {}) as Record<string, unknown>;
+  const el = String(i.element ?? 'an element');
+  const str = (v: unknown) => String(v ?? '');
   switch (name.replace('mcp__playwright__browser_', '')) {
-    case 'navigate': return `opened ${i.url}`;
+    case 'navigate': return `opened ${str(i.url).split(/[?#]/)[0]}`;
     case 'navigate_back': return 'went back';
+    case 'navigate_forward': return 'went forward';
+    case 'reload': return 'reloaded the page';
     case 'click': return `clicked ${el}`;
-    case 'type': return `typed "${cut(String(i.text ?? ''), 60)}" into ${el}${i.submit ? ' and submitted' : ''}`;
-    case 'press_key': return `pressed ${i.key}`;
-    case 'select_option': return `chose ${JSON.stringify(i.values)} in ${el}`;
+    case 'type': case 'press_sequentially':
+      return SECRET.test(el) ? `typed (hidden) into ${el}` : `typed "${cut(str(i.text), 60)}" into ${el}${i.submit ? ' and submitted' : ''}`;
+    case 'press_key': return `pressed ${str(i.key)}`;
+    case 'select_option': return `chose ${JSON.stringify(i.values ?? '')} in ${el}`;
+    case 'check': return `checked ${el}`;
+    case 'uncheck': return `unchecked ${el}`;
     case 'handle_dialog': return `${i.accept ? 'accepted' : 'dismissed'} a dialog`;
-    case 'evaluate': return `ran in the page: ${cut(String(i.function ?? ''), 160)}`;
+    case 'evaluate': return `ran in the page: ${cut(str(i.function), 160)}`;
     case 'hover': return `hovered ${el}`;
     case 'fill_form': return 'filled a form';
+    case 'drag': case 'drop': return 'dragged an element';
+    case 'file_upload': return 'uploaded a file';
     default: return name.replace('mcp__playwright__browser_', '');
   }
 }
 
 /**
- * Spec §29: each group of console errors with the browser steps that led to it. Playwright names, in each action's
- * result, the console log that action produced: the steps are that action and the two before it.
+ * Spec §29: each group of console errors with the browser steps that led to it. Playwright keeps one console log per
+ * page and names, in each action's result, the lines that action added ("console-X.log#L2-L5"): an error belongs to
+ * the action whose range holds its line. The steps are that action and the two browser actions before it.
  */
 export function consoleErrorsWithSteps(dir: string, events: StoredEvent[], max = 5): ConsoleError[] {
+  const ranges: { file: string; from: number; to: number; toolUseId: string }[] = [];
+  for (const e of events) {
+    if (e.event.kind !== 'tool_result' || !e.event.text.includes('New console entries:')) continue;
+    for (const m of e.event.text.matchAll(/(console-[^\s/)#]+\.log)#L(\d+)(?:-L(\d+))?/g)) {
+      ranges.push({ file: m[1], from: Number(m[2]), to: Number(m[3] ?? m[2]), toolUseId: e.event.toolUseId });
+    }
+  }
+  const stepsFor = (toolUseId: string | undefined) => {
+    const at = toolUseId ? events.findIndex((e) => e.event.kind === 'tool_call' && e.event.toolUseId === toolUseId) : -1;
+    return at < 0 ? [] : events.slice(0, at + 1)
+      .filter((e) => e.event.kind === 'tool_call' && BROWSER_ACTION.test(e.event.name))
+      .slice(-3).map((e) => (e.event.kind === 'tool_call' ? stepText(e.event.name, e.event.input) : ''));
+  };
   const out: ConsoleError[] = [];
   const seen = new Set<string>();
   for (const f of consoleLogs(dir)) {
-    const errors = errorsIn(path.join(dir, f));
-    const key = errors.join('\n');
-    if (!errors.length || seen.has(key)) continue;
-    seen.add(key);
-    const result = events.find((e) => e.event.kind === 'tool_result' && e.event.text.includes(f));
-    const at = result && result.event.kind === 'tool_result'
-      ? events.findIndex((e) => e.event.kind === 'tool_call' && e.event.toolUseId === (result.event as { toolUseId: string }).toolUseId) : -1;
-    const after = at < 0 ? [] : events.slice(0, at + 1)
-      .filter((e) => e.event.kind === 'tool_call' && BROWSER_ACTION.test(e.event.name))
-      .slice(-3).map((e) => (e.event.kind === 'tool_call' ? stepText(e.event.name, e.event.input as Record<string, unknown>) : ''));
-    out.push({ errors, after });
-    if (out.length >= max) break;
+    // Errors grouped by the action that produced them; any no action claims form one group without steps.
+    const groups = new Map<string | undefined, string[]>();
+    for (const err of errorsIn(path.join(dir, f))) {
+      const owner = ranges.find((r) => r.file === f && err.line >= r.from && err.line <= r.to)?.toolUseId;
+      const list = groups.get(owner) ?? [];
+      if (!list.includes(err.text)) list.push(err.text);
+      groups.set(owner, list);
+    }
+    for (const [owner, all] of groups) {
+      const key = all.join('\n');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const errors = all.length > MAX_PER_GROUP ? [...all.slice(0, MAX_PER_GROUP), `(+${all.length - MAX_PER_GROUP} more)`] : all;
+      out.push({ errors, after: stepsFor(owner) });
+      if (out.length >= max) return out;
+    }
   }
   return out;
 }
 
-/** Console errors as markdown lines, each with the steps that led to it. */
-export function consoleErrorLines(errs: ConsoleError[], who: string): string {
-  return errs.map((e) => `- ${e.errors.join('\n  ')}${e.after.length ? `\n  Right after ${who}: ${e.after.map((s, i) => `${i + 1}) ${s}`).join(' ')}` : ''}`).join('\n');
+/** Inline code that shows any text as written on GitHub (tags, @names, markdown): a fence longer than any backtick run inside. */
+const code = (s: string) => {
+  const fence = '`'.repeat(Math.max(0, ...(s.match(/`+/g) ?? []).map((r) => r.length)) + 1);
+  return fence.length > 1 || s.startsWith('`') || s.endsWith('`') ? `${fence} ${s} ${fence}` : `${fence}${s}${fence}`;
+};
+
+/** Console errors as lines, each with the steps that led to it; as inline code for a PR comment, plain otherwise. */
+export function consoleErrorLines(errs: ConsoleError[], who: string, o: { markdown?: boolean } = {}): string {
+  const show = o.markdown ? code : (x: string) => x;
+  return errs.map((e) => `- ${e.errors.map(show).join('\n  ')}${e.after.length ? `\n  Right after ${who}: ${e.after.map((x, i) => `${i + 1}) ${show(x)}`).join(' ')}` : ''}`).join('\n');
 }
 
 let ffmpeg: Promise<string | null> | undefined;

@@ -138,7 +138,7 @@ function VerdictDetail({ v }: { v: Verdict }) {
       {!!v.skipped?.length && <div className="note">Skipped: {v.skipped.map((s) => `${s.name} (${s.reason})`).join(' · ')}</div>}
       {!!v.consoleErrors?.length && (
         <ul className="findings">{v.consoleErrors.map((e, i) => {
-          const x = typeof e === 'string' ? { errors: [e as string], after: [] as string[] } : e;
+          const x = typeof e === 'string' ? { errors: [e], after: [] as string[] } : e;
           return <li key={i}><span className="sev blocking">App error</span>{x.errors.join(' · ')}{x.after.length ? <span className="note"> Right after: {x.after.map((s, j) => `${j + 1}) ${s}`).join(' ')}</span> : null}</li>;
         })}</ul>
       )}
