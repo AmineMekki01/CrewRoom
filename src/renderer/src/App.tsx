@@ -4,6 +4,7 @@ import { swarm } from './api';
 import { Sidebar } from './components/Sidebar';
 import { SettingsView, type AccountRow, type SettingsTab } from './components/SettingsView';
 import { CharacterView } from './components/CharacterView';
+import { openTargetFor } from './openTarget';
 import { MeetingDialog, MeetingView } from './components/MeetingView';
 import { MemoryView } from './components/MemoryView';
 import { SessionView } from './components/SessionView';
@@ -154,7 +155,7 @@ export function App() {
       return; // continue once the project is selected
     }
     if (openTarget.sessionId) { setSessionId(openTarget.sessionId); setView('session'); }
-    else if (openTarget.ticketId) { setSessionId(null); setTicketId(openTarget.ticketId); setView('board'); }
+    else { setSessionId(null); setTicketId(openTarget.ticketId); setView('board'); }
     setOpenTarget(null);
   }, [openTarget, projectId]);
 
@@ -353,9 +354,9 @@ export function App() {
                 onResume={(id) => attempt(() => swarm.resume(id))}
                 onPermission={(rid, d) => attempt(() => swarm.resolvePermission(rid, d))}
                 onOpen={(i) => {
-                  if (i.kind === 'proposal') { setProjectId(i.projectId); setView('proposal'); return; }
-                  if (i.kind === 'memory') { setProjectId(i.projectId); setView('memory'); return; }
-                  setOpenTarget({ projectId: i.projectId, ticketId: i.ticketId, sessionId: i.kind === 'plan' || i.kind === 'review' ? null : i.sessionIds[0] ?? null });
+                  const o = openTargetFor(i);
+                  if (o.view === 'proposal' || o.view === 'memory') { setProjectId(o.projectId); setView(o.view); return; }
+                  setOpenTarget({ projectId: o.projectId, ticketId: o.ticketId, sessionId: o.sessionId });
                 }}
               />
             ) : (
