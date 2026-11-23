@@ -158,32 +158,43 @@ export function findFfmpeg(): Promise<string | null> {
 
 const run = (bin: string, args: string[]) => promisify(execFile)(bin, args, { timeout: 180_000, maxBuffer: 64 * 1024 * 1024 });
 
+/** The old way, used when states don't fit: keep every change, fast-forward still stretches about 9 times. */
+const fastForward = (bin: string, input: string, out: string) => run(bin, ['-v', 'error', '-y', '-i', input, '-vf', 'mpdecimate=max=8,setpts=N/FRAME_RATE/TB',
+  '-an', '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', out]);
+
+/** a+b+c… as a balanced tree: ffmpeg can't parse a flat sum of about 100 terms or more. */
+const sum = (a: string[]): string => (a.length === 1 ? a[0] : `(${sum(a.slice(0, a.length >> 1))}+${sum(a.slice(a.length >> 1))})`);
+
 /**
  * One proof video, made readable: an agent acts instantly (a new screen for a frame or two) and then thinks for a long
  * time (a still screen, maybe with a blinking cursor). The short video is built from states: changes are found on a
- * small copy (a cursor blink is too small to count), motion keeps its real speed, and every state stays on screen for
- * 1 to 2 seconds whatever it lasted.
+ * small copy (a caret blink is too small to count, a ticked checkbox isn't), motion keeps its real pace, and every
+ * other state shows its settled screen for 1 to 2 seconds. When that wouldn't be shorter, or there are too many
+ * changes, it falls back to fast-forwarding.
  */
 async function shortenVideo(bin: string, input: string, out: string): Promise<void> {
-  const probe = await run(bin, ['-hide_banner', '-i', input, '-vf', 'scale=160:-2,mpdecimate=hi=64*40:lo=64*20:frac=0.05,showinfo', '-an', '-f', 'null', '-']);
+  const probe = await run(bin, ['-hide_banner', '-i', input, '-vf', 'scale=160:-2,mpdecimate=hi=64*6:lo=64*3:frac=0.05,showinfo', '-an', '-f', 'null', '-']);
   const times = [...probe.stderr.matchAll(/pts_time:([\d.]+)/g)].map((m) => Number(m[1]));
-  const end = Number(/Duration: (\d+):(\d+):([\d.]+)/.exec(probe.stderr)?.slice(1).reduce((s, x, i) => s + Number(x) * [3600, 60, 1][i], 0) ?? 0);
-  if (!times.length || times.length > 1500) throw new Error(`can't build states from ${times.length} changes`);
-  // Motion (one of a run of quick changes: an animation, a spinner, scrolling) keeps its pace. Anything else is a state
-  // and stays on screen 1 to 2 seconds, even a flash between two still screens (an agent's instant action).
-  const gap = (i: number) => (times[i + 1] ?? Math.max(end, times[i] + 2)) - times[i];
-  const quick = (i: number) => i >= 0 && i < times.length && gap(i) < 0.3;
-  const hold = times.map((_, i) => (quick(i) && (quick(i - 1) || quick(i + 1)) ? gap(i) : Math.min(Math.max(gap(i), 1), 2)));
+  const end = Number(/Duration: (\d+):(\d+):([\d.]+)/.exec(probe.stderr)?.slice(1).reduce((t, x, i) => t + Number(x) * [3600, 60, 1][i], 0) ?? 0);
+  if (!times.length || times.length > 1500) return void (await fastForward(bin, input, out));
+  const gap = (i: number) => (i + 1 < times.length ? times[i + 1] : end > times[i] ? end : times[i] + 2) - times[i];
+  // Motion: one of a run of changes less than a second apart (an animation, scrolling, a ticking timer): real pace.
+  const steady = (i: number) => i >= 0 && i < times.length && gap(i) < 1;
+  const motion = times.map((_, i) => steady(i) && (steady(i - 1) || steady(i + 1)));
+  const hold = times.map((_, i) => (motion[i] ? gap(i) : Math.min(Math.max(gap(i), 1), 2)));
+  if (hold.reduce((a, b) => a + b, 0) >= end * 0.9) return void (await fastForward(bin, input, out));
+  // A state shows its settled screen (the last frame before the next change), so small changes within it still show.
+  const pick = times.map((t, i) => (motion[i] ? t : Math.max(t, t + gap(i) - 0.04)));
   const tmp = fs.mkdtempSync(path.join(path.dirname(out), '.frames-'));
   try {
-    // The state frames themselves, at full size, in order.
-    await run(bin, ['-v', 'error', '-i', input, '-vf', `select='${times.map((t) => `lt(abs(t-${t}),0.0005)`).join('+')}'`, '-fps_mode', 'vfr', '-pix_fmt', 'rgb24', path.join(tmp, 'f%05d.png')]);
+    await run(bin, ['-v', 'error', '-i', input, '-vf', `select='${sum(pick.map((t) => `lt(abs(t-${t.toFixed(3)}),0.019)`))}'`, '-fps_mode', 'vfr',
+      '-pix_fmt', 'rgb24', path.join(tmp, 'f%05d.png')]);
     const frames = fs.readdirSync(tmp).filter((f) => f.endsWith('.png')).sort();
-    if (!frames.length) throw new Error('no frames came out');
+    if (frames.length !== pick.length) return void (await fastForward(bin, input, out)); // timestamps didn't line up
     // Each state's frame repeated for its hold time, at 25 frames a second (hard links: no copies).
     let n = 0;
     frames.forEach((f, i) => {
-      for (let k = Math.max(1, Math.round((hold[i] ?? 1) * 25)); k > 0; k--) fs.linkSync(path.join(tmp, f), path.join(tmp, `s${String(++n).padStart(6, '0')}.png`));
+      for (let k = Math.max(1, Math.round(hold[i] * 25)); k > 0; k--) fs.linkSync(path.join(tmp, f), path.join(tmp, `s${String(++n).padStart(6, '0')}.png`));
     });
     await run(bin, ['-v', 'error', '-y', '-framerate', '25', '-i', path.join(tmp, 's%06d.png'), '-vf', 'format=yuv420p',
       '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', out]);
@@ -193,12 +204,13 @@ async function shortenVideo(bin: string, input: string, out: string): Promise<vo
 }
 
 /**
- * Videos of agents driving the app are mostly still (the agent thinking) with changes in bursts. Keeps every change and
- * fast-forwards the still stretches: video-x.webm becomes video-x-short.webm. Without a full ffmpeg, videos stay as they are.
+ * Videos of agents driving the app are mostly still (the agent thinking) with changes in bursts: each becomes a short,
+ * readable video-x-short.webm (see shortenVideo); the original moves to full/. Without a full ffmpeg, videos stay as they are.
  */
 export async function shortenVideos(dir: string): Promise<void> {
   if (!fs.existsSync(dir)) return;
   // Not one written in the last seconds: Playwright may still be recording it (the agent hasn't stopped the video).
+  for (const f of fs.readdirSync(dir)) if (f.startsWith('.frames-')) fs.rmSync(path.join(dir, f), { recursive: true, force: true }); // left by a crash
   const videos = fs.readdirSync(dir).filter((f) => f.endsWith('.webm') && !f.endsWith('-short.webm')
     && Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > 5000);
   const bin = videos.length ? await findFfmpeg() : null;
