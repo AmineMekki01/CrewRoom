@@ -46,6 +46,7 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
   const [characterTab, setCharacterTab] = useState<CharacterTab>('work');
   const [panel, setPanel] = useState<'inbox' | 'chat' | null>(null);
+  const [navOpen, setNavOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(() => localStorage.getItem('crewroom.terminalOpen') === '1');
   // Escape closes the Inbox / Team chat panel wherever focus is; focus goes back to where it was.
   useEffect(() => {
@@ -382,6 +383,7 @@ export function App() {
   return (
     <div className="app">
       <TopBar projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject} onProjectSettings={() => openSettings('projects')}
+        onMenu={() => setNavOpen((o) => !o)} menuOpen={navOpen}
         inboxCount={inbox.length} panel={panel} hasProject={!!project} onPanel={(x) => setPanel((cur) => (cur === x ? null : x))}
         onSettings={() => (view === 'settings' ? openBoard() : openSettings('general'))} settingsOn={view === 'settings'} />
       <div className="main">
@@ -389,7 +391,9 @@ export function App() {
           openTickets={tickets.filter((t) => t.status !== 'merged').length} running={sessions.filter((s) => s.status === 'running' && s.role !== 'chat' && s.role !== 'meeting').length}
           characters={characters} characterErrors={characterErrors} status={status} characterName={characterName} onCharacter={(n) => openCharacter(n)}
           accounts={accounts} onAccounts={() => openSettings('accounts')}
-          terminalOpen={terminalOpen || takeOvers.length > 0} terminalLocked={takeOvers.length > 0} onTerminal={toggleTerminal} />
+          terminalOpen={terminalOpen || takeOvers.length > 0} terminalLocked={takeOvers.length > 0} onTerminal={toggleTerminal}
+          open={navOpen} onNavigate={() => setNavOpen(false)} />
+        {navOpen && <div className="nav-backdrop" onMouseDown={() => setNavOpen(false)} />}
         <main className="content">
           {error && <div className="error-row" style={{ margin: 12 }} role="alert">{error} <button className="linkish" onClick={() => setError(null)}>Dismiss</button></div>}
           {body}
