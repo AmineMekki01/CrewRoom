@@ -48,6 +48,8 @@ export class ClaudeSession {
       canUseTool: async (toolName, input, { signal }) => {
         const reason = o.preCheck?.(toolName, input);
         if (reason) return { behavior: 'deny', message: reason };
+        // Spec §28: a shell command that can only run inside the sandbox needs no question to the user.
+        if (toolName === 'Bash' && o.sandbox?.enabled && o.sandbox.allowUnsandboxedCommands === false) return { behavior: 'allow', updatedInput: input };
         return (await o.onPermission(toolName, input, signal)) === 'allow'
           ? { behavior: 'allow', updatedInput: input }
           : { behavior: 'deny', message: 'Denied by user' };

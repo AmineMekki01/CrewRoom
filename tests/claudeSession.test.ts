@@ -142,3 +142,18 @@ test('preCheck denies without asking', async () => {
 test('agent commits and PRs carry no tool attribution', () => {
   expect(make().q.calls[0].options.settings).toEqual({ attribution: { commit: '', pr: '' } });
 });
+
+test("shell commands in a sandbox with no escape are allowed without asking; Crewroom's checks still run first", async () => {
+  const onPermission = vi.fn(async () => 'deny' as const);
+  const strict = { enabled: true, allowUnsandboxedCommands: false } as any;
+  const signal = new AbortController().signal;
+  const can = make({ onPermission, sandbox: strict, preCheck: (t, i) => (String(i.command).includes('push') ? 'no pushing' : null) }).q.calls[0].options.canUseTool;
+  expect(await can('Bash', { command: "cat > a.js <<'EOF'\nx\nEOF" }, { signal })).toMatchObject({ behavior: 'allow' });
+  expect(await can('Bash', { command: 'git push' }, { signal })).toEqual({ behavior: 'deny', message: 'no pushing' });
+  expect(onPermission).not.toHaveBeenCalled();
+  // Anything else, or a sandbox that could be escaped, still asks the user.
+  expect((await can('SandboxNetworkAccess', { host: 'example.com' }, { signal })).behavior).toBe('deny');
+  const loose = make({ onPermission, sandbox: { enabled: true } as any }).q.calls[0].options.canUseTool;
+  expect((await loose('Bash', { command: 'ls' }, { signal })).behavior).toBe('deny');
+  expect(onPermission).toHaveBeenCalledTimes(2);
+});
