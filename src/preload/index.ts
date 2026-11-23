@@ -42,6 +42,7 @@ const api: SwarmApi = {
   ticketProof: invoke('ticketProof'),
   saveCharacter: invoke('saveCharacter'),
   listAccounts: invoke('listAccounts'),
+  overlaps: invoke('overlaps'),
   addAccount: invoke('addAccount'),
   loginDone: invoke('loginDone'),
   updateAccount: invoke('updateAccount'),

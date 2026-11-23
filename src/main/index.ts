@@ -232,6 +232,7 @@ function setup(): SessionManager {
     setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
+    overlaps: (projectId: number) => team.overlaps(projectId),
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id) })),
     addAccount: (provider: 'claude-code' | 'codex' = 'claude-code') => {
       const account = accounts.add(provider);

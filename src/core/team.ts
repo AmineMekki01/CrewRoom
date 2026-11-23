@@ -6,6 +6,7 @@ import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree,
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Memory } from './memory';
 import { timeline, timelineText } from './timeline';
+import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
@@ -36,6 +37,8 @@ const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
+/** Tickets with a branch whose work isn't merged yet. */
+const OPEN_WORK: Ticket['status'][] = ['in_progress', 'changes_needed', 'blocked', 'in_review', 'in_qa', 'ready_to_merge'];
 const ACCOUNTS_FULL = /^All (Claude|Codex) accounts are at their cap/;
 const BROADCAST = 'all';
 
@@ -522,6 +525,20 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   private learned = new Set<number>();
+
+  private overlapCache = new Map<number, { at: number; value: { ticketId: number; with: number; files: string[] }[] }>();
+
+  /** Spec §25: open tickets whose branches change the same files (cached for a minute per project). */
+  async overlaps(projectId: number, o: { fresh?: boolean } = {}): Promise<{ ticketId: number; with: number; files: string[] }[]> {
+    const cached = this.overlapCache.get(projectId);
+    if (!o.fresh && cached && Date.now() - cached.at < 60_000) return cached.value;
+    const p = this.project(projectId);
+    const open = this.store.listTickets(projectId).filter((t) => t.branch && OPEN_WORK.includes(t.status));
+    const changes = await Promise.all(open.map(async (t) => ({ ticketId: t.id, files: await changedFiles(p.path, p.defaultBranch ?? 'main', t.branch!) })));
+    const value = findOverlaps(changes);
+    this.overlapCache.set(projectId, { at: Date.now(), value });
+    return value;
+  }
 
   /** Spec §25: today's chat with a character in this project (created when missing; one per day). */
   chatFor(projectId: number, character: string): Session {

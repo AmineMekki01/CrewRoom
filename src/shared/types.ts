@@ -182,6 +182,8 @@ export interface SwarmApi {
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */
   pollGitHub(projectId: number): Promise<void>;
+  /** Open tickets whose branches change the same files (spec §25). */
+  overlaps(projectId: number): Promise<{ ticketId: number; with: number; files: string[] }[]>;
   /** Claude accounts with their latest usage (spec §23). */
   listAccounts(): Promise<(Account & { usage: Usage | null })[]>;
   /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
