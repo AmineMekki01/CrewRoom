@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Project } from '../../../shared/types';
 import { Icon } from './Icon';
+import { Logo } from './Logo';
 
 /** The bar across the top: the project you work in, and the things that come to you (team chat, inbox), and settings. */
 export function TopBar(p: {
@@ -21,7 +22,7 @@ export function TopBar(p: {
   const pick = (fn: () => void) => () => { setOpen(false); fn(); };
   return (
     <header className="topbar">
-      <div className="brand"><Icon name="crew" size={20} /> Crewroom</div>
+      <div className="brand"><Logo size={22} /> Crewroom</div>
       <div className="project-menu" ref={box}>
         <button className="project-button" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
           <span>{current?.name ?? 'No project'}</span><Icon name="chevron" size={14} />

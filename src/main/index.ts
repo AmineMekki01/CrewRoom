@@ -55,7 +55,11 @@ function serveProof(): void {
 let win: BrowserWindow | null = null;
 
 function createWindow(): void {
+  // The Crewroom icon in the Dock (a packaged app takes it from its bundle).
+  const icon = path.join(app.getAppPath(), 'resources', 'brand', 'icon.png');
+  if (process.platform === 'darwin' && fs.existsSync(icon)) app.dock?.setIcon(icon);
   win = new BrowserWindow({
+    icon,
     width: 1400,
     height: 900,
     title: 'Crewroom',
