@@ -232,11 +232,12 @@ function setup(): SessionManager {
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id) })),
-    addAccount: () => {
-      const account = accounts.add();
+    addAccount: (provider: 'claude-code' | 'codex' = 'claude-code') => {
+      const account = accounts.add(provider);
+      const codex = provider === 'codex';
       const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
-        'claude', { CLAUDE_CONFIG_DIR: account.configDir! });
-      return { account, ptyId, title: `${account.label}: type /login` };
+        codex ? 'codex login' : 'claude', codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! });
+      return { account, ptyId, title: codex ? `${account.label}: sign in in the browser` : `${account.label}: type /login` };
     },
     loginDone: async (accountId: number, ptyId: string) => {
       killPty(ptyId);
@@ -272,8 +273,12 @@ function setup(): SessionManager {
       const { cwd, nativeId } = mgr.takeOver(sessionId);
       // The session's own account (spec §23): its transcript lives in that account's config folder.
       const configDir = s.accountId != null ? accounts.get(s.accountId)?.configDir : null;
-      const ptyId = spawnPty(cwd, (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
-        `claude --resume '${nativeId.replace(/[^\w-]/g, '')}'`, configDir ? { CLAUDE_CONFIG_DIR: configDir } : undefined);
+      const id = nativeId.replace(/[^\w-]/g, '');
+      // Codex sessions resume with Codex (spec §24), each in its account's own folder.
+      const codex = s.provider === 'codex';
+      const ptyId = spawnPty(cwd, (pid, data) => toWindow('swarm:ptyData', { id: pid, data }), (pid, code) => toWindow('swarm:ptyExit', { id: pid, code }),
+        codex ? `codex resume '${id}'` : `claude --resume '${id}'`,
+        configDir ? (codex ? { CODEX_HOME: configDir } : { CLAUDE_CONFIG_DIR: configDir }) : undefined);
       return { ptyId, title: `${s.character} · ${s.title}` };
     },
     handBack: (sessionId: number, ptyId: string) => {
