@@ -247,6 +247,10 @@ export interface SwarmApi {
   /** Hybrid search over notes and this project's history. */
   memorySearch(projectId: number, query: string): Promise<RecallResult>;
   memoryUpdate(id: number, text: string): Promise<MemoryNote>;
+  /** A character's own notes (they follow them across projects). */
+  memoryCharacter(name: string): Promise<MemoryNote[]>;
+  /** A note you add for a character. */
+  memoryAdd(n: { character: string; kind: NoteKind; text: string }): Promise<MemoryNote>;
   memoryDelete(id: number): Promise<void>;
   /** The session an event belongs to (to open a note's source). */
   eventSession(eventId: number): Promise<{ sessionId: number; projectId: number } | null>;
@@ -298,12 +302,16 @@ export type NoteScope = 'project' | 'character' | 'user';
 export type NoteKind = 'work' | 'fix' | 'decision' | 'convention' | 'preference' | 'lesson';
 
 /** A memory note (spec §22): one fact, where it came from, and whether a newer note replaced it. */
+/** How a note was made: written by Crewroom after the work, saved by an agent, decided in a meeting, or added by you. */
+export type NoteOrigin = 'auto' | 'agent' | 'meeting' | 'you';
 export interface MemoryNote {
   id: number; projectId: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
   sources: number[]; ticketId: number | null; supersededBy: number | null; createdAt: number; updatedAt: number;
+  origin: NoteOrigin; /** The character who saved it (origin 'agent'). */ author: string | null; /** When you last edited it. */ editedAt: number | null;
 }
 export interface NoteInput {
   scope: NoteScope; kind: NoteKind; text: string; projectId?: number | null; character?: string | null; sources?: number[]; ticketId?: number | null;
+  origin?: NoteOrigin; author?: string | null;
 }
 /** A piece of a session's history: events firstEvent..lastEvent. */
 export interface HistoryHit { chunkId: number; sessionId: number; character: string; firstEvent: number; lastEvent: number; text: string }

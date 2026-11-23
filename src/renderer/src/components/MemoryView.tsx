@@ -11,9 +11,24 @@ const KIND: Record<MemoryNote['kind'], string> = { work: 'Work', fix: 'Fix', dec
 const owner = (n: MemoryNote) => (n.scope === 'user' ? 'You' : n.scope === 'character' ? n.character : 'Project');
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' });
 
-function NoteRow({ n, byId, onOpen, onChanged }: { n: MemoryNote; byId: Map<number, MemoryNote>; onOpen: (eventId: number) => void; onChanged: () => void }) {
+/** Where a note came from, in words: how it was made, on which ticket, and whether you edited it. */
+export function noteOrigin(n: MemoryNote): string {
+  const on = n.ticketId ? ` on #${n.ticketId}` : '';
+  const how = n.origin === 'you' ? 'Added by you'
+    : n.origin === 'meeting' ? 'Decided in a meeting'
+      : n.origin === 'agent' ? `Saved by ${n.author ?? 'an agent'}${on}`
+        : `Learned by Crewroom from the work${on}`;
+  return n.editedAt ? `${how} · edited by you ${day(n.editedAt)}` : how;
+}
+
+export function NoteRow({ n, byId, onOpen, onChanged, hideOwner }: { n: MemoryNote; byId: Map<number, MemoryNote>; onOpen: (eventId: number) => void; onChanged: () => void; hideOwner?: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const replaced = n.supersededBy != null;
+  const act = async (fn: () => Promise<unknown>) => {
+    try { await fn(); setEditing(null); setError(null); } catch (e) { setError(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
+    onChanged();
+  };
   return (
     <li className={`memory-note${replaced ? ' replaced' : ''}`}>
       <span className={`kind kind-${n.kind}`}>{KIND[n.kind]}</span>
@@ -22,26 +37,24 @@ function NoteRow({ n, byId, onOpen, onChanged }: { n: MemoryNote; byId: Map<numb
           <div className="memory-edit">
             <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={2} autoFocus aria-label="Note text" />
             <div className="row">
-              <button className="primary" disabled={!editing.trim()} onClick={async () => { await swarm.memoryUpdate(n.id, editing); setEditing(null); onChanged(); }}>Save</button>
+              <button className="primary" disabled={!editing.trim()} onClick={() => act(() => swarm.memoryUpdate(n.id, editing))}>Save</button>
               <button onClick={() => setEditing(null)}>Cancel</button>
             </div>
           </div>
         ) : <p>{n.text}</p>}
+        {error && <div className="error-row" role="alert">{error}</div>}
         <div className="memory-meta">
-          <span>{owner(n)}</span>
-          <span>{day(n.updatedAt)}</span>
-          {n.sources.length > 0 && (
-            <button className="linkish" onClick={() => onOpen(n.sources[0])}>
-              {n.ticketId ? `from #${n.ticketId}` : 'see where it came from'}
-            </button>
-          )}
+          {!hideOwner && <span>{owner(n)}</span>}
+          <span>{noteOrigin(n)}</span>
+          <span>{day(n.createdAt)}</span>
+          {n.sources.length > 0 && <button className="linkish" onClick={() => onOpen(n.sources[0])}>See where it came from</button>}
           {replaced && <span>replaced by n{n.supersededBy}{byId.get(n.supersededBy!) ? '' : ' (deleted)'}</span>}
         </div>
       </div>
       {!replaced && editing == null && (
         <div className="memory-actions">
           <button onClick={() => setEditing(n.text)}>Edit</button>
-          <button onClick={async () => { await swarm.memoryDelete(n.id); onChanged(); }}>Delete</button>
+          <button onClick={() => act(() => swarm.memoryDelete(n.id))}>Delete</button>
         </div>
       )}
     </li>

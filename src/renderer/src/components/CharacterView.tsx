@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { Character, PermissionRequest, Project, Role, Session, StoredEvent, TimelineItem } from '../../../shared/types';
+import { useEffect, useRef, useState } from 'react';
+import type { Character, MemoryNote, PermissionRequest, Project, Role, Session, StoredEvent, TimelineItem } from '../../../shared/types';
+import { NoteRow } from './MemoryView';
 import { Avatar } from './Avatar';
 import { SessionView } from './SessionView';
 import { Composer } from './Composer';
@@ -14,9 +15,10 @@ const STATUS: Record<string, string> = {
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
 /** A character (spec §25): their work, built from Crewroom's records, and a chat with them. */
-export function CharacterView({ project, character, chat, events, permissions, onOpenSession, onOpenTicket, onStartChat }: {
+export function CharacterView({ project, character, chat, events, permissions, onOpenSession, onOpenTicket, onStartChat, onOpenEvent, onOpenMemory }: {
   project: Project; character: Character; chat: Session | undefined; events: StoredEvent[]; permissions: PermissionRequest[];
   onOpenSession: (id: number) => void; onOpenTicket: (id: number) => void; onStartChat: (text: string) => void;
+  onOpenEvent: (eventId: number) => void; onOpenMemory: () => void;
 }) {
   const models = useModels();
   const [data, setData] = useState<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>({ items: [], running: [] });
@@ -58,6 +60,7 @@ export function CharacterView({ project, character, chat, events, permissions, o
             </button>
           ))}
         </section>
+        <CharacterMemory key={character.name} name={character.name} project={project} onOpenEvent={onOpenEvent} onOpenMemory={onOpenMemory} />
       </aside>
       <div className="character-chat">
         {chat ? <SessionView session={chat} events={events} permissions={permissions} takenOver={false} onTakeOver={() => undefined} hideTakeOver />
@@ -69,5 +72,52 @@ export function CharacterView({ project, character, chat, events, permissions, o
           )}
       </div>
     </div>
+  );
+}
+
+/** What a character remembers (spec §22): their own notes, where each came from, editable; and what else they read. */
+function CharacterMemory({ name, project, onOpenEvent, onOpenMemory }: { name: string; project: Project; onOpenEvent: (eventId: number) => void; onOpenMemory: () => void }) {
+  const [notes, setNotes] = useState<MemoryNote[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState('');
+  const [kind, setKind] = useState<'lesson' | 'convention'>('lesson');
+  const [error, setError] = useState<string | null>(null);
+  // Kept fresh while the page is open (the crew learns after each merge); a late answer never lands on the wrong page.
+  const alive = useRef(true);
+  const load = () => { swarm.memoryCharacter(name).then((n) => { if (alive.current) setNotes(n); }).catch(() => undefined); };
+  useEffect(() => {
+    alive.current = true;
+    load();
+    const t = setInterval(load, 15_000);
+    return () => { alive.current = false; clearInterval(t); };
+  }, [name]);
+  const add = async () => {
+    try { await swarm.memoryAdd({ character: name, kind, text }); setText(''); setAdding(false); setError(null); load(); }
+    catch (e) { setError(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
+  };
+  return (
+    <section>
+      <h2 className="memory-h2">What {name} remembers</h2>
+      {notes.length === 0 && <p className="note">Nothing yet. Lessons from their work appear here after a ticket is merged.</p>}
+      <ul className="memory-list">
+        {notes.map((n) => <NoteRow key={n.id} n={n} byId={new Map()} onOpen={onOpenEvent} onChanged={load} hideOwner />)}
+      </ul>
+      {adding ? (
+        <form className="memory-edit" onSubmit={(e) => { e.preventDefault(); void add(); }}>
+          <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} autoFocus aria-label="Note for this character"
+            placeholder={`One fact for ${name}, e.g. Run the app before saying a ticket is done.`} />
+          <div className="row">
+            <select value={kind} onChange={(e) => setKind(e.target.value as 'lesson' | 'convention')} aria-label="Kind of note">
+              <option value="lesson">Lesson</option>
+              <option value="convention">Convention</option>
+            </select>
+            <button type="submit" className="primary" disabled={!text.trim()}>Add</button>
+            <button type="button" onClick={() => { setAdding(false); setError(null); }}>Cancel</button>
+          </div>
+          {error && <div className="error-row" role="alert">{error}</div>}
+        </form>
+      ) : <button className="linkish" onClick={() => setAdding(true)}>+ Add a note for {name}</button>}
+      <p className="note">These notes follow {name} in every project. Notes you add or edit are yours: Crewroom and the agents never change them. {name} also reads {project.name}'s notes and your preferences: <button className="linkish" onClick={onOpenMemory}>see Memory</button>.</p>
+    </section>
   );
 }

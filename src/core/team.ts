@@ -631,7 +631,7 @@ export class Team extends EventEmitter implements TeamPort {
       if (a) once(`ticket:${i}`, () => this.proposeTicket(m.projectId, m.host, { title: a.title, spec: `${a.detail}\n\n(From the meeting "${m.title}".)`, acceptance: [a.detail.split('\n')[0]], assignee: a.assignee }, 'meeting'));
     }
     if (choice.decisions) {
-      once('decisions', () => { for (const d of o.decisions) this.memory.addNote({ scope: 'project', kind: 'decision', projectId: m.projectId, text: d.slice(0, 300) }); });
+      once('decisions', () => { for (const d of o.decisions) this.memory.addNote({ scope: 'project', kind: 'decision', projectId: m.projectId, text: d.slice(0, 300), origin: 'meeting' }); });
     }
     for (const i of choice.help) {
       const a = o.actions[i];
@@ -738,10 +738,11 @@ export class Team extends EventEmitter implements TeamPort {
       if (!old || old.scope === 'user' || !this.memory.visible(old.id, ctx.projectId, ctx.character)) {
         throw new Error(`you can't change n${i.replaces}. Tell the user (ask_human) if it is wrong.`);
       }
+      if (this.memory.yours(old.id)) throw new Error(`n${old.id} is the user's own note: you can't change it. Tell the user (ask_human) if it is wrong.`);
     }
     const events = this.store.listEvents(ctx.sessionId);
     const n = { scope: i.scope === 'me' ? 'character' as const : 'project' as const, kind: i.kind, text: i.text, projectId: ctx.projectId,
-      character: ctx.character, ticketId: ctx.ticketId, sources: events.length ? [events[events.length - 1].id] : [] };
+      character: ctx.character, ticketId: ctx.ticketId, sources: events.length ? [events[events.length - 1].id] : [], origin: 'agent' as const, author: ctx.character };
     const note = i.replaces != null ? this.memory.replaceNote(i.replaces, n) : this.memory.addNote(n);
     void this.memory.embedPending().catch(() => undefined);
     return note;
