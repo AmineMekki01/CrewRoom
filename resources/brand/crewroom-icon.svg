@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Crewroom</title>
+  <defs>
+    <!-- Tile: deep blue, lighter at the top, like light falling into the room. -->
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5476F5"/>
+      <stop offset="0.55" stop-color="#3556DC"/>
+      <stop offset="1" stop-color="#2140B8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.18" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.18"/>
+    </linearGradient>
+    <!-- The crew: soft white spheres; the lead: warm gold. -->
+    <radialGradient id="person" cx="0.38" cy="0.32" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.7" stop-color="#EEF2FF"/>
+      <stop offset="1" stop-color="#D3DCFA"/>
+    </radialGradient>
+    <radialGradient id="lead" cx="0.38" cy="0.32" r="0.75">
+      <stop offset="0" stop-color="#FFE9A8"/>
+      <stop offset="0.65" stop-color="#FFCF5A"/>
+      <stop offset="1" stop-color="#F0A92E"/>
+    </radialGradient>
+    <filter id="lift" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="1.6" stdDeviation="1.6" flood-color="#0B1A5C" flood-opacity="0.35"/>
+    </filter>
+    <filter id="tileShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#0B1A5C" flood-opacity="0.32"/>
+    </filter>
+    <clipPath id="body"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+
+  <!-- Tile on the macOS icon grid: 824 px body, 185 px corners. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" filter="url(#tileShadow)"/>
+  <g clip-path="url(#body)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#glow)"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+
+  <!-- The mark, drawn on a 100-unit grid: six people in a C; the gap is the open side of the room. -->
+  <g transform="translate(243 232) scale(5.6)">
+    <path d="M74.5 29.4A32 32 0 1 0 74.5 70.6" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2.4" stroke-linecap="round"/>
+    <g filter="url(#lift)">
+      <circle cx="46.7" cy="18.2" r="8.5" fill="url(#person)"/>
+      <circle cx="21.7" cy="35" r="8.5" fill="url(#person)"/>
+      <circle cx="21.7" cy="65" r="8.5" fill="url(#person)"/>
+      <circle cx="46.7" cy="81.8" r="8.5" fill="url(#person)"/>
+      <circle cx="74.5" cy="70.6" r="8.5" fill="url(#person)"/>
+      <circle cx="74.5" cy="29.4" r="8.5" fill="url(#lead)"/>
+    </g>
+  </g>
+</svg>
