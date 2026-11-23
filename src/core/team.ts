@@ -5,6 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Memory } from './memory';
+import { timeline, timelineText } from './timeline';
 import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type VerdictInput } from './pipeline';
@@ -522,6 +523,27 @@ export class Team extends EventEmitter implements TeamPort {
 
   private learned = new Set<number>();
 
+  /** Spec §25: today's chat with a character in this project (created when missing; one per day). */
+  chatFor(projectId: number, character: string): Session {
+    const p = this.project(projectId);
+    const last = this.store.listSessions(projectId).filter((s) => s.role === 'chat' && s.character === character).sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (last && new Date(last.createdAt).toDateString() === new Date().toDateString()) return last;
+    const ch = this.characters().find((c) => c.name === character);
+    if (!ch) throw new Error(`no character ${character}`);
+    const s = this.store.createSession({ projectId, character, title: `Chat with ${character}`, role: 'chat', cwd: p.path, provider: ch.tool === 'codex' ? 'codex' : 'claude-code' });
+    this.mgr.emit('session', s);
+    return s;
+  }
+
+  /** The end of a character's previous chat, for the next day's (8 lines). */
+  private earlierChat(s: Session): string {
+    const prev = this.store.listSessions(s.projectId).filter((x) => x.role === 'chat' && x.character === s.character && x.id !== s.id && x.createdAt <= s.createdAt)
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (!prev) return '';
+    return this.store.listEvents(prev.id).flatMap(({ event: e }) =>
+      e.kind === 'user_text' ? [`- You (the user): ${e.text}`] : e.kind === 'assistant_text' ? [`- You said: ${e.text}`] : []).slice(-8).map((l) => l.slice(0, 500)).join('\n');
+  }
+
   /** Spec §23: a character on a ticket that isn't merged, or with a running session, can't be deleted. */
   characterBusy(name: string): boolean {
     return this.store.listProjects().some((p) =>
@@ -755,6 +777,19 @@ export class Team extends EventEmitter implements TeamPort {
     const mcpServers = { crew: crewServer(ctx) };
     // Codex reaches the same crew tools over the local MCP server (spec §24).
     const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
+    if (s.role === 'chat') {
+      const running = this.store.listSessions(p.id).filter((x) => x.character === s.character && x.role !== 'chat' && x.status === 'running');
+      const chat = {
+        work: timelineText(timeline(this.store, p.id, s.character)),
+        runningNow: running.map((x) => `- ${x.title} (${x.role}): working now. What you know of it is as of its last step.`).join('\n'),
+        earlier: this.earlierChat(s),
+      };
+      return {
+        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, chat }),
+        codex: { sandboxMode: 'read-only', writable: [], crew },
+      };
+    }
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
         codex: { sandboxMode: 'read-only', writable: [], crew } };

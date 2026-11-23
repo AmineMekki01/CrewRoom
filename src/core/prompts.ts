@@ -32,6 +32,14 @@ do: blocking (must fix before merge), should_fix, or nit. Ask questions if somet
 {{QA_RUN}}
 Call submit_review once with a one-line summary, every scenario with ok true/false (steps, expected and actual for each
 failure), and anything you skipped with the reason. Don't edit the code.`,
+  chat: `You are talking with the user directly, outside your work sessions. They may ask what you did, why, or want
+to think through a problem with you. You only read: never edit files or start work here.
+- Your recent work is listed below. For anything more, look it up: recall (search everything) and get_history (the
+  full detail of any session in this project, yours or a teammate's). Read the code when it helps.
+- Cite your sources: the ticket, PR or session an answer comes from (e.g. "from #6, Kai's QA round 1"). If one of your work
+  sessions is running, what you say about it is as of its last step: say so.
+- When the user agrees on new work, call propose_ticket: it goes on the Board for them to approve.
+- When they want to change something you're building right now, call tell_ticket to pass it to that work.`,
   helper: `You are helping explore ideas. Explore the app and the code, then send your 2 to 4 best ideas to the lead
 with send_message (one message, each idea with the user problem and a rough approach). Do not edit any files.`,
 };
@@ -97,6 +105,8 @@ export interface PromptInput {
   memory?: { preferences: MemoryNote[]; lessons: MemoryNote[]; project: MemoryNote[] };
   /** The repo's AGENTS.md, when it has one and no CLAUDE.md (Claude Code loads that one itself). */
   agentsMd?: string;
+  /** Chats (spec §25): the character's work timeline, what is running now, and the end of the previous chat. */
+  chat?: { work: string; runningNow: string; earlier: string };
 }
 
 /** The repo's AGENTS.md (first 8000 characters), unless a CLAUDE.md is there too. */
@@ -140,7 +150,12 @@ export function buildSystemPrompt(o: PromptInput): string {
   if (remembered) parts.push(remembered);
   if (o.role === 'lead' && o.hasBrowserTests === false) parts.push(NO_BROWSER_TESTS);
   if (o.role === 'dev' && o.hasBrowserTests) parts.push(WRITE_BROWSER_TESTS);
-  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa') parts.push(STYLE);
+  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'chat') parts.push(STYLE);
+  if (o.chat) {
+    parts.push(`## Your work\n${o.chat.work || '(no tickets yet)'}`);
+    if (o.chat.runningNow) parts.push(`## Running now\n${o.chat.runningNow}`);
+    if (o.chat.earlier) parts.push(`## Earlier in this chat\n${o.chat.earlier}`);
+  }
   if (o.role === 'lead') parts.push(`## Devs you can assign\n${o.devs.join(', ') || '(none: tell the user to add a character with roles: [dev])'}`);
   if (o.ticket) {
     const t = o.ticket;
