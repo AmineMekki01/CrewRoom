@@ -191,7 +191,7 @@ export class Team extends EventEmitter implements TeamPort {
     const delivered: number[] = [];
     if (to === BROADCAST) {
       for (const s of this.store.listSessions(projectId)) {
-        if (s.character !== from && s.role !== 'chat' && this.mgr.isLive(s.id)) {
+        if (s.character !== from && s.role !== 'chat' && s.role !== 'meeting' && this.mgr.isLive(s.id)) {
           this.mgr.deliver(s.id, from, text, { wake: false });
           delivered.push(s.id);
         }
@@ -882,6 +882,18 @@ export class Team extends EventEmitter implements TeamPort {
     const mcpServers = { crew: crewServer(ctx) };
     // Codex reaches the same crew tools over the local MCP server (spec §24).
     const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
+    if (s.role === 'meeting') {
+      const m = this.store.getMeeting(s.meetingId ?? -1);
+      if (!m) throw new Error('this meeting no longer exists');
+      const roleOf = (n: string) => this.characters().find((c) => c.name === n)?.roles.join(', ') ?? '';
+      const meeting = `${m.title} (${m.kind}), hosted by ${m.host}. People: ${m.participants.map((n) => `${n} (${roleOf(n)})`).join(', ')}, and the user.`;
+      return {
+        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd,
+          chat: { work: timelineText(timeline(this.store, p.id, s.character)), runningNow: '', earlier: '' }, meeting, host: m.host === s.character }),
+        codex: { sandboxMode: 'read-only', writable: [], crew },
+      };
+    }
     if (s.role === 'chat') {
       const running = this.store.listSessions(p.id).filter((x) => x.character === s.character && x.role !== 'chat' && x.status === 'running');
       const chat = {
@@ -976,7 +988,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
   private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
     // Never a chat: only the user talks there (spec §25), so teammates and the loop guard reach work sessions.
-    const mine = this.store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat');
+    const mine = this.store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.role !== 'meeting');
     return mine.find((s) => ticketId != null && s.ticketId === ticketId) ?? mine.find((s) => s.ticketId != null && this.hasActiveWork(s)) ?? mine[0];
   }
 

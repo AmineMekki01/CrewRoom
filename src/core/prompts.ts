@@ -40,6 +40,11 @@ to think through a problem with you. You only read: never edit files or start wo
   sessions is running, what you say about it is as of its last step: say so.
 - When the user agrees on new work, call propose_ticket: it goes on the Board for them to approve.
 - When they want to change something you're building right now, call tell_ticket to pass it to that work.`,
+  meeting: `You are in a meeting with the user and some teammates (listed below). It is a conversation, not work: you
+read (the code, recall, get_history) but never edit files or start work here.
+- Keep each message short and concrete: a few sentences, a list only when it helps. Say what you think, and why.
+- To ask a teammate something, write @Name in your message: they answer next. Don't @mention yourself.
+- Cite tickets, PRs and people when you talk about past work. Read the code when a question needs it.`,
   helper: `You are helping explore ideas. Explore the app and the code, then send your 2 to 4 best ideas to the lead
 with send_message (one message, each idea with the user problem and a rough approach). Do not edit any files.`,
 };
@@ -107,6 +112,9 @@ export interface PromptInput {
   agentsMd?: string;
   /** Chats (spec §25): the character's work timeline, what is running now, and the end of the previous chat. */
   chat?: { work: string; runningNow: string; earlier: string };
+  /** Meetings (spec §26): one line about the meeting, and whether this character hosts it. */
+  meeting?: string;
+  host?: boolean;
 }
 
 /** The repo's AGENTS.md (first 8000 characters), unless a CLAUDE.md is there too. */
@@ -150,7 +158,11 @@ export function buildSystemPrompt(o: PromptInput): string {
   if (remembered) parts.push(remembered);
   if (o.role === 'lead' && o.hasBrowserTests === false) parts.push(NO_BROWSER_TESTS);
   if (o.role === 'dev' && o.hasBrowserTests) parts.push(WRITE_BROWSER_TESTS);
-  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'chat') parts.push(STYLE);
+  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'chat' || o.role === 'meeting') parts.push(STYLE);
+  if (o.meeting) {
+    parts.push(`## This meeting\n${o.meeting}`);
+    if (o.host) parts.push(`## You host it\nWhen the user mentions no one, you answer and bring in the right people with @Name. Keep it on track. When asked to wrap up, call end_meeting with a short summary, the decisions, open questions and action items.`);
+  }
   if (o.chat) {
     parts.push(`## Your work\n${o.chat.work || '(no tickets yet)'}`);
     if (o.chat.runningNow) parts.push(`## Running now\n${o.chat.runningNow}`);
