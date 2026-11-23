@@ -14,7 +14,7 @@ import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktre
 import { buildSystemPrompt, readAgentsMd } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
-import { AppRunner, detectDevCommand } from './apps';
+import { AppRunner, detectDevCommand, freeOwnPort, runSandboxed } from './apps';
 import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
@@ -905,11 +905,37 @@ export class Team extends EventEmitter implements TeamPort {
     // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
     const scratch = path.join(this.o.home, 'tmp', String(p.id));
     const npmCache = path.join(this.agentCache(), 'npm');
-    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache } });
+    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache }, ownRoots: this.ticketFolders(ctx) });
     const t = this.store.getTicket(ctx.ticketId!)!;
     if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
     if (ctx.role === 'reviewer') this.reviewerRan.add(`${t.id}:${t.round}`);
     return url;
+  }
+
+  /** A ticket's own folders: the dev worktree and the reviewer's and QA's copies. */
+  private ticketFolders(ctx: ToolCtx): string[] {
+    const t = this.store.getTicket(ctx.ticketId!)!;
+    return [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)];
+  }
+
+  /** Spec §28: a package.json script, run by Crewroom in the caller's folder under the app sandbox (ports, browsers). */
+  async runTests(ctx: ToolCtx, script: string, installBrowsers = false): Promise<string> {
+    if (!['dev', 'reviewer', 'qa'].includes(ctx.role)) throw new Error('only devs, reviewers and QA run tests.');
+    const { key, cwd, port } = this.appFor(ctx);
+    let scripts: Record<string, string> = {};
+    try { scripts = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package.json */ }
+    if (!/^[\w:.-]+$/.test(script) || !scripts[script]) throw new Error(`no script "${script}" in package.json. Scripts: ${Object.keys(scripts).join(', ') || '(none)'}`);
+    this.apps.stop(key); // the tests start their own server on this port
+    const busy = await freeOwnPort(port, this.ticketFolders(ctx));
+    const cache = this.agentCache();
+    const run = `npm run ${script}`;
+    const r = await runSandboxed({
+      cwd, command: installBrowsers ? `npx playwright install chromium && ${run}` : run, timeoutMs: 10 * 60_000,
+      writable: [path.join(this.o.home, 'tmp', String(ctx.projectId)), cache],
+      env: { PORT: String(port), npm_config_cache: path.join(cache, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(cache, 'ms-playwright') },
+    });
+    const head = `${run} → ${r.timedOut ? 'stopped after 10 minutes' : `exit ${r.code}`}${busy.others.length ? ` (port ${port} is used by another program: tests that need it can fail)` : ''}`;
+    return `${head}\n\n${r.output.split('\n').slice(-150).join('\n')}`;
   }
 
   stopApp(ctx: ToolCtx): void {
