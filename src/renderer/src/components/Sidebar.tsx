@@ -23,6 +23,8 @@ interface Props {
   onCycleTheme: () => void;
   view: View;
   onBoard: () => void;
+  onCharacter: (name: string) => void;
+  characterName: string | null;
   onMemory: () => void;
   openTickets: number;
 }
@@ -73,7 +75,9 @@ export function Sidebar(p: Props) {
       <section>
         <h2>Characters <button onClick={p.onOpenCharacters}>Manage</button></h2>
         {p.characters.map((c) => (
-          <div key={c.name} className="item" title={c.unsupported ? `${c.tool} arrives in a later stage` : c.personality}>
+          <div key={c.name} className={`item ${p.characterName === c.name ? 'selected' : ''}`} title={c.unsupported ? `${c.tool} arrives in a later stage` : `${c.personality}\n\nClick to see their work and chat with them.`}
+            role="button" tabIndex={0} onClick={() => p.projectId != null && !c.unsupported && p.onCharacter(c.name)}
+            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && p.projectId != null && !c.unsupported && p.onCharacter(c.name)}>
             <Avatar name={c.name} />
             <span className="title">{c.name}</span>
             <span className="note">{c.unsupported ? c.tool : c.roles.join(', ')}</span>

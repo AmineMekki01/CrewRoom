@@ -182,6 +182,10 @@ export interface SwarmApi {
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */
   pollGitHub(projectId: number): Promise<void>;
+  /** A character's work in a project (spec §25): their tickets, newest first, and their sessions running now. */
+  characterTimeline(projectId: number, name: string): Promise<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>;
+  /** Today's chat with a character in this project (created when missing). */
+  characterChat(projectId: number, name: string): Promise<Session>;
   /** Open tickets whose branches change the same files (spec §25). */
   overlaps(projectId: number): Promise<{ ticketId: number; with: number; files: string[] }[]>;
   /** Claude accounts with their latest usage (spec §23). */
@@ -272,3 +276,9 @@ export interface Account {
 }
 /** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
 export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }
+
+/** One ticket in a character's work, as the character page and their chat show it (spec §25). */
+export interface TimelineItem {
+  ticketId: number; title: string; role: 'dev' | 'reviewer' | 'qa'; status: Ticket['status'];
+  pr: number | null; result: string | null; updatedAt: number;
+}

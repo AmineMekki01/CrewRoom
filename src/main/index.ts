@@ -12,6 +12,7 @@ import { charactersDir, dbPath, swarmHome } from '../core/paths';
 import { Memory } from '../core/memory';
 import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { codexBinary } from '../core/codexSession';
+import { timeline } from '../core/timeline';
 import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
 import { localEmbedder } from '../core/embedder';
 import { haikuComplete } from '../core/noteWriter';
@@ -233,6 +234,12 @@ function setup(): SessionManager {
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     overlaps: (projectId: number) => team.overlaps(projectId),
+    characterTimeline: (projectId: number, name: string) => ({
+      items: timeline(store, projectId, name),
+      running: store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.status === 'running')
+        .map((s) => ({ sessionId: s.id, title: s.title, role: s.role })),
+    }),
+    characterChat: (projectId: number, name: string) => team.chatFor(projectId, name),
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id) })),
     addAccount: (provider: 'claude-code' | 'codex' = 'claude-code') => {
       const account = accounts.add(provider);
