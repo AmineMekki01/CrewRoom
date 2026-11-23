@@ -4,7 +4,7 @@ import { Avatar } from './Avatar';
 import { swarm } from '../api';
 
 export type SettingsTab = 'characters' | 'accounts';
-export type AccountRow = Account & { usage: Usage | null };
+export type AccountRow = Account & { usage: Usage | null; notice?: string | null };
 
 const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer'] as const;
 const ROLE_HELP: Record<(typeof ROLES)[number], string> = {
@@ -186,7 +186,7 @@ function Bar({ label, pct, cap }: { label: string; pct: number | null; cap: numb
 
 function AccountRowView({ a, onError }: { a: AccountRow; onError: (m: string) => void }) {
   const resets = a.usage?.resetsAt ? `resets ${new Date(a.usage.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
-  const who = [a.configDir == null ? 'Terminal login' : '', a.email ?? (a.configDir != null ? 'Not logged in yet' : ''), a.plan ?? ''].filter(Boolean).join(' · ');
+  const who = [a.configDir == null ? 'Terminal login (follows whatever your terminal is signed in to)' : '', a.email ?? (a.configDir != null ? 'Not logged in yet' : ''), a.plan ?? ''].filter(Boolean).join(' · ');
   return (
     <div className={`account-row ${a.enabled ? '' : 'off'}`}>
       <div className="account-head">
@@ -194,6 +194,7 @@ function AccountRowView({ a, onError }: { a: AccountRow; onError: (m: string) =>
         <span className="note">{who}</span>
         <label className="check toggle"><input type="checkbox" checked={a.enabled} onChange={(e) => swarm.updateAccount(a.id, { enabled: e.target.checked })} /> On</label>
       </div>
+      {a.notice && <div className="callout small bad" role="alert">{a.notice}</div>}
       {a.provider === 'opencode' ? <p className="note">OpenCode reports what each turn costs, not usage limits: no cap.</p> : (
         <>
           <Bar label="5-hour" pct={a.usage?.fiveHour ?? null} cap={a.cap} />
