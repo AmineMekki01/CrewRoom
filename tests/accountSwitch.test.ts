@@ -67,7 +67,7 @@ test('with every account full nothing starts, and it starts when one has room ag
   const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
   expect(opened).toHaveLength(0);
   expect(store.getSession(s.id)!.status).toBe('waiting');
-  expect(full).toEqual([{ sessionId: s.id, projectId: project.id, resetsAt: resets }]);
+  expect(full).toEqual([{ sessionId: s.id, projectId: project.id, resetsAt: resets, tool: 'claude-code' }]);
   await setUsage(a1.id, u(5, 10));
   expect(opened).toHaveLength(1);
   expect(opened[0].send).toHaveBeenCalledWith('hi');

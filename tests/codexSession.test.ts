@@ -60,7 +60,7 @@ test("Codex agents can't write all of /tmp: only their folder and the folders Cr
   const c = fakeCodex(() => []);
   new CodexSession({ cwd: '/w', instructions: '', sandboxMode: 'workspace-write', mcpServers: {}, onEvent: () => {}, onEnd: () => {},
     codexFactory: (o) => { config = o.config; return c.codex; } });
-  expect(config.sandbox_workspace_write).toEqual({ exclude_slash_tmp: true, exclude_tmpdir_env_var: true });
+  expect(config.sandbox_workspace_write).toEqual({ exclude_slash_tmp: true, exclude_tmpdir_env_var: true, writable_roots: [] });
 });
 
 test('stop aborts the running turn', async () => {
@@ -108,4 +108,43 @@ test('a resumed session continues its thread, and close drops queued messages', 
   expect(c.started[0]).toMatchObject({ resume: 't9', sandboxMode: 'read-only' });
   expect(c.runs).toEqual(['a']);
   expect(onEnd).toHaveBeenCalled();
+});
+
+test("I1: the user's own Codex MCP servers are switched off for agents, and their extra writable folders don't apply", () => {
+  const home = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'cxh-'));
+  require('node:fs').writeFileSync(`${home}/config.toml`, 'model = "x"\n[mcp_servers.github]\ncommand = "gh-mcp"\n[mcp_servers."my server"]\nurl = "http://x"\n[mcp_servers.github.env]\nA = "1"\n');
+  let config: any;
+  const c = fakeCodex(() => []);
+  new CodexSession({ cwd: '/w', configHome: home, instructions: '', sandboxMode: 'workspace-write', mcpServers: { crew: { url: 'u' } }, onEvent: () => {}, onEnd: () => {},
+    codexFactory: (o) => { config = o.config; return c.codex; } });
+  expect(config.mcp_servers).toEqual({ crew: { url: 'u' }, github: { enabled: false }, 'my server': { enabled: false } });
+  expect(config.sandbox_workspace_write.writable_roots).toEqual([]);
+});
+
+test('I6: a failed turn is reported once, with its own message', async () => {
+  const events: SwarmEvent[] = [];
+  const codex: CodexLike = { startThread: () => thread, resumeThread: () => thread };
+  const thread = { runStreamed: async () => ({ events: (async function* () { yield { type: 'turn.failed', error: { message: 'model overloaded' } } as never; throw new Error('Codex Exec exited with code 1'); })() }) };
+  const s = new CodexSession({ cwd: '/w', instructions: '', sandboxMode: 'read-only', mcpServers: {}, onEvent: (e) => events.push(e), onEnd: () => {}, codexFactory: () => codex });
+  s.send('go');
+  await tick();
+  expect(events.filter((e) => e.kind === 'turn_done')).toEqual([{ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'model overloaded' }]);
+});
+
+test('I3: a session reports the messages it has not run yet, and the one it is running', async () => {
+  const c = fakeCodex(() => [], { hold: true });
+  const { s } = session(c);
+  s.send('A');
+  s.send('B');
+  s.send('C');
+  await tick();
+  expect(s.current()).toBe('A');
+  expect(s.pending()).toEqual(['B', 'C']);
+});
+
+test('I7: take over and login use the Codex that comes with Crewroom', async () => {
+  const { codexBinary } = await import('../src/core/codexSession');
+  const bin = codexBinary();
+  expect(bin).toMatch(/@openai\/codex-[a-z0-9-]+\/vendor\/.+\/codex$/);
+  expect(require('node:fs').statSync(bin).mode & 0o111).toBeTruthy();
 });

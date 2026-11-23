@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 import { Codex, type CodexOptions, type ThreadEvent, type ThreadOptions } from '@openai/codex-sdk';
 import type { SwarmEvent } from '../shared/types';
 
@@ -22,6 +25,12 @@ export interface CodexSessionOpts {
   resumeId?: string;
   /** CODEX_HOME of the account; undefined = the terminal's ~/.codex. */
   codexHome?: string;
+  /** The folder whose config.toml Codex reads (the account's, or ~/.codex): its MCP servers are switched off. */
+  configHome?: string;
+  /** Network for the agent's commands (default off: Codex has no domain allowlist, so a push could not be stopped). */
+  networkAccess?: boolean;
+  /** Set in every agent shell whatever the user's Codex shell settings (the git hooks rely on them). */
+  shellEnv?: Record<string, string>;
   /** The character's prompt: who they are, their role, the project and ticket (Codex `developer_instructions`). */
   instructions: string;
   sandboxMode: 'workspace-write' | 'read-only';
@@ -35,6 +44,34 @@ export interface CodexSessionOpts {
 }
 
 const MAX_OUTPUT = 4000;
+
+/** The user's own Codex MCP servers in a config.toml (top-level `[mcp_servers.<name>]` tables). */
+export function userMcpServers(configHome?: string): string[] {
+  if (!configHome) return [];
+  let text: string;
+  try { text = fs.readFileSync(path.join(configHome, 'config.toml'), 'utf8'); } catch { return []; }
+  const names = [...text.matchAll(/^\s*\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]\s*$/gm)].map((m) => m[1] ?? m[2]);
+  return [...new Set(names)];
+}
+
+/** The Codex binary that comes with Crewroom (the SDK's), for take over and login; `codex` on PATH as a fallback. */
+export function codexBinary(): string {
+  try {
+    const req = createRequire(__filename);
+    const pkg = path.dirname(req.resolve(`@openai/codex-${process.platform}-${process.arch}/package.json`));
+    const find = (dir: string, depth: number): string | null => {
+      for (const n of fs.readdirSync(dir)) {
+        const p = path.join(dir, n);
+        if (n === 'codex' && fs.statSync(p).isFile()) return p;
+        if (depth < 4 && fs.statSync(p).isDirectory()) { const f = find(p, depth + 1); if (f) return f; }
+      }
+      return null;
+    };
+    return find(path.join(pkg, 'vendor'), 0) ?? 'codex';
+  } catch {
+    return 'codex';
+  }
+}
 
 /** One Codex event → Crewroom's events (spec §24): the same history, memory and UI as Claude sessions. */
 export function codexNormalize(e: ThreadEvent, model: string): SwarmEvent[] {
@@ -77,23 +114,27 @@ export function codexNormalize(e: ThreadEvent, model: string): SwarmEvent[] {
  */
 export class CodexSession {
   private queue: string[] = [];
-  private running = false;
+  private running: string | null = null;
   private closed = false;
   private abort: AbortController | null = null;
   private thread: CodexThread;
 
   constructor(private o: CodexSessionOpts) {
+    // Codex merges these into the user's config.toml: switch the user's own MCP servers off (spec §24) and drop
+    // their extra writable folders, so an agent gets exactly Crewroom's tools and folders.
+    const off = Object.fromEntries(userMcpServers(o.configHome).filter((n) => !o.mcpServers[n]).map((n) => [n, { enabled: false }]));
     const config: Record<string, unknown> = {
-      mcp_servers: o.mcpServers, developer_instructions: o.instructions,
+      mcp_servers: { ...o.mcpServers, ...off }, developer_instructions: o.instructions,
       // Codex's workspace-write also allows all of /tmp and $TMPDIR by default: like Claude agents, only their
       // folder and the folders Crewroom adds (verified live 2026-11-23: a write into /tmp succeeded without this).
-      sandbox_workspace_write: { exclude_slash_tmp: true, exclude_tmpdir_env_var: true },
+      sandbox_workspace_write: { exclude_slash_tmp: true, exclude_tmpdir_env_var: true, writable_roots: [] },
+      ...(o.shellEnv && Object.keys(o.shellEnv).length ? { shell_environment_policy: { set: o.shellEnv } } : {}),
     };
     const env = { ...process.env, ...o.env, ...(o.codexHome ? { CODEX_HOME: o.codexHome } : {}) } as Record<string, string>;
     const codex = (o.codexFactory ?? ((x) => new Codex(x) as unknown as CodexLike))({ env, config: config as CodexOptions['config'] });
     const thread: ThreadOptions = {
       workingDirectory: o.cwd, model: o.model, sandboxMode: o.sandboxMode, approvalPolicy: 'never', skipGitRepoCheck: true,
-      additionalDirectories: o.additionalDirectories, networkAccessEnabled: o.sandboxMode === 'workspace-write',
+      additionalDirectories: o.additionalDirectories, networkAccessEnabled: o.networkAccess ?? false,
     };
     this.thread = o.resumeId ? codex.resumeThread(o.resumeId, thread) : codex.startThread(thread);
   }
@@ -102,6 +143,16 @@ export class CodexSession {
     if (this.closed) return;
     this.queue.push(text);
     void this.pump();
+  }
+
+  /** Messages not run yet, in order (a session that moves takes them along). */
+  pending(): string[] {
+    return [...this.queue];
+  }
+
+  /** The message of the running turn, if any. */
+  current(): string | null {
+    return this.running;
   }
 
   async interrupt(): Promise<void> {
@@ -116,24 +167,35 @@ export class CodexSession {
     setTimeout(() => this.o.onEnd(), 0);
   }
 
+  private pumping = false;
+
   private async pump(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
+    if (this.pumping) return;
+    this.pumping = true;
     try {
-      while (!this.closed && this.queue.length) await this.turn(this.queue.shift()!);
+      while (!this.closed && this.queue.length) {
+        this.running = this.queue.shift()!;
+        await this.turn(this.running);
+        this.running = null;
+      }
     } finally {
-      this.running = false;
+      this.pumping = false;
+      this.running = null;
     }
   }
 
   private async turn(text: string): Promise<void> {
     const abort = (this.abort = new AbortController());
     const model = this.o.model ?? 'default';
+    let ended = false; // the turn already reported its end: Codex exiting non-zero after a failed turn says nothing new
     try {
       const { events } = await this.thread.runStreamed(text, { signal: abort.signal });
-      for await (const e of events) for (const x of codexNormalize(e, model)) this.o.onEvent(x);
+      for await (const e of events) {
+        if (e.type === 'turn.completed' || e.type === 'turn.failed') ended = true;
+        for (const x of codexNormalize(e, model)) this.o.onEvent(x);
+      }
     } catch (e) {
-      if (this.closed) return;
+      if (this.closed || ended) return;
       if (abort.signal.aborted) {
         this.o.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 0, outputTokens: 0, stopped: true });
         return;

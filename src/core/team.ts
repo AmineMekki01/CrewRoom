@@ -16,7 +16,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, InboxKind, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
@@ -35,7 +35,7 @@ const BUSY: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
-const ACCOUNTS_FULL = 'All Claude accounts are at their cap';
+const ACCOUNTS_FULL = /^All (Claude|Codex) accounts are at their cap/;
 const BROADCAST = 'all';
 
 /** Whether the project has a browser-test setup: @playwright/test in package.json. */
@@ -98,13 +98,18 @@ export class Team extends EventEmitter implements TeamPort {
       this.watch(se);
     });
     // Spec §23: one alert per project while sessions wait for an account with room; cleared when work resumes.
-    mgr.on('accounts-full', (x: { projectId: number; resetsAt: number | null }) => {
-      if (this.store.openInbox(x.projectId).some((i) => i.text.startsWith(ACCOUNTS_FULL))) return;
+    mgr.on('accounts-full', (x: { projectId: number; resetsAt: number | null; tool?: Provider }) => {
+      const head = `All ${x.tool === 'codex' ? 'Codex' : 'Claude'} accounts are at their cap`;
+      if (this.store.openInbox(x.projectId).some((i) => i.text.startsWith(head))) return;
       const at = x.resetsAt ? ` The first resets at ${new Date(x.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : '';
-      this.addItem({ projectId: x.projectId, kind: 'alert', text: `${ACCOUNTS_FULL}.${at}` });
+      this.addItem({ projectId: x.projectId, kind: 'alert', text: `${head}.${at}` });
+    });
+    mgr.on('accounts-missing', (x: { projectId: number; sessionId: number; text: string }) => {
+      const s = this.store.getSession(x.sessionId);
+      this.addItem({ projectId: x.projectId, kind: 'alert', sessionIds: [x.sessionId], ticketId: s?.ticketId ?? null, text: `${s?.character ?? 'An agent'} can't start: ${x.text}` });
     });
     mgr.on('accounts-free', (x: { projectId: number }) => {
-      for (const i of this.store.openInbox(x.projectId)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
+      for (const i of this.store.openInbox(x.projectId)) if (ACCOUNTS_FULL.test(i.text)) this.dismiss(i.id);
     });
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
@@ -644,7 +649,7 @@ export class Team extends EventEmitter implements TeamPort {
   recover(): void {
     // Spec §23: "accounts full" alerts from before the restart are stale; waiting work is queued again below.
     for (const p of this.store.listProjects()) {
-      for (const i of this.store.openInbox(p.id)) if (i.text.startsWith(ACCOUNTS_FULL)) this.dismiss(i.id);
+      for (const i of this.store.openInbox(p.id)) if (ACCOUNTS_FULL.test(i.text)) this.dismiss(i.id);
     }
     this.mgr.resumeWaiting();
     for (const p of this.store.listProjects()) {
@@ -812,7 +817,10 @@ export class Team extends EventEmitter implements TeamPort {
         permissionMode: 'acceptEdits',
         sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache() }),
         // On Codex: commits need the worktree's and the repo's git data; the git hooks still refuse other branches.
-        codex: { sandboxMode: 'workspace-write', writable: [dirs.own, dirs.common, this.agentCache()], crew, browser: devBrowser?.mcpServers.playwright },
+        // On Codex (no deny list, and the hooks trust an env var the agent controls): only what a commit on its own
+        // branch writes. Never the repo's config, hooks, HEAD or the user's branches (review of 5b, C1).
+        codex: { sandboxMode: 'workspace-write', crew, browser: devBrowser?.mcpServers.playwright,
+          writable: [dirs.own, `${dirs.common}/objects`, `${dirs.common}/refs/heads/swarm`, `${dirs.common}/logs`, this.agentCache()] },
         additionalDirectories: [tmpDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         disallowedTools: NO_CROSS_SESSION,

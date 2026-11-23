@@ -11,6 +11,7 @@ import { loadCharacters, ensureDefaultCharacter, saveCharacter, deleteCharacter,
 import { charactersDir, dbPath, swarmHome } from '../core/paths';
 import { Memory } from '../core/memory';
 import { CrewMcpHttp } from '../core/crewMcpHttp';
+import { codexBinary } from '../core/codexSession';
 import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
 import { localEmbedder } from '../core/embedder';
 import { haikuComplete } from '../core/noteWriter';
@@ -236,7 +237,7 @@ function setup(): SessionManager {
       const account = accounts.add(provider);
       const codex = provider === 'codex';
       const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
-        codex ? 'codex login' : 'claude', codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! });
+        codex ? `'${codexBinary()}' login` : 'claude', codex ? { CODEX_HOME: account.configDir! } : { CLAUDE_CONFIG_DIR: account.configDir! });
       return { account, ptyId, title: codex ? `${account.label}: sign in in the browser` : `${account.label}: type /login` };
     },
     loginDone: async (accountId: number, ptyId: string) => {
@@ -277,7 +278,7 @@ function setup(): SessionManager {
       // Codex sessions resume with Codex (spec §24), each in its account's own folder.
       const codex = s.provider === 'codex';
       const ptyId = spawnPty(cwd, (pid, data) => toWindow('swarm:ptyData', { id: pid, data }), (pid, code) => toWindow('swarm:ptyExit', { id: pid, code }),
-        codex ? `codex resume '${id}'` : `claude --resume '${id}'`,
+        codex ? `'${codexBinary()}' resume '${id}'` : `claude --resume '${id}'`,
         configDir ? (codex ? { CODEX_HOME: configDir } : { CLAUDE_CONFIG_DIR: configDir }) : undefined);
       return { ptyId, title: `${s.character} · ${s.title}` };
     },
