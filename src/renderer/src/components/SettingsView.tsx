@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Account, Character, CharacterError, ModelChoice, Provider, Usage } from '../../../shared/types';
 import { Avatar } from './Avatar';
+import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
 
 export type SettingsTab = 'characters' | 'accounts';
@@ -51,8 +52,8 @@ const draftOf = (c: Character, accounts: AccountRow[]): Draft => ({
   account: accounts.find((a) => String(a.id) === c.account || a.label === c.account)?.id ?? null,
 });
 
-function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
-  original: Character | null; initial: Draft; accounts: AccountRow[]; onSaved: (name: string) => void; onDeleted: () => void;
+function CharacterForm({ original, copyOf, initial, accounts, onSaved, onDeleted, onDuplicate }: {
+  original: Character | null; copyOf?: string; initial: Draft; accounts: AccountRow[]; onSaved: (name: string) => void; onDeleted: () => void; onDuplicate?: () => void;
 }) {
   const models = useModels();
   const [d, setD] = useState(initial);
@@ -62,7 +63,8 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
   const set = (patch: Partial<Draft> | ((d: Draft) => Partial<Draft>)) => { setD((prev) => ({ ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) })); setSaved(false); };
   const save = async () => {
     try {
-      await swarm.saveCharacter({ name: d.name, tool: d.tool, model: d.model || undefined, chatModel: d.chatModel || undefined, roles: d.roles, personality: d.personality,
+      await swarm.saveCharacter({ name: d.name, tool: d.tool, model: d.model || undefined, chatModel: d.chatModel || undefined, roles: d.roles,
+        personality: copyOf ? personalityFor(d.personality, copyOf, d.name.trim()) : d.personality,
         account: d.account, backup: d.backup, returnToMain: d.returnToMain }, original?.name);
       setError(null);
       setSaved(true);
@@ -75,7 +77,9 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
     <form className="settings-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <label>Name
         <input value={d.name} onChange={(e) => set({ name: e.target.value })} disabled={!!original} placeholder="e.g. Sara" autoFocus={!original} />
-        {original && <span className="note">A name can't change: sessions, tickets and memory use it.</span>}
+        <span className="note">{original
+          ? 'Names are permanent: sessions, tickets and memory use them. To use another name, duplicate this character.'
+          : `${copyOf ? `A copy of ${copyOf}: everything is copied but the name and their history. ` : ''}Pick the name carefully: it's permanent, because sessions, tickets and memory use it.`}</span>
       </label>
       <fieldset>
         <legend>Roles</legend>
@@ -135,6 +139,7 @@ function CharacterForm({ original, initial, accounts, onSaved, onDeleted }: {
       <div className="settings-actions">
         <button type="submit" className="primary">{original ? 'Save' : 'Create character'}</button>
         {saved && <span className="note">Saved.</span>}
+        {original && onDuplicate && <button type="button" onClick={onDuplicate}>Duplicate</button>}
         {original && (
           <button type="button" className="danger-link" onClick={async () => {
             try { await swarm.deleteCharacter(original.name); onDeleted(); } catch (e) { setError(message(e)); }
@@ -150,24 +155,28 @@ function CharactersTab({ characters, errors, accounts, onChanged }: {
 }) {
   const models = useModels();
   const [selected, setSelected] = useState<string | 'new' | null>(characters[0]?.name ?? 'new');
+  const [copyOf, setCopyOf] = useState<Character | null>(null); // "+ New character" filled from this one
   const current = characters.find((c) => c.name === selected) ?? null;
+  const pick = (s: string | 'new') => { setSelected(s); setCopyOf(null); };
   return (
     <div className="settings-split">
       <div className="settings-list">
         {characters.map((c) => (
-          <button key={c.name} className={`settings-item ${c.name === selected ? 'on' : ''}`} onClick={() => setSelected(c.name)}>
+          <button key={c.name} className={`settings-item ${c.name === selected ? 'on' : ''}`} onClick={() => pick(c.name)}>
             <Avatar name={c.name} />
             <span className="title">{c.name}</span>
             <span className="note">{c.roles.join(', ')} · {toolName(c.tool)}{c.model ? ` ${modelName(models[c.tool], c.model)}` : ''}{c.backup ? ` → ${toolName(c.backup)}` : ''}</span>
           </button>
         ))}
-        <button className={`settings-item new ${selected === 'new' ? 'on' : ''}`} onClick={() => setSelected('new')}>+ New character</button>
+        <button className={`settings-item new ${selected === 'new' ? 'on' : ''}`} onClick={() => pick('new')}>+ New character</button>
         {errors.map((e) => <div key={e.file} className="char-error">{e.file.split('/').pop()}: {e.message}</div>)}
         <button className="linkish" onClick={() => swarm.openCharactersFolder()}>Open the characters folder</button>
       </div>
       <div className="settings-detail">
-        <CharacterForm key={selected ?? 'none'} original={current} initial={current ? draftOf(current, accounts) : EMPTY} accounts={accounts}
-          onSaved={async (name) => { await onChanged(); setSelected(name); }} onDeleted={async () => { await onChanged(); setSelected('new'); }} />
+        <CharacterForm key={`${selected ?? 'none'}:${copyOf?.name ?? ''}`} original={current} copyOf={copyOf?.name}
+          initial={current ? draftOf(current, accounts) : copyOf ? { ...draftOf(copyOf, accounts), name: '' } : EMPTY} accounts={accounts}
+          onSaved={async (name) => { await onChanged(); pick(name); }} onDeleted={async () => { await onChanged(); pick('new'); }}
+          onDuplicate={current ? () => { setSelected('new'); setCopyOf(current); } : undefined} />
       </div>
     </div>
   );
