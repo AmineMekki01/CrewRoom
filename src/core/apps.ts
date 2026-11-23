@@ -38,12 +38,22 @@ export function runSandboxed(o: { cwd: string; command: string; env?: Record<str
     proc.stdout!.on('data', keep);
     proc.stderr!.on('data', keep);
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; killGroup(proc.pid!, 'SIGKILL'); }, o.timeoutMs);
-    proc.on('close', (code) => {
+    let done = false;
+    let code: number | null = null;
+    // Ends when the command ends, even if something it left behind (in the background, or detached) holds the output.
+    const finish = () => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       killGroup(proc.pid!, 'SIGKILL'); // servers the tests started and left behind
+      proc.stdout!.destroy();
+      proc.stderr!.destroy();
       resolve({ code, output: lines.join('\n').trim(), timedOut });
-    });
+    };
+    const timer = setTimeout(() => { timedOut = true; killGroup(proc.pid!, 'SIGKILL'); setTimeout(finish, 1000); }, o.timeoutMs);
+    proc.on('exit', (c) => { code = c; killGroup(proc.pid!, 'SIGKILL'); setTimeout(finish, 500); });
+    proc.on('close', (c) => { code ??= c; finish(); });
+    proc.on('error', (e) => { lines.push(e.message); finish(); });
   });
 }
 

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { query, type SDKUserMessage, type Options, type SandboxSettings } from '@anthropic-ai/claude-agent-sdk';
 import { AsyncQueue } from './asyncQueue';
 import { normalize } from './normalize';
@@ -35,6 +38,7 @@ export class ClaudeSession {
   private q: ReturnType<QueryFn>;
 
   constructor(private o: ClaudeSessionOpts) {
+    const autoBash = !!o.sandbox?.enabled && o.sandbox.allowUnsandboxedCommands === false && !excludesCommands(o.configDir);
     const options: Options = {
       cwd: o.cwd,
       model: o.model,
@@ -45,11 +49,12 @@ export class ClaudeSession {
       // The user's commits and PRs stay theirs: no co-author trailer or tool footer.
       settings: { attribution: { commit: '', pr: '' } },
       abortController: this.abort,
-      canUseTool: async (toolName, input, { signal }) => {
+      canUseTool: async (toolName, input, { signal, matchedAskRule }) => {
         const reason = o.preCheck?.(toolName, input);
         if (reason) return { behavior: 'deny', message: reason };
-        // Spec §28: a shell command that can only run inside the sandbox needs no question to the user.
-        if (toolName === 'Bash' && o.sandbox?.enabled && o.sandbox.allowUnsandboxedCommands === false) return { behavior: 'allow', updatedInput: input };
+        // Spec §28: a shell command that can only run inside the sandbox needs no question to the user. Not when the
+        // user's own ask rule wants one, or their settings take commands out of the sandbox (those run outside it).
+        if (toolName === 'Bash' && autoBash && !matchedAskRule) return { behavior: 'allow', updatedInput: input };
         return (await o.onPermission(toolName, input, signal)) === 'allow'
           ? { behavior: 'allow', updatedInput: input }
           : { behavior: 'deny', message: 'Denied by user' };
@@ -97,4 +102,12 @@ export class ClaudeSession {
     this.input.end();
     this.abort.abort();
   }
+}
+
+/** Whether the user's or managed Claude settings take any command out of the sandbox (spec §28). */
+function excludesCommands(configDir?: string | null): boolean {
+  const files = [path.join(configDir ?? path.join(os.homedir(), '.claude'), 'settings.json'), '/Library/Application Support/ClaudeCode/managed-settings.json'];
+  return files.some((f) => {
+    try { return ((JSON.parse(fs.readFileSync(f, 'utf8')) as { sandbox?: { excludedCommands?: string[] } }).sandbox?.excludedCommands ?? []).length > 0; } catch { return false; }
+  });
 }

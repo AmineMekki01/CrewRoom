@@ -66,3 +66,30 @@ describe('the run_tests tool', () => {
     expect(await handlers.run_tests({ ...ctx, role: 'lead' as const }, { script: 'test' })).toMatch(/^Error/);
   });
 });
+
+describe('runs end when the command ends', () => {
+  test('something left running in the background does not hold the result', async () => {
+    const t0 = Date.now();
+    const r = await runSandboxed({ cwd: tmp(), command: 'sleep 30 & echo done; exit 0', writable: [], timeoutMs: 60000 });
+    expect(r).toMatchObject({ code: 0, timedOut: false, output: 'done' });
+    expect(Date.now() - t0).toBeLessThan(4000);
+  });
+
+  test('a detached process holding the output still ends at the timeout', async () => {
+    const t0 = Date.now();
+    const r = await runSandboxed({ cwd: tmp(), command: `perl -MPOSIX -e 'POSIX::setsid(); exec "sleep","30"' & sleep 30`, writable: [], timeoutMs: 1000 });
+    expect(r.timedOut).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(4000);
+  });
+});
+
+test('a second run_tests while one is going is refused', async () => {
+  const c = await crew();
+  const { a } = await c.twoDevs();
+  const t = c.store.getTicket(a.id)!;
+  fs.writeFileSync(path.join(t.worktree!, 'package.json'), JSON.stringify({ scripts: { test: 'sleep 1; echo ok' } }));
+  const ctx = { team: c.team, sessionId: 1, character: 'Amine', role: 'dev' as const, projectId: c.projectId, ticketId: t.id };
+  const [one, two] = await Promise.all([handlers.run_tests(ctx, { script: 'test' }), handlers.run_tests(ctx, { script: 'test' })]);
+  expect([one, two].filter((x) => x.startsWith('npm run test → exit 0'))).toHaveLength(1);
+  expect([one, two].filter((x) => x.includes('a run is already going'))).toHaveLength(1);
+}, 30000);

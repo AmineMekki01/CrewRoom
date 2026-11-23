@@ -365,7 +365,8 @@ export class SessionManager extends EventEmitter {
         sandboxMode: cx.sandboxMode, additionalDirectories: [...(setup.additionalDirectories ?? []), ...cx.writable], env: setup.env,
         networkAccess: false, shellEnv: setup.env,
         // Crewroom's own servers only, trusted: Codex can't ask for approval mid-run (spec §24).
-        mcpServers: { ...(crew ? { crew: { url: crew.url, default_tools_approval_mode: 'approve' as const } } : {}),
+        // run_tests can take up to 10 minutes: Codex's own default gives up on a tool after 60 s.
+        mcpServers: { ...(crew ? { crew: { url: crew.url, default_tools_approval_mode: 'approve' as const, tool_timeout_sec: 660 } } : {}),
           ...(cx.browser ? { playwright: { ...browser, default_tools_approval_mode: 'approve' as const } } : {}) },
         onEvent: (e) => this.onEvent(sessionId, e), onEnd,
       });
