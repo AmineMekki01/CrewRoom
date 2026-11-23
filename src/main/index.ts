@@ -1,3 +1,5 @@
+import { EgressProxy } from '../core/egress';
+import { opencodeBinary } from '../core/opencodeSession';
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, shell } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,10 +15,11 @@ import { Memory } from '../core/memory';
 import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { codexBinary } from '../core/codexSession';
 import { timeline } from '../core/timeline';
-import { claudeModels, codexModels } from '../core/models';
+import { claudeModels, codexModels, opencodeModels } from '../core/models';
 import type { MeetingKind, ModelChoice } from '../shared/types';
 
 let claudeList: Promise<ModelChoice[]> | null = null;
+let opencodeList: Promise<ModelChoice[]> | null = null;
 /** If Claude Code can't be asked (not logged in), the aliases it always accepts. */
 const FALLBACK_CLAUDE: ModelChoice[] = [
   { value: '', name: 'Default', description: "Claude Code's recommended model", more: false },
@@ -95,7 +98,12 @@ function setup(): SessionManager {
   // Ticket work starts once the crew tools for Codex are listening (their address holds the port).
   const crewReady = crewMcp.start().catch((e) => console.error('crew tools for Codex unavailable:', e));
   void accounts.refreshInfo();
-  const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s) });
+  // OpenCode agents reach the network only through this proxy (spec §30): model providers and registries, never GitHub.
+  const egress = new EgressProxy();
+  let egressUrl: string | undefined;
+  void egress.start().then((u) => { egressUrl = u; }, (e) => console.error('egress proxy unavailable:', e));
+  if (opencodeBinary() !== 'opencode' || fs.existsSync(path.join(os.homedir(), '.local', 'share', 'opencode'))) accounts.ensureDefault('opencode');
+  const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s), opencodeProxy: () => egressUrl });
   const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
   // Notes are written by the cheapest model, from a scratch folder outside every project.
   const notesDir = path.join(swarmHome(), 'tmp');
@@ -272,7 +280,8 @@ function setup(): SessionManager {
       // Each tool's own list, read once per run: Claude Code's picker (no tokens) and Codex's model cache.
       claudeList ??= claudeModels().catch((e) => { claudeList = null; console.error('model list unavailable:', e); return FALLBACK_CLAUDE; });
       const codexHome = accounts.list('codex')[0] ? accounts.dirOf(accounts.list('codex')[0]) : path.join(os.homedir(), '.codex');
-      return { 'claude-code': await claudeList, codex: codexModels(codexHome) };
+      opencodeList ??= opencodeModels().catch(() => { opencodeList = null; return [{ value: '', name: "OpenCode's default", description: '', more: false }]; });
+      return { 'claude-code': await claudeList, codex: codexModels(codexHome), opencode: await opencodeList };
     },
     addAccount: (provider: 'claude-code' | 'codex' = 'claude-code') => {
       const account = accounts.add(provider);
@@ -319,7 +328,7 @@ function setup(): SessionManager {
       // Codex sessions resume with Codex (spec §24), each in its account's own folder.
       const codex = s.provider === 'codex';
       const ptyId = spawnPty(cwd, (pid, data) => toWindow('swarm:ptyData', { id: pid, data }), (pid, code) => toWindow('swarm:ptyExit', { id: pid, code }),
-        codex ? `'${codexBinary()}' resume '${id}'` : `claude --resume '${id}'`,
+        s.provider === 'opencode' ? `'${opencodeBinary()}' --session '${id}'` : codex ? `'${codexBinary()}' resume '${id}'` : `claude --resume '${id}'`,
         configDir ? (codex ? { CODEX_HOME: configDir } : { CLAUDE_CONFIG_DIR: configDir }) : undefined);
       return { ptyId, title: `${s.character} · ${s.title}` };
     },

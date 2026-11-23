@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { Accounts } from './accounts';
 import { CodexSession, type CodexSessionOpts, type McpServerConfig } from './codexSession';
+import { OpencodeSession, type OpencodeSessionOpts, type AcpMcpServer } from './opencodeSession';
 import { execFileSync } from 'node:child_process';
 import { hasThread, moveCodexThread, moveTranscript } from './sessionMove';
 import { handoffBrief, returnBrief } from './handoff';
@@ -28,8 +29,8 @@ export type SessionSetup = Pick<
   codex?: { sandboxMode: 'workspace-write' | 'read-only'; writable: string[]; crew?: () => { url: string; release(): void }; browser?: McpServerConfig };
 };
 
-const TOOL: Record<Provider, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
-const mainTool = (ch: Character): Provider => (ch.tool === 'codex' ? 'codex' : 'claude-code');
+const TOOL: Record<Provider, string> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
+const mainTool = (ch: Character): Provider => (ch.tool === 'codex' || ch.tool === 'opencode' ? ch.tool : 'claude-code');
 function lastIndex<T>(xs: { event: T }[], f: (e: T) => boolean): number {
   for (let i = xs.length - 1; i >= 0; i--) if (f(xs[i].event)) return i;
   return -1;
@@ -46,7 +47,7 @@ function settled(events: StoredEvent[]): StoredEvent[] {
 }
 
 /** The default model of each tool, used when a character runs on a tool other than its main one. */
-const DEFAULT_MODEL: Record<Provider, string | undefined> = { 'claude-code': undefined, codex: 'gpt-reserve' };
+const DEFAULT_MODEL: Record<Provider, string | undefined> = { 'claude-code': undefined, codex: 'gpt-reserve', opencode: undefined };
 
 export interface SessionManagerOpts {
   charactersDir: string;
@@ -56,9 +57,12 @@ export interface SessionManagerOpts {
   /** Several Claude accounts (spec §23); without it every session runs on the terminal login. */
   accounts?: Accounts;
   createCodexSession?: (o: CodexSessionOpts) => Live;
+  createOpencodeSession?: (o: OpencodeSessionOpts) => Live;
+  /** Crewroom's egress proxy for OpenCode agents (spec §30). */
+  opencodeProxy?: () => string | undefined;
 }
 
-const SHORT: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex' };
+const SHORT: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode' };
 const waitingNote = (tool: Provider) => `Waiting: all ${SHORT[tool]} accounts are at their cap.`;
 const isWaitingNote = (text: string) => /^Waiting: all \w+ accounts are at their cap\.$/.test(text);
 
@@ -211,7 +215,7 @@ export class SessionManager extends EventEmitter {
   start(i: { projectId: number; character: string; prompt: string; role?: Role; ticketId?: number; cwd?: string; title?: string }): Session {
     this.character(i.character);
     const title = i.title ?? i.prompt.trim().split('\n')[0].slice(0, 60);
-    const provider: Provider = this.character(i.character).tool === 'codex' ? 'codex' : 'claude-code';
+    const provider: Provider = mainTool(this.character(i.character));
     const s = this.store.createSession({ projectId: i.projectId, character: i.character, title, role: i.role, ticketId: i.ticketId, cwd: i.cwd, provider });
     this.emit('session', s);
     this.send(s.id, i.prompt);
@@ -354,7 +358,23 @@ export class SessionManager extends EventEmitter {
       else if (this.store.getSession(sessionId)?.status === 'running') this.setStatus(sessionId, 'idle');
     };
     let live: Live;
-    if (provider === 'codex') {
+    if (provider === 'opencode') {
+      // Spec §30: the whole OpenCode process is sandboxed; a read-only role gets no project folder to write.
+      const cx = setup.codex ?? { sandboxMode: 'read-only' as const, writable: [] };
+      const crew = cx.crew?.();
+      if (crew) release = crew.release;
+      const b = cx.browser as (McpServerConfig & { command?: string; args?: string[]; env?: Record<string, string> }) | undefined;
+      const mcpServers: AcpMcpServer[] = [
+        ...(crew ? [{ type: 'http' as const, name: 'crew', url: crew.url, headers: [] }] : []),
+        ...(b?.command ? [{ name: 'playwright', command: b.command, args: b.args ?? [], env: Object.entries(b.env ?? {}).map(([name, value]) => ({ name, value })) }] : []),
+      ];
+      live = (this.opts.createOpencodeSession ?? ((o) => new OpencodeSession(o)))({
+        cwd: setup.cwd, model, resumeId, instructions: setup.systemPromptAppend, env: setup.env, mcpServers, proxyUrl: this.opts.opencodeProxy?.(),
+        writable: cx.sandboxMode === 'workspace-write' ? [setup.cwd, ...cx.writable, ...(setup.additionalDirectories ?? [])] : [],
+        onEvent: (e) => this.onEvent(sessionId, e), onEnd,
+        onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),
+      });
+    } else if (provider === 'codex') {
       const cx = setup.codex ?? { sandboxMode: 'read-only' as const, writable: [] };
       const crew = cx.crew?.();
       if (crew) release = crew.release;

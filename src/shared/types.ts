@@ -115,7 +115,7 @@ export interface StoredEvent { id: number; sessionId: number; ts: number; event:
 
 export type Tool = 'claude-code' | 'codex' | 'opencode';
 /** The tools agents can run on (spec §24). */
-export type Provider = 'claude-code' | 'codex';
+export type Provider = 'claude-code' | 'codex' | 'opencode';
 
 export interface Character {
   name: string;

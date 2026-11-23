@@ -42,3 +42,16 @@ export function codexModels(codexHome: string): ModelChoice[] {
     ...usable.filter((m) => m.visibility === 'hide').map((m) => ({ value: m.slug, name: m.display_name ?? m.slug, description: m.description ?? '', more: true })),
   ];
 }
+
+/** The models OpenCode offers on this sign-in (`opencode models`: one provider/model per line), its default first. */
+export async function opencodeModels(list: () => Promise<string> = async () => {
+  const { execFile } = await import('node:child_process');
+  const { opencodeBinary } = await import('./opencodeSession');
+  return new Promise((resolve) => execFile(opencodeBinary(), ['models'], { timeout: 15_000 }, (_e, out) => resolve(String(out ?? ''))));
+}): Promise<ModelChoice[]> {
+  const ids = (await list()).split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/\S+$/.test(l));
+  return [
+    { value: '', name: "OpenCode's default", description: 'What OpenCode picks', more: false },
+    ...ids.map((id) => ({ value: id, name: id.slice(id.indexOf('/') + 1), description: id.slice(0, id.indexOf('/')), more: false })),
+  ];
+}

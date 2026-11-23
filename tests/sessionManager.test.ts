@@ -115,9 +115,8 @@ test('aborted permission signal resolves deny', async () => {
   expect(await p).toBe('deny');
 });
 
-test('unsupported character cannot start', () => {
+test('a character that does not exist cannot start', () => {
   const { project, mgr } = setup();
-  expect(() => mgr.start({ projectId: project.id, character: 'Lina', prompt: 'x' })).toThrow('character not runnable: Lina');
   expect(() => mgr.start({ projectId: project.id, character: 'Nobody', prompt: 'x' })).toThrow('character not runnable: Nobody');
 });
 

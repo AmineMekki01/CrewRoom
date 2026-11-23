@@ -34,7 +34,7 @@ export function CharacterView({ project, character, chat, events, permissions, o
           <Avatar name={character.name} />
           <div>
             <div className="title">{character.name}</div>
-            <div className="note">{character.roles.join(', ')} · {character.tool === 'codex' ? 'Codex' : 'Claude Code'}{character.model ? ` ${modelName(models[character.tool === 'codex' ? 'codex' : 'claude-code'], character.model)}` : ''}</div>
+            <div className="note">{character.roles.join(', ')} · {{ 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode' }[character.tool]}{character.model ? ` ${modelName(models[character.tool], character.model)}` : ''}</div>
           </div>
         </div>
         {data.running.length > 0 && (

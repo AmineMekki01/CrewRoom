@@ -58,7 +58,8 @@ export function moveCodexThread(fromHome: string, toHome: string, threadId: stri
 }
 
 /** Whether this account's folder already has the session's conversation. */
-export function hasThread(provider: 'claude-code' | 'codex', dir: string, cwd: string, nativeId: string): boolean {
+export function hasThread(provider: 'claude-code' | 'codex' | 'opencode', dir: string, cwd: string, nativeId: string): boolean {
+  if (provider === 'opencode') return true; // OpenCode keeps its sessions in its own database
   if (provider === 'codex') return findCodexThread(dir, nativeId) != null;
   if (fs.existsSync(transcriptPath(dir, cwd, nativeId))) return true;
   const projects = path.join(dir, 'projects');
