@@ -735,10 +735,10 @@ export class Team extends EventEmitter implements TeamPort {
     if (!i.text.trim() || i.text.trim().length > 300) throw new Error('keep a note to one fact, under 300 characters.');
     if (i.replaces != null) {
       const old = this.memory.getNote(i.replaces);
-      if (old && this.memory.yours(old.id)) throw new Error(`n${old.id} is the user's own note: you can't change it. Tell the user (ask_human) if it is wrong.`);
       if (!old || old.scope === 'user' || !this.memory.visible(old.id, ctx.projectId, ctx.character)) {
         throw new Error(`you can't change n${i.replaces}. Tell the user (ask_human) if it is wrong.`);
       }
+      if (this.memory.yours(old.id)) throw new Error(`n${old.id} is the user's own note: you can't change it. Tell the user (ask_human) if it is wrong.`);
     }
     const events = this.store.listEvents(ctx.sessionId);
     const n = { scope: i.scope === 'me' ? 'character' as const : 'project' as const, kind: i.kind, text: i.text, projectId: ctx.projectId,

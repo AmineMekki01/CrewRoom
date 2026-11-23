@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Character, MemoryNote, PermissionRequest, Project, Role, Session, StoredEvent, TimelineItem } from '../../../shared/types';
 import { NoteRow } from './MemoryView';
 import { Avatar } from './Avatar';
@@ -60,7 +60,7 @@ export function CharacterView({ project, character, chat, events, permissions, o
             </button>
           ))}
         </section>
-        <CharacterMemory name={character.name} project={project} onOpenEvent={onOpenEvent} onOpenMemory={onOpenMemory} />
+        <CharacterMemory key={character.name} name={character.name} project={project} onOpenEvent={onOpenEvent} onOpenMemory={onOpenMemory} />
       </aside>
       <div className="character-chat">
         {chat ? <SessionView session={chat} events={events} permissions={permissions} takenOver={false} onTakeOver={() => undefined} hideTakeOver />
@@ -82,8 +82,15 @@ function CharacterMemory({ name, project, onOpenEvent, onOpenMemory }: { name: s
   const [text, setText] = useState('');
   const [kind, setKind] = useState<'lesson' | 'convention'>('lesson');
   const [error, setError] = useState<string | null>(null);
-  const load = () => { swarm.memoryCharacter(name).then(setNotes).catch(() => undefined); };
-  useEffect(load, [name]);
+  // Kept fresh while the page is open (the crew learns after each merge); a late answer never lands on the wrong page.
+  const alive = useRef(true);
+  const load = () => { swarm.memoryCharacter(name).then((n) => { if (alive.current) setNotes(n); }).catch(() => undefined); };
+  useEffect(() => {
+    alive.current = true;
+    load();
+    const t = setInterval(load, 15_000);
+    return () => { alive.current = false; clearInterval(t); };
+  }, [name]);
   const add = async () => {
     try { await swarm.memoryAdd({ character: name, kind, text }); setText(''); setAdding(false); setError(null); load(); }
     catch (e) { setError(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
@@ -110,7 +117,7 @@ function CharacterMemory({ name, project, onOpenEvent, onOpenMemory }: { name: s
           {error && <div className="error-row" role="alert">{error}</div>}
         </form>
       ) : <button className="linkish" onClick={() => setAdding(true)}>+ Add a note for {name}</button>}
-      <p className="note">Notes you add or edit are yours: Crewroom and the agents never change them. {name} also reads {project.name}'s notes and your preferences: <button className="linkish" onClick={onOpenMemory}>see Memory</button>.</p>
+      <p className="note">These notes follow {name} in every project. Notes you add or edit are yours: Crewroom and the agents never change them. {name} also reads {project.name}'s notes and your preferences: <button className="linkish" onClick={onOpenMemory}>see Memory</button>.</p>
     </section>
   );
 }
