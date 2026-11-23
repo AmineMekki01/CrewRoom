@@ -129,6 +129,7 @@ export class SessionManager extends EventEmitter {
   resumeWaiting(): void {
     for (const p of this.store.listProjects()) {
       for (const s of this.store.listSessions(p.id)) {
+        if (s.role === 'meeting') continue; // a meeting moves on without a waiting turn; resending it would answer no one
         const events = this.store.listEvents(s.id).map((x) => x.event);
         const lastIndex = (f: (e: SwarmEvent, i: number) => boolean) => { for (let i = events.length - 1; i >= 0; i--) if (f(events[i], i)) return i; return -1; };
         const waitAt = lastIndex((e) => e.kind === 'note' && isWaitingNote(e.text));

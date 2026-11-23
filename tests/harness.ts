@@ -85,16 +85,27 @@ export async function crew(o: {
     charactersDir: chars, accounts,
     createSession: (opts) => {
       const who = Object.entries(WHO).find(([k]) => opts.systemPromptAppend.startsWith(k))?.[1] ?? '?';
+      // Like a real session: interrupting drops the pending answer and ends the turn as stopped.
+      let generation = 0;
+      let pending = 0;
       const send = o.autoReply
         ? vi.fn((text: string) => {
+          const g = generation;
+          pending++;
           void Promise.resolve().then(() => o.autoReply!(who, text)).then((reply) => {
+            if (g !== generation) return;
+            pending--;
             if (reply == null) return opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'boom' });
             opts.onEvent({ kind: 'assistant_text', text: reply });
             opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
           });
         })
         : vi.fn();
-      const f = { opts, send, interrupt: vi.fn(async () => {}), close: vi.fn() };
+      const interrupt = vi.fn(async () => {
+        generation++;
+        if (pending > 0) { pending = 0; opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 0, outputTokens: 0, stopped: true }); }
+      });
+      const f = { opts, send, interrupt, close: vi.fn() };
       opened.push(f);
       return f as any;
     },
