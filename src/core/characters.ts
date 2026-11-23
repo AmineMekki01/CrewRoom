@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
-import type { Character, CharacterError, Tool } from '../shared/types';
+import type { Character, CharacterError, Tool, Provider } from '../shared/types';
 
 const TOOLS: Tool[] = ['claude-code', 'codex', 'opencode'];
 
@@ -31,8 +31,8 @@ function parseFile(file: string): Character {
     roles: Array.isArray(meta.roles) ? meta.roles.map(String) : ['dev'],
     personality: m[2].trim(),
     file,
-    unsupported: tool === 'opencode',
-    backup: meta.backup === 'codex' || meta.backup === 'claude-code' ? meta.backup : undefined,
+    unsupported: false,
+    backup: meta.backup === 'codex' || meta.backup === 'claude-code' || meta.backup === 'opencode' ? meta.backup : undefined,
     returnToMain: meta.return_to_main === 'asap' ? 'asap' : 'ticket-end',
     chatModel: meta.chat_model == null ? undefined : String(meta.chat_model),
   };
@@ -64,8 +64,8 @@ const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer'];
 
 /** A character as edited in Settings (spec §23). */
 export interface CharacterInput {
-  name: string; tool?: 'claude-code' | 'codex'; model?: string; chatModel?: string; roles: string[]; personality: string; account?: number | null;
-  backup?: 'claude-code' | 'codex' | null; returnToMain?: 'ticket-end' | 'asap';
+  name: string; tool?: Provider; model?: string; chatModel?: string; roles: string[]; personality: string; account?: number | null;
+  backup?: Provider | null; returnToMain?: 'ticket-end' | 'asap';
 }
 
 /**
@@ -86,7 +86,7 @@ export function saveCharacter(dir: string, c: CharacterInput, originalName?: str
   if (!c.personality.trim()) throw new Error('Describe the personality in a line or two.');
   const file = same?.file ?? path.join(dir, `${name}.md`);
   // Written by hand to stay readable; the name is quoted so "007" stays a name, not a number.
-  const tool = c.tool === 'codex' ? 'codex' : 'claude-code';
+  const tool: Provider = c.tool === 'codex' || c.tool === 'opencode' ? c.tool : 'claude-code';
   const backup = c.backup && c.backup !== tool ? c.backup : null;
   const header = [`name: ${JSON.stringify(name)}`, `tool: ${tool}`, ...(c.model ? [`model: ${JSON.stringify(c.model)}`] : []),
     ...(c.chatModel ? [`chat_model: ${JSON.stringify(c.chatModel)}`] : []), `roles: [${c.roles.join(', ')}]`, ...(c.account != null ? [`account: "${c.account}"`] : []),

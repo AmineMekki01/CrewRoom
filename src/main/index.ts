@@ -1,3 +1,5 @@
+import { EgressProxy } from '../core/egress';
+import { opencodeBinary, opencodeConfigChanges, opencodeHomeEnv } from '../core/opencodeSession';
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, shell } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,10 +15,11 @@ import { Memory } from '../core/memory';
 import { CrewMcpHttp } from '../core/crewMcpHttp';
 import { codexBinary } from '../core/codexSession';
 import { timeline } from '../core/timeline';
-import { claudeModels, codexModels } from '../core/models';
-import type { MeetingKind, ModelChoice } from '../shared/types';
+import { agentOpencodeModels, claudeModels, codexModels } from '../core/models';
+import type { MeetingKind, ModelChoice, Provider } from '../shared/types';
 
 let claudeList: Promise<ModelChoice[]> | null = null;
+let opencodeList: Promise<ModelChoice[]> | null = null;
 /** If Claude Code can't be asked (not logged in), the aliases it always accepts. */
 const FALLBACK_CLAUDE: ModelChoice[] = [
   { value: '', name: 'Default', description: "Claude Code's recommended model", more: false },
@@ -95,7 +98,14 @@ function setup(): SessionManager {
   // Ticket work starts once the crew tools for Codex are listening (their address holds the port).
   const crewReady = crewMcp.start().catch((e) => console.error('crew tools for Codex unavailable:', e));
   void accounts.refreshInfo();
-  const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s) });
+  // OpenCode agents reach the network only through this proxy (spec §30): model providers and registries, never GitHub.
+  const egress = new EgressProxy();
+  let egressUrl: string | undefined;
+  void egress.start().then((u) => { egressUrl = u; }, (e) => console.error('egress proxy unavailable:', e));
+  // OpenCode agents get their own OpenCode home, never the user's (its background service runs unsandboxed).
+  const opencodeHome = path.join(swarmHome(), 'opencode');
+  if (opencodeBinary() !== 'opencode') accounts.ensureDefault('opencode');
+  const mgr = new SessionManager(store, { charactersDir: dir, accounts, sessionSetup: (s) => team.sessionSetup(s), opencodeProxy: () => egressUrl, opencodeHome });
   const memory = new Memory(store.db, localEmbedder(path.join(swarmHome(), 'models')));
   // Notes are written by the cheapest model, from a scratch folder outside every project.
   const notesDir = path.join(swarmHome(), 'tmp');
@@ -272,9 +282,17 @@ function setup(): SessionManager {
       // Each tool's own list, read once per run: Claude Code's picker (no tokens) and Codex's model cache.
       claudeList ??= claudeModels().catch((e) => { claudeList = null; console.error('model list unavailable:', e); return FALLBACK_CLAUDE; });
       const codexHome = accounts.list('codex')[0] ? accounts.dirOf(accounts.list('codex')[0]) : path.join(os.homedir(), '.codex');
-      return { 'claude-code': await claudeList, codex: codexModels(codexHome) };
+      opencodeList ??= agentOpencodeModels(path.join(swarmHome(), 'opencode')).catch(() => { opencodeList = null; return [{ value: '', name: "OpenCode's default", description: '', more: false }]; });
+      return { 'claude-code': await claudeList, codex: codexModels(codexHome), opencode: await opencodeList };
     },
-    addAccount: (provider: 'claude-code' | 'codex' = 'claude-code') => {
+    addAccount: (provider: Provider = 'claude-code') => {
+      // OpenCode: one account, the agents' own OpenCode home. This signs it in (free models need no sign-in).
+      if (provider === 'opencode') {
+        const home = path.join(swarmHome(), 'opencode');
+        const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
+          `'${opencodeBinary()}' --standalone auth login`, opencodeHomeEnv(home));
+        return { account: accounts.ensureDefault('opencode'), ptyId, title: 'Sign in OpenCode for agents' };
+      }
       const account = accounts.add(provider);
       const codex = provider === 'codex';
       const ptyId = spawnPty(swarmHome(), (id, data) => toWindow('swarm:ptyData', { id, data }), (id, code) => toWindow('swarm:ptyExit', { id, code }),
@@ -310,8 +328,14 @@ function setup(): SessionManager {
       await team.abandonTicket(id);
       return true;
     },
-    takeOver: (sessionId: number) => {
+    takeOver: async (sessionId: number) => {
       const s = store.getSession(sessionId)!;
+      // Spec §30: outside the sandbox, OpenCode would run a branch's own plugins and MCP commands. Refuse those.
+      if (s.provider === 'opencode' && s.cwd) {
+        const base = store.getProject(s.projectId)?.defaultBranch ?? 'main';
+        const changed = await opencodeConfigChanges(s.cwd, base);
+        if (changed.length) throw new Error(`This branch changes OpenCode's project config (${changed.join(', ')}): taking over would run it on your machine. Review it first.`);
+      }
       const { cwd, nativeId } = mgr.takeOver(sessionId);
       // The session's own account (spec §23): its transcript lives in that account's config folder.
       const configDir = s.accountId != null ? accounts.get(s.accountId)?.configDir : null;
@@ -319,8 +343,8 @@ function setup(): SessionManager {
       // Codex sessions resume with Codex (spec §24), each in its account's own folder.
       const codex = s.provider === 'codex';
       const ptyId = spawnPty(cwd, (pid, data) => toWindow('swarm:ptyData', { id: pid, data }), (pid, code) => toWindow('swarm:ptyExit', { id: pid, code }),
-        codex ? `'${codexBinary()}' resume '${id}'` : `claude --resume '${id}'`,
-        configDir ? (codex ? { CODEX_HOME: configDir } : { CLAUDE_CONFIG_DIR: configDir }) : undefined);
+        s.provider === 'opencode' ? `'${opencodeBinary()}' --standalone --session '${id}'` : codex ? `'${codexBinary()}' resume '${id}'` : `claude --resume '${id}'`,
+        s.provider === 'opencode' ? opencodeHomeEnv(path.join(swarmHome(), 'opencode')) : configDir ? (codex ? { CODEX_HOME: configDir } : { CLAUDE_CONFIG_DIR: configDir }) : undefined);
       return { ptyId, title: `${s.character} · ${s.title}` };
     },
     handBack: (sessionId: number, ptyId: string) => {

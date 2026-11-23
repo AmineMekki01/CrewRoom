@@ -107,7 +107,7 @@ interface Row { id: number; provider: Provider; label: string; config_dir: strin
 const toAccount = (r: Row): Account => ({
   id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at,
 });
-const NAME: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex' };
+const NAME: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode' };
 const clampCap = (n: number) => Math.min(100, Math.max(10, Math.round(n)));
 
 export interface AccountsOptions {
@@ -161,7 +161,7 @@ export class Accounts {
   async refresh(id?: number): Promise<void> {
     const usageOf = this.o.usageOf;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
-      if (a.provider === 'claude-code' && !usageOf) return;
+      if (a.provider === 'opencode' || (a.provider === 'claude-code' && !usageOf)) return; // OpenCode reports cost, not limits
       try {
         const u = a.provider === 'codex' ? codexUsage(this.dirOf(a)) : await usageOf!(a.configDir);
         // A limit we hit stays full until its reset, even if the usage call disagrees for a moment.
@@ -178,7 +178,7 @@ export class Accounts {
   async refreshInfo(id?: number): Promise<void> {
     const infoOf = this.o.infoOf;
     await Promise.all((id != null ? [this.get(id)!] : this.list()).filter(Boolean).map(async (a) => {
-      if (a.provider === 'claude-code' && !infoOf) return;
+      if (a.provider === 'opencode' || (a.provider === 'claude-code' && !infoOf)) return;
       try {
         const i = a.provider === 'codex' ? codexInfo(this.dirOf(a)) : await infoOf!(a.configDir);
         this.update(a.id, { email: i.email || null, plan: i.plan || null });
@@ -254,6 +254,7 @@ export class Accounts {
   }
 
   private defaultDir(provider: Provider): string {
+    if (provider === 'opencode') return path.join(this.o.home, 'opencode'); // the agents' own OpenCode home (spec §30)
     return provider === 'codex' ? this.o.codexHomeDir ?? path.join(os.homedir(), '.codex') : this.o.terminalDir ?? path.join(os.homedir(), '.claude');
   }
 
