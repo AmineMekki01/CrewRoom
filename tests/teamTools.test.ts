@@ -163,7 +163,8 @@ test('update_playbook records the change as the calling character; chats and mee
   const calls: unknown[] = [];
   const { ctx } = setup({ updatePlaybook: (c, section, text, reason) => { calls.push([c.character, section, text, reason]); } });
   expect(await handlers.update_playbook(ctx({ character: 'Kai', role: 'qa' }), { section: 'check', text: 'npm test', reason: 'The e2e needs PORT' }))
-    .toMatch(/^Updated/);
+    .toMatch(/^Updated[\s\S]*agents that start from now on/i);
+  expect(await handlers.update_playbook(ctx({ character: 'Kai', role: 'qa' }), { section: 'check', text: '  ', reason: 'r' })).toMatch(/^Error.*user/);
   expect(calls).toEqual([['Kai', 'check', 'npm test', 'The e2e needs PORT']]);
   expect(await handlers.update_playbook(ctx({ role: 'chat' }), { section: 'check', text: 'x', reason: 'r' })).toMatch(/^Error/);
   expect(await handlers.update_playbook(ctx({ role: 'meeting' }), { section: 'check', text: 'x', reason: 'r' })).toMatch(/^Error/);

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Store } from './store';
 import type { Character, Feature, MeetingOutcome, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../shared/types';
 import type { Finding, VerdictInput } from './pipeline';
+import { SECTIONS, type SectionId } from '../shared/playbook';
 
 /** What the crew tools need from the team orchestrator (Team implements it; tests fake it). */
 export interface TeamPort {
@@ -38,7 +39,11 @@ export interface TeamPort {
 }
 
 /** Who is calling: fixed per session, so an agent can't act as someone else. */
-export interface ToolCtx { team: TeamPort; sessionId: number; character: string; role: Role; projectId: number; ticketId: number | null }
+export interface ToolCtx {
+  team: TeamPort; sessionId: number; character: string; role: Role; projectId: number; ticketId: number | null;
+  /** The playbook version this session has read, per section (a change made from an older one is refused). */
+  playbookSeen?: Record<string, number | null>;
+}
 
 const draftShape = z.object({
   key: z.string().describe('Short id for this ticket inside the plan, used by dependsOn'),
@@ -132,7 +137,7 @@ export const shapes = {
     })),
   },
   update_playbook: {
-    section: z.enum(['about', 'setup', 'run', 'check', 'gotchas']),
+    section: z.enum(SECTIONS.map((s) => s.id) as [SectionId, ...SectionId[]]),
     text: z.string().describe('The whole section as it should read now: short steps and exact commands'),
     reason: z.string().describe('Why it changed, in one line: what failed or what you worked out'),
   },
@@ -331,10 +336,11 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
   },
   async update_playbook(ctx, a: { section: string; text: string; reason: string }) {
     if (ctx.role === 'chat' || ctx.role === 'meeting') return 'Error: the playbook is kept by the people doing the work; tell the user what should change.';
+    if (!a.text?.trim()) return 'Error: to clear a section, ask the user; it is theirs to clear.';
     if (!a.reason?.trim()) return 'Error: say in one line why it changed.';
     try {
       ctx.team.updatePlaybook(ctx, a.section, a.text, a.reason);
-      return `Updated the playbook's ${a.section} section. Everyone on the crew sees it from their next step.`;
+      return `Updated the playbook's ${a.section} section. Agents that start from now on see it.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }

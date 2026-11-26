@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
-import { Playbook } from './playbook';
+import { Playbook, SECTIONS } from './playbook';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
 import { timeline, timelineText } from './timeline';
@@ -686,12 +686,21 @@ export class Team extends EventEmitter implements TeamPort {
     return t;
   }
 
-  /** Spec §25: an instruction from a chat into the character's own live work (open tickets only). */
+  /**
+   * An agent fixes the playbook. A section someone else changed since this session read it is refused with its new
+   * text, so the agent merges. The user hears about every change in the Inbox (it goes into every later prompt).
+   */
   updatePlaybook(ctx: ToolCtx, section: string, text: string, reason: string): void {
-    this.playbook.update(ctx.projectId, section, text, ctx.character, reason);
+    const seen = ctx.playbookSeen;
+    const rev = this.playbook.update(ctx.projectId, section, text, ctx.character, reason, seen ? (seen[section] ?? null) : undefined);
+    if (seen) seen[section] = rev.id;
+    if (rev.author !== ctx.character) return; // unchanged text: nothing new
     this.emit('playbook', ctx.projectId);
+    const title = SECTIONS.find((s) => s.id === section)?.title ?? section;
+    this.addItem({ projectId: ctx.projectId, kind: 'playbook', sessionIds: [ctx.sessionId], ticketId: ctx.ticketId, text: `${ctx.character} changed the playbook's ${title}: ${reason.trim()}` });
   }
 
+  /** Spec §25: an instruction from a chat into the character's own live work (open tickets only). */
   tellTicket(ctx: ToolCtx, ticketId: number, text: string): void {
     const t = this.store.getTicket(ticketId);
     if (!t || t.projectId !== ctx.projectId) throw new Error(`no ticket #${ticketId} in this project.`);
@@ -988,7 +997,7 @@ export class Team extends EventEmitter implements TeamPort {
     if (!ch) throw new Error(`character not runnable: ${s.character}`);
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
-    const ctx: ToolCtx = { team: this, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null };
+    const ctx: ToolCtx = { team: this, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null, playbookSeen: this.playbook.seenIds(p.id) };
     const roster = this.roster(p.id).filter((r) => r.name !== s.character || !ticket || r.ticket !== `#${ticket.id} "${ticket.title}"`);
     const run = this.runs.get(p.id);
     const improve = (s.role === 'ideator' || s.role === 'helper') && run
@@ -1000,7 +1009,9 @@ export class Team extends EventEmitter implements TeamPort {
     const canProve = !!p.devCommand && !!this.browser && (s.role !== 'dev' || !!p.githubRepo);
     const memory = this.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
-    const playbook = this.playbook.promptText(p.id);
+    // Dev and QA work in sandboxed copies and may try commands; chats and meetings only read the playbook.
+    const playbook = this.playbook.promptText(p.id, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain');
+    const playbookToRead = this.playbook.promptText(p.id, 'read');
     const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
     const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, playbook, designers });
     const mcpServers = { crew: crewServer(ctx) };
@@ -1013,7 +1024,7 @@ export class Team extends EventEmitter implements TeamPort {
       const meeting = `${m.title} (${m.kind}), hosted by ${m.host}. People: ${m.participants.map((n) => `${n} (${roleOf(n)})`).join(', ')}, and the user.`;
       return {
         cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd, playbook,
+        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd, playbook: playbookToRead,
           chat: { work: timelineText(timeline(this.store, p.id, s.character)), runningNow: '', earlier: '' }, meeting, host: m.host === s.character }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
       };
@@ -1027,7 +1038,7 @@ export class Team extends EventEmitter implements TeamPort {
       };
       return {
         cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, playbook, chat }),
+        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, playbook: playbookToRead, chat }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
       };
     }
