@@ -181,10 +181,10 @@ function setup(): SessionManager {
   // Only things that need the user notify (spec §11); agent chat never does.
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed',
   };
   function notify(item: InboxItem): void {
-    if (item.kind === 'memory') return; // for your information: no Mac notification
+    if (item.kind === 'memory' || item.kind === 'playbook') return; // for your information: no Mac notification
     if (!Notification.isSupported() || process.env.CREWROOM_SMOKE) return;
     const n = new Notification({ title: TITLES[item.kind], body: item.text });
     shown.add(n);
@@ -383,10 +383,11 @@ function setup(): SessionManager {
     refreshAccounts: async () => { await accounts.refreshInfo(); await accounts.refresh(); },
     memoryList: (projectId: number, includeReplaced?: boolean) => team.memory.listNotes({ projectId, includeReplaced }),
     memorySearch: (projectId: number, query: string) => team.memory.search(query, { projectId, limit: 20 }),
-    playbookGet: (projectId: number) => team.playbook.get(projectId),
+    playbookGet: (projectId: number) => team.playbook.latest(projectId),
     playbookHistory: (projectId: number, section: string) => team.playbook.history(projectId, section),
-    playbookUpdate: (projectId: number, section: string, text: string) => {
-      const r = team.playbook.update(projectId, section, text, 'you', 'Edited by you');
+    playbookUpdate: (projectId: number, section: string, text: string, baseId: number | null) => {
+      // Refused when an agent changed the section while you were editing it: you see theirs first.
+      const r = team.playbook.update(projectId, section, text, 'you', 'Edited by you', baseId);
       toWindow('swarm:playbook', projectId);
       return r;
     },

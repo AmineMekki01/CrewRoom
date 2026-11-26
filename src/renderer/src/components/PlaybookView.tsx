@@ -17,6 +17,7 @@ export function PlaybookView({ projectId }: { projectId: number }) {
     load();
     return swarm.onPlaybook((id) => { if (id === projectId) load(); });
   }, [projectId]);
+  const written = current.filter((c) => c.text);
   const last = [...current].sort((a, b) => b.at - a.at)[0];
   return (
     <div className="playbook">
@@ -24,22 +25,25 @@ export function PlaybookView({ projectId }: { projectId: number }) {
         <div className="grow">
           <b>Playbook</b>
           <div className="note">
-            {current.length
-              ? `How the crew sets up, runs and checks this project. Last changed by ${last.author === 'you' ? 'you' : last.author} ${ago(last.at)}.`
+            {written.length
+              ? `How the crew sets up, runs and checks this project. Last changed by ${last.author} ${ago(last.at)}.`
               : 'Empty for now: the first agent to work here writes how to set up, run and check this project.'}
           </div>
         </div>
-        <span className="note">{open ? 'Hide' : current.length ? `${current.length} of ${SECTIONS.length} sections` : 'Open'}</span>
+        <span className="note">{open ? 'Hide' : written.length ? `${written.length} of ${SECTIONS.length} sections` : 'Open'}</span>
       </button>
       {open && SECTIONS.map((s) => (
-        <Section key={s.id} projectId={projectId} id={s.id} title={s.title} hint={s.hint} now={current.find((c) => c.section === s.id)} />
+        <Section key={s.id} projectId={projectId} id={s.id} title={s.title} hint={s.hint} latest={current.find((c) => c.section === s.id)} />
       ))}
     </div>
   );
 }
 
-function Section({ projectId, id, title, hint, now }: { projectId: number; id: string; title: string; hint: string; now?: PlaybookRevision }) {
+function Section({ projectId, id, title, hint, latest }: { projectId: number; id: string; title: string; hint: string; latest?: PlaybookRevision }) {
+  // The latest version may be a cleared one: the section reads as empty, but its history stays reachable.
+  const now = latest?.text ? latest : undefined;
   const [editing, setEditing] = useState<string | null>(null);
+  const [base, setBase] = useState<number | null>(null);
   const [history, setHistory] = useState<PlaybookRevision[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const act = async (fn: () => Promise<unknown>) => { try { await fn(); setError(null); return true; } catch (e) { setError(message(e)); return false; } };
@@ -47,17 +51,20 @@ function Section({ projectId, id, title, hint, now }: { projectId: number; id: s
     if (history) return setHistory(null);
     await act(async () => setHistory(await swarm.playbookHistory(projectId, id)));
   };
+  // A change made elsewhere (an agent, a restore) while the history is open: show the new list.
+  useEffect(() => { if (history) void swarm.playbookHistory(projectId, id).then(setHistory).catch(() => undefined); }, [latest?.id]);
+  const edit = () => { setBase(latest?.id ?? null); setEditing(now?.text ?? ''); };
   return (
     <section className="playbook-section">
       <div className="playbook-section-head">
         <b>{title}</b>
-        {now && <span className="note">{now.author === 'you' ? 'You' : now.author} · {ago(now.at)}{now.reason ? ` · ${now.reason}` : ''}</span>}
+        {latest && <span className="note">{latest.author === 'you' ? 'You' : latest.author} · {ago(latest.at)}{latest.reason ? ` · ${latest.reason}` : ''}</span>}
         <span className="grow" />
-        {editing == null && <button className="ibx-link" onClick={() => setEditing(now?.text ?? '')}>{now ? 'Edit' : 'Write it'}</button>}
-        {now && editing == null && <button className="ibx-link" aria-expanded={!!history} onClick={() => void showHistory()}>{history ? 'Hide history' : 'History'}</button>}
+        {editing == null && <button className="ibx-link" onClick={edit}>{now ? 'Edit' : 'Write it'}</button>}
+        {latest && editing == null && <button className="ibx-link" aria-expanded={!!history} onClick={() => void showHistory()}>{history ? 'Hide history' : 'History'}</button>}
       </div>
       {editing != null ? (
-        <form className="playbook-edit" onSubmit={async (e) => { e.preventDefault(); if (await act(() => swarm.playbookUpdate(projectId, id, editing))) { setEditing(null); setHistory(null); } }}>
+        <form className="playbook-edit" onSubmit={async (e) => { e.preventDefault(); if (await act(() => swarm.playbookUpdate(projectId, id, editing, base))) { setEditing(null); setHistory(null); } }}>
           <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={Math.max(4, Math.min(16, editing.split('\n').length + 1))} autoFocus aria-label={title} placeholder={hint} />
           <div className="row-actions"><button type="submit" className="primary">Save</button><button type="button" onClick={() => setEditing(null)}>Cancel</button></div>
         </form>

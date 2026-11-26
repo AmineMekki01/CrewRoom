@@ -26,13 +26,36 @@ test('each change keeps who made it and why; the latest text is the one in use',
   expect(pb.isEmpty(p)).toBe(false);
 });
 
-test('an unchanged update records nothing; unknown sections and very long text are refused', () => {
+test('an unchanged update records nothing; unknown sections and long text are refused, the whole playbook stays short', () => {
   const { pb, p } = setup();
   pb.update(p, 'run', 'snakemake -j 4', 'Nora', 'x');
   pb.update(p, 'run', '  snakemake -j 4 ', 'Kai', 'same');
   expect(pb.history(p, 'run')).toHaveLength(1);
   expect(() => pb.update(p, 'deploy', 'x', 'Nora', 'r')).toThrow(/section/);
-  expect(() => pb.update(p, 'run', 'x'.repeat(4001), 'Nora', 'r')).toThrow(/4000/);
+  expect(() => pb.update(p, 'run', 'x'.repeat(1501), 'Nora', 'r')).toThrow(/1500/);
+  for (const s of ['about', 'setup', 'check']) pb.update(p, s, 'y'.repeat(1400), 'Nora', 'r');
+  expect(() => pb.update(p, 'gotchas', 'z'.repeat(1000), 'Nora', 'r')).toThrow(/5000/);
+});
+
+test("a change made from an old copy is refused and shows what changed, so two agents never drop each other's fixes", () => {
+  const { pb, p } = setup();
+  const seen = pb.update(p, 'setup', 'pip install -r requirements.txt', 'Nora', 'First');
+  pb.update(p, 'setup', 'pip install -r requirements.txt\nexport DATA=/data', 'Kai', 'Pipeline needs DATA');
+  expect(() => pb.update(p, 'setup', 'pip install -e .', 'Lea', 'Editable install', seen.id))
+    .toThrow(/changed since you read it by Kai \(Pipeline needs DATA\)[\s\S]*export DATA=\/data/);
+  const latest = pb.history(p, 'setup')[0];
+  expect(pb.update(p, 'setup', 'pip install -e .\nexport DATA=/data', 'Lea', 'Editable install', latest.id).author).toBe('Lea');
+  // A section nobody wrote yet: written from "nothing seen".
+  expect(pb.update(p, 'run', 'make all', 'Lea', 'First', null).text).toBe('make all');
+  expect(() => pb.update(p, 'run', 'make', 'Kai', 'x', null)).toThrow(/changed since you read it/);
+});
+
+test('a cleared section keeps its history reachable', () => {
+  const { pb, p } = setup();
+  pb.update(p, 'gotchas', 'Port 4100 is taken by the docs server', 'Nora', 'x');
+  pb.update(p, 'gotchas', '', 'you', 'Cleared');
+  expect(pb.get(p)).toEqual([]);
+  expect(pb.latest(p).map((r) => [r.section, r.text])).toEqual([['gotchas', '']]);
 });
 
 test('restoring an old version is a new change, by you', () => {
@@ -44,15 +67,30 @@ test('restoring an old version is a new change, by you', () => {
   expect(pb.history(p, 'check')).toHaveLength(3);
 });
 
-test('the prompt shows the playbook; an empty one asks the agent to write it first', () => {
+test('an empty playbook: the dev and QA (in their sandboxed copies) work it out; others read files only; chats get nothing', () => {
   const { pb, p } = setup();
-  expect(pb.promptText(p)).toMatch(/empty/i);
-  expect(pb.promptText(p)).toMatch(/update_playbook/);
+  expect(pb.promptText(p, 'discover')).toMatch(/empty[\s\S]*try the commands[\s\S]*update_playbook/i);
+  const lead = pb.promptText(p, 'maintain');
+  expect(lead).toMatch(/empty/i);
+  expect(lead).toMatch(/do not run setup/i);
+  expect(lead).not.toMatch(/try the commands/i);
+  expect(pb.promptText(p, 'read')).toBe('');
+});
+
+test('a written playbook is hints to check, never a reason to run a downloaded script; chats only read it', () => {
+  const { pb, p } = setup();
   pb.update(p, 'run', 'jupyter nbconvert --execute analysis.ipynb', 'Nora', 'x');
-  const t = pb.promptText(p);
+  const t = pb.promptText(p, 'discover');
   expect(t).toContain('### Run it');
   expect(t).toContain('jupyter nbconvert --execute analysis.ipynb');
+  expect(t).toMatch(/hints/i);
+  expect(t).toMatch(/never run a command that downloads and runs a script/i);
   expect(t).toMatch(/when .*wrong.*update_playbook/i);
+  expect(t).toMatch(/check a change/i);
+  const chat = pb.promptText(p, 'read');
+  expect(chat).toContain('jupyter nbconvert');
+  expect(chat).not.toMatch(/update_playbook/);
+  expect(chat).toMatch(/tell the user/i);
 });
 
 test('removing a project removes its playbook', () => {

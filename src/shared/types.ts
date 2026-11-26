@@ -140,7 +140,7 @@ export interface CharacterError { file: string; message: string }
 /** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
 export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
 
-export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory';
+export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook';
 
 /** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
 export interface InboxItem {
@@ -213,10 +213,10 @@ export interface SwarmApi {
   meetingWrapUp(id: number): Promise<Meeting>;
   meetingApply(id: number, choice: { tickets: number[]; plan: boolean; decisions: boolean; help: number[] }): Promise<Meeting>;
   onMeeting(cb: (m: Meeting) => void): Unsubscribe;
-  /** The project playbook (how the crew works on a project): the text in use, a section's history, your edits. */
+  /** The project playbook (how the crew works on a project): each section's latest version (a cleared one too), its history, your edits. */
   playbookGet(projectId: number): Promise<PlaybookRevision[]>;
   playbookHistory(projectId: number, section: string): Promise<PlaybookRevision[]>;
-  playbookUpdate(projectId: number, section: string, text: string): Promise<PlaybookRevision>;
+  playbookUpdate(projectId: number, section: string, text: string, baseId: number | null): Promise<PlaybookRevision>;
   playbookRestore(projectId: number, revisionId: number): Promise<PlaybookRevision>;
   onPlaybook(cb: (projectId: number) => void): Unsubscribe;
   onMeetingMessage(cb: (m: MeetingMessage) => void): Unsubscribe;
