@@ -143,6 +143,8 @@ export interface PromptInput {
   memory?: { preferences: MemoryNote[]; lessons: MemoryNote[]; project: MemoryNote[] };
   /** The repo's AGENTS.md, when it has one and no CLAUDE.md (Claude Code loads that one itself). */
   agentsMd?: string;
+  /** The project playbook, as Playbook.promptText gives it. */
+  playbook?: string;
   /** Chats (spec §25): the character's work timeline, what is running now, and the end of the previous chat. */
   chat?: { work: string; runningNow: string; earlier: string };
   /** Meetings (spec §26): one line about the meeting, and whether this character hosts it. */
@@ -189,6 +191,7 @@ export function buildSystemPrompt(o: PromptInput): string {
     }
   }
   if (o.agentsMd) parts.push(`## Project rules (AGENTS.md)\n${o.agentsMd.trim()}`);
+  if (o.playbook) parts.push(o.playbook);
   const remembered = o.memory && memoryText(o.memory);
   if (remembered) parts.push(remembered);
   if (o.role === 'lead' && o.hasBrowserTests === false) parts.push(NO_BROWSER_TESTS);
