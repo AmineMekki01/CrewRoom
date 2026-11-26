@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 /** Enter sends. While the agent works, Send is a nudge (read at its next step); Stop & send interrupts first. */
-export function Composer({ running, onSend, onRedirect, onStop, placeholder }: {
+export function Composer({ running, onSend, onRedirect, onStop, placeholder, prefix }: {
   running: boolean;
   onSend: (t: string) => void;
   onRedirect?: (t: string) => void;
   onStop?: () => void;
   placeholder?: string;
+  /** Shown inside the box before the text (who it goes to). */
+  prefix?: ReactNode;
 }) {
   const [text, setText] = useState('');
   const submit = (fn: (t: string) => void) => {
@@ -15,7 +17,8 @@ export function Composer({ running, onSend, onRedirect, onStop, placeholder }: {
     setText('');
   };
   return (
-    <div className="composer">
+    <div className={`composer ${prefix ? 'with-prefix' : ''}`}>
+      {prefix && <div className="composer-prefix">{prefix}</div>}
       <textarea
         value={text}
         rows={Math.min(8, text.split('\n').length)}

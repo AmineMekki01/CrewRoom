@@ -386,7 +386,7 @@ export function App() {
     />
   );
   const chatPanel = project && (
-    <TeamChat messages={messages} characters={characters}
+    <TeamChat messages={messages} characters={characters} onOpenTicket={(id) => { setPanel(null); setTicketId(id); setView('board'); }}
       work={sessions.filter((s) => s.ticketId != null && s.role !== 'chat' && ['approved', 'in_design', 'in_progress', 'changes_needed', 'blocked', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge']
         .includes(tickets.find((t) => t.id === s.ticketId)?.status ?? '')).map((s) => ({ sessionId: s.id, character: s.character, ticketId: s.ticketId! }))}
       onSend={(to, text, mode, target) => attempt(() => swarm.userMessage({ projectId: project.id, to, text, mode, target }))} />
