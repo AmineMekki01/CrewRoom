@@ -3,6 +3,7 @@ import type { Account, Character, ModelChoice, Project, Provider, Usage } from '
 import type { ThemeChoice } from '../theme';
 import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
+import { PlaybookView } from './PlaybookView';
 
 export type AccountRow = Account & { usage: Usage | null; notice?: string | null };
 
@@ -341,6 +342,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                     <button onClick={() => onSetMax(p.id, p.maxConcurrent + 1)} disabled={p.maxConcurrent >= 8} aria-label="More">+</button>
                   </span>
                 </div>
+                <PlaybookView projectId={p.id} />
               </div>
             ))}
             <p className="note">Removing a project deletes its sessions and history from Crewroom. Your files are not touched.</p>

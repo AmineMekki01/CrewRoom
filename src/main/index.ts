@@ -172,6 +172,7 @@ function setup(): SessionManager {
   team.meetings.on('meetingMessage', send('swarm:meetingMessage'));
   team.meetings.on('meetingTyping', send('swarm:meetingTyping'));
   team.on('proposal', send('swarm:proposal'));
+  team.on('playbook', send('swarm:playbook'));
   team.on('inbox', (item: InboxItem) => {
     toWindow('swarm:inbox', item);
     if (!item.resolvedAt) notify(item);
@@ -382,6 +383,18 @@ function setup(): SessionManager {
     refreshAccounts: async () => { await accounts.refreshInfo(); await accounts.refresh(); },
     memoryList: (projectId: number, includeReplaced?: boolean) => team.memory.listNotes({ projectId, includeReplaced }),
     memorySearch: (projectId: number, query: string) => team.memory.search(query, { projectId, limit: 20 }),
+    playbookGet: (projectId: number) => team.playbook.get(projectId),
+    playbookHistory: (projectId: number, section: string) => team.playbook.history(projectId, section),
+    playbookUpdate: (projectId: number, section: string, text: string) => {
+      const r = team.playbook.update(projectId, section, text, 'you', 'Edited by you');
+      toWindow('swarm:playbook', projectId);
+      return r;
+    },
+    playbookRestore: (projectId: number, revisionId: number) => {
+      const r = team.playbook.restore(projectId, revisionId);
+      toWindow('swarm:playbook', projectId);
+      return r;
+    },
     memoryUpdate: (id: number, text: string) => {
       const n = team.memory.editByYou(id, text);
       void team.memory.embedPending().catch(() => undefined);

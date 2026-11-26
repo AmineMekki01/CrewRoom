@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
+import { Playbook } from './playbook';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
 import { timeline, timelineText } from './timeline';
@@ -92,6 +93,8 @@ export class Team extends EventEmitter implements TeamPort {
   readonly memory: Memory;
   /** Meetings (spec §26). */
   readonly meetings: Meetings;
+  /** How the crew works on each project, kept by the crew. */
+  readonly playbook: Playbook;
 
   constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number }) {
     super();
@@ -100,6 +103,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
     this.memory = o.memory ?? new Memory(store.db, null);
+    this.playbook = new Playbook(store.db);
     this.meetings = new Meetings(this);
     this.meetings.on('summary', (x: { meeting: Meeting; text: string }) => {
       this.emit('message', this.store.addMessage({ projectId: x.meeting.projectId, from: x.meeting.host, to: USER, text: x.text }));
@@ -683,6 +687,11 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Spec §25: an instruction from a chat into the character's own live work (open tickets only). */
+  updatePlaybook(ctx: ToolCtx, section: string, text: string, reason: string): void {
+    this.playbook.update(ctx.projectId, section, text, ctx.character, reason);
+    this.emit('playbook', ctx.projectId);
+  }
+
   tellTicket(ctx: ToolCtx, ticketId: number, text: string): void {
     const t = this.store.getTicket(ticketId);
     if (!t || t.projectId !== ctx.projectId) throw new Error(`no ticket #${ticketId} in this project.`);
@@ -991,8 +1000,9 @@ export class Team extends EventEmitter implements TeamPort {
     const canProve = !!p.devCommand && !!this.browser && (s.role !== 'dev' || !!p.githubRepo);
     const memory = this.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
+    const playbook = this.playbook.promptText(p.id);
     const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, designers });
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, playbook, designers });
     const mcpServers = { crew: crewServer(ctx) };
     // Codex reaches the same crew tools over the local MCP server (spec §24).
     const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
@@ -1003,7 +1013,7 @@ export class Team extends EventEmitter implements TeamPort {
       const meeting = `${m.title} (${m.kind}), hosted by ${m.host}. People: ${m.participants.map((n) => `${n} (${roleOf(n)})`).join(', ')}, and the user.`;
       return {
         cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd,
+        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd, playbook,
           chat: { work: timelineText(timeline(this.store, p.id, s.character)), runningNow: '', earlier: '' }, meeting, host: m.host === s.character }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
       };
@@ -1017,7 +1027,7 @@ export class Team extends EventEmitter implements TeamPort {
       };
       return {
         cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, chat }),
+        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, playbook, chat }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
       };
     }

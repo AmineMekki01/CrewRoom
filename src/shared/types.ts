@@ -1,3 +1,4 @@
+import type { PlaybookRevision } from './playbook';
 export type SwarmEvent =
   | { kind: 'session_started'; nativeId: string; model: string }
   | { kind: 'user_text'; text: string }
@@ -212,6 +213,12 @@ export interface SwarmApi {
   meetingWrapUp(id: number): Promise<Meeting>;
   meetingApply(id: number, choice: { tickets: number[]; plan: boolean; decisions: boolean; help: number[] }): Promise<Meeting>;
   onMeeting(cb: (m: Meeting) => void): Unsubscribe;
+  /** The project playbook (how the crew works on a project): the text in use, a section's history, your edits. */
+  playbookGet(projectId: number): Promise<PlaybookRevision[]>;
+  playbookHistory(projectId: number, section: string): Promise<PlaybookRevision[]>;
+  playbookUpdate(projectId: number, section: string, text: string): Promise<PlaybookRevision>;
+  playbookRestore(projectId: number, revisionId: number): Promise<PlaybookRevision>;
+  onPlaybook(cb: (projectId: number) => void): Unsubscribe;
   onMeetingMessage(cb: (m: MeetingMessage) => void): Unsubscribe;
   onMeetingTyping(cb: (t: { meetingId: number; speaker: string | null }) => void): Unsubscribe;
   /** Open tickets whose branches change the same files (spec §25). */

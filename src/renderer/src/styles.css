@@ -597,3 +597,16 @@ button.cm-tag:hover { color: var(--accent); border-color: var(--accent); }
 .icon-button.small { width: 26px; height: 26px; }
 .ibx-empty { margin: auto; padding: 32px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--ok); }
 .ibx-empty b { color: var(--text); }
+
+/* Project playbook (Settings › Projects) */
+.playbook { border-top: 1px solid var(--line); }
+.playbook-toggle { width: 100%; border: none; border-radius: 0; background: none; text-align: left; border-top: none; }
+.playbook-toggle:hover { background: var(--sel); }
+.playbook-section { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.playbook-section-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.playbook-text { margin: 0; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-small); padding: 8px 10px; }
+.playbook-text.old { opacity: 0.85; }
+.playbook-empty { margin: 0; }
+.playbook-edit { display: flex; flex-direction: column; gap: 8px; }
+.playbook-edit textarea { font-family: var(--mono); font-size: 12.5px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-small); padding: 8px 10px; resize: vertical; }
+.playbook-history { list-style: none; margin: 4px 0 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 10px; }

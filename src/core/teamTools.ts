@@ -33,6 +33,8 @@ export interface TeamPort {
   proposeTicket(projectId: number, from: string, draft: { title: string; spec: string; acceptance: string[]; assignee?: string }): Ticket;
   /** From a chat: an instruction into the character's own live work on an open ticket. */
   tellTicket(ctx: ToolCtx, ticketId: number, text: string): void;
+  /** The project playbook: a new version of one section, by the calling character. */
+  updatePlaybook(ctx: ToolCtx, section: string, text: string, reason: string): void;
 }
 
 /** Who is calling: fixed per session, so an agent can't act as someone else. */
@@ -129,6 +131,11 @@ export const shapes = {
       ticket: z.number().optional().describe('help: the live ticket'),
     })),
   },
+  update_playbook: {
+    section: z.enum(['about', 'setup', 'run', 'check', 'gotchas']),
+    text: z.string().describe('The whole section as it should read now: short steps and exact commands'),
+    reason: z.string().describe('Why it changed, in one line: what failed or what you worked out'),
+  },
 };
 
 export const describe: Record<keyof typeof shapes, string> = {
@@ -154,6 +161,7 @@ export const describe: Record<keyof typeof shapes, string> = {
   propose_ticket: 'Chat only: when the user agrees on new work, put it on the Board as a planned ticket for them to approve.',
   tell_ticket: 'Chat only: pass the user\'s instruction to your live work on a ticket (it gets it at its next step).',
   end_meeting: 'Meeting host only, when asked to wrap up: the summary, decisions, open questions and action items. The user picks what to keep.',
+  update_playbook: 'Fix or fill in the project playbook (how this project is set up, run and checked). Use it whenever a step was wrong or you had to work something out, so the next agent does not hit it again.',
 };
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
@@ -317,6 +325,16 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     try {
       ctx.team.endMeeting(ctx, { summary: a.summary, decisions: a.decisions ?? [], openQuestions: a.open_questions ?? [], actions: a.actions ?? [] });
       return 'The meeting is wrapped up. The user picks what to keep.';
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async update_playbook(ctx, a: { section: string; text: string; reason: string }) {
+    if (ctx.role === 'chat' || ctx.role === 'meeting') return 'Error: the playbook is kept by the people doing the work; tell the user what should change.';
+    if (!a.reason?.trim()) return 'Error: say in one line why it changed.';
+    try {
+      ctx.team.updatePlaybook(ctx, a.section, a.text, a.reason);
+      return `Updated the playbook's ${a.section} section. Everyone on the crew sees it from their next step.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }
