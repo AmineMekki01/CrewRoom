@@ -380,6 +380,7 @@ export function App() {
       onOpen={(i) => {
         setPanel(null);
         const o = openTargetFor(i);
+        if (o.view === 'meeting' && o.meetingId != null) { setProjectId(o.projectId); setMeetingId(o.meetingId); setView('meeting'); return; }
         if (o.view === 'playbook') { setProjectId(o.projectId); openSettings('projects'); return; }
         if (o.view === 'proposal' || o.view === 'memory') { setProjectId(o.projectId); setView(o.view); return; }
         setOpenTarget({ projectId: o.projectId, ticketId: o.ticketId, sessionId: o.sessionId });

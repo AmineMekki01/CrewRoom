@@ -146,7 +146,7 @@ export interface CharacterError { file: string; message: string }
 /** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
 export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
 
-export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook';
+export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook' | 'meeting';
 
 /** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
 export interface InboxItem {
@@ -161,6 +161,8 @@ export interface InboxItem {
   answer: string | null;
   createdAt: number;
   resolvedAt: number | null;
+  /** A meeting it is about (a meeting that closed itself). */
+  meetingId: number | null;
 }
 
 export interface GitState { repo: boolean; hasCommit: boolean; branch: string | null; dirty: boolean; fileCount: number }

@@ -3,7 +3,7 @@ import { ago, inboxSections } from '../src/shared/inboxView';
 import type { InboxItem } from '../src/shared/types';
 
 const item = (id: number, kind: InboxItem['kind'], createdAt: number): InboxItem =>
-  ({ id, projectId: 1, kind, sessionIds: [], ticketId: null, requestId: null, text: '', options: null, answer: null, createdAt, resolvedAt: null });
+  ({ id, projectId: 1, kind, sessionIds: [], ticketId: null, requestId: null, text: '', options: null, answer: null, createdAt, resolvedAt: null, meetingId: null });
 
 test('what needs you comes first, most urgent kind first then newest; what the crew learned is an update', () => {
   const s = inboxSections([item(1, 'memory', 50), item(2, 'alert', 90), item(3, 'review', 10), item(4, 'question', 20),
