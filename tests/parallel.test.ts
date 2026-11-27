@@ -17,3 +17,16 @@ test('a ready ticket waits for a running one that changes the same files', () =>
   expect(waitsFor(t(5, 'approved', ['src/b.ts']), tickets)).toBeNull();
   expect(waitsFor(t(6, 'approved', []), tickets)).toBeNull();
 });
+
+test('paths are compared as a person means them: any case, either slash, globs as their folder', () => {
+  expect(sameFiles(['App.tsx'], ['app.tsx'])).toEqual(['app.tsx']);
+  expect(sameFiles(['src/**'], ['src/a.ts'])).toEqual(['src/a.ts']);
+  expect(sameFiles(['src/*.ts'], ['src/a.ts'])).toEqual(['src/a.ts']);
+  expect(sameFiles(['src\\a.ts'], ['/src/a.ts'])).toEqual(['src/a.ts']);
+  expect(sameFiles(['.', '/', ''], ['App.js'])).toEqual([]);
+});
+
+test('a blocked ticket still holds its files', () => {
+  const tickets = [t(1, 'blocked', ['App.js'])];
+  expect(waitsFor(t(2, 'approved', ['App.js']), tickets)).toEqual({ ticket: 1, files: ['App.js'] });
+});

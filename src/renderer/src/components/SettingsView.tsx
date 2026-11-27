@@ -330,7 +330,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                   <button className="danger-link" onClick={() => onRemoveProject(p.id)}>Remove</button>
                 </div>
                 <div className="setting-row">
-                  <div className="grow"><b>Up to {p.maxConcurrent} at once</b><div className="note">The most tickets worked on at the same time. The lead plans what can run in parallel; tickets that change the same files wait for each other, and fewer start when your accounts are near their caps.</div></div>
+                  <div className="grow"><b>Up to {p.maxConcurrent} at once</b><div className="note">The most tickets worked on at the same time. The lead plans what can run in parallel; tickets that change the same files wait for each other, and none start while every account they could use is full.</div></div>
                   <span className="stepper">
                     <button onClick={() => onSetMax(p.id, p.maxConcurrent - 1)} disabled={p.maxConcurrent <= 1} aria-label="Fewer">−</button>
                     <b>{p.maxConcurrent}</b>

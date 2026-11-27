@@ -104,9 +104,18 @@ test('a partly written playbook names the empty sections, and the dev and QA mak
   const { pb, p } = setup();
   pb.update(p, 'setup', 'npm install', 'you', 'Edited by you');
   const dev = pb.promptText(p, 'discover');
-  expect(dev).toMatch(/still empty: What this is, Run it, Start command, Check a change, Gotchas/i);
+  expect(dev).toMatch(/still empty: What this is, Run it, Check a change, Gotchas\./i);
+  expect(dev).not.toMatch(/still empty:[^.]*Start command/i);
   expect(dev).toMatch(/before you hand in your work[\s\S]*run it[\s\S]*check a change[\s\S]*what you actually ran/i);
   const lead = pb.promptText(p, 'maintain');
   expect(lead).toMatch(/still empty/i);
   expect(lead).not.toMatch(/before you hand in your work/i);
+});
+
+test('a detected Start command alone still counts as an empty playbook: the first dev works the rest out', () => {
+  const { pb, p } = setup();
+  pb.update(p, 'start', 'npm run dev -- --port $PORT', 'Crewroom', 'Found in the project files');
+  const dev = pb.promptText(p, 'discover');
+  expect(dev).toMatch(/is empty[\s\S]*try the commands/i);
+  expect(dev).toContain('npm run dev -- --port $PORT');
 });

@@ -5,7 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
-import { waitsFor } from '../shared/parallel';
+import { BUSY, waitsFor } from '../shared/parallel';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
 import { timeline, timelineText } from './timeline';
@@ -34,7 +34,6 @@ const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_
 // Tickets holding a port and worktree.
 const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge', 'blocked'];
 // Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work; §27: design).
-const BUSY: Ticket['status'][] = ['in_design', 'in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa'];
 // Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
 // ponytail: browser found once per app run (see Team's constructor); restart Crewroom after installing one.
 const LOOP_LIMIT = 6;
@@ -132,6 +131,12 @@ export class Team extends EventEmitter implements TeamPort {
     mgr.on('accounts-free', (x: { projectId: number }) => {
       for (const i of this.store.openInbox(x.projectId)) if (ACCOUNTS_FULL.test(i.text)) this.dismiss(i.id);
       void this.tick(x.projectId); // tickets held back while accounts were full can start
+    });
+    mgr.on('room-for-held', (x: { projectId: number }) => {
+      if (!this.store.listSessions(x.projectId).some((s) => s.status === 'waiting')) {
+        for (const i of this.store.openInbox(x.projectId)) if (ACCOUNTS_FULL.test(i.text)) this.dismiss(i.id);
+      }
+      void this.tick(x.projectId);
     });
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
@@ -438,7 +443,7 @@ export class Team extends EventEmitter implements TeamPort {
   private adoptStartCommand(projectId: number, dir: string): void {
     const found = detectDevCommand(dir);
     if (!found || this.playbook.history(projectId, 'start').length) return;
-    try { this.playbook.update(projectId, 'start', found, 'Crewroom', 'Found in the project files'); } catch { /* not a usable start command */ }
+    try { this.playbook.update(projectId, 'start', found, 'Crewroom', 'Found in the project files'); this.emit('playbook', projectId); } catch { /* not a usable start command */ }
   }
 
   /**
@@ -679,11 +684,11 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Spec §25: from a chat, one planned ticket next to any pending plan (nothing planned is replaced). */
-  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
+  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[] }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     if (!devs.length) throw new Error('there is no dev to build it. Ask the user to add a character with the dev role.');
     const assignee = d.assignee && devs.includes(d.assignee) ? d.assignee : devs.includes(from) ? from : devs[0];
-    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }], origin);
+    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee, touches: d.touches }], origin);
     this.emit('ticket', t);
     this.addItem({ projectId, kind: 'plan', text: `${from} proposed a ticket: ${t.title}` });
     return t;

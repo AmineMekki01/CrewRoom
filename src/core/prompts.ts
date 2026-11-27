@@ -208,7 +208,7 @@ export function buildSystemPrompt(o: PromptInput): string {
     if (o.chat.earlier) parts.push(`## Earlier in this chat\n${o.chat.earlier}`);
   }
   if (o.role === 'lead') parts.push(`## Devs you can assign\n${o.devs.join(', ') || '(none: tell the user to add a character with roles: [dev])'}`);
-  if (o.role === 'lead') parts.push(`## Plan for parallel work\nIndependent tickets run at the same time (up to the user's limit). For each ticket, list in touches the files or folders it will likely change: tickets that share some wait for each other instead of colliding at merge. Use dependsOn when one ticket needs another's result. Split work so tickets touch different files when you can.`);
+  if (o.role === 'lead') parts.push(`## Plan for parallel work\nIndependent tickets run at the same time (up to the user's limit). For each ticket, list in touches the files or folders it will likely change, as specific as you can (never the repo root or a whole top-level folder like src/): tickets that share some wait for each other instead of colliding at merge, and a ticket without touches runs alongside everything. Use dependsOn when one ticket needs another's result. Split work so tickets touch different files when you can.`);
   if (o.role === 'lead' && o.designers?.length) {
     parts.push(`## Design\n${o.designers.join(', ')} designs the product. Set needsDesign on each ticket that adds or changes what users see (screens, flows, wording): the designer writes a brief before the dev starts and checks the result after review. Leave it off for work users don't see.`);
   }

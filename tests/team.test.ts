@@ -364,14 +364,45 @@ describe('memory tools', async () => {
 
   test('no ticket starts while every account its developer can use is full; it starts once one has room', async () => {
     const c = await crew();
-    for (const a of c.accounts.list('claude-code')) c.accounts.update(a.id, { enabled: false });
+    c.usage.set(null, { fiveHour: 99, weekly: 20, resetsAt: null, at: Date.now() });
+    await c.accounts.refresh();
     c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
     c.team.approvePlan(c.projectId);
     await c.team.tick(c.projectId);
     expect(c.store.listTickets(c.projectId)[0].status).toBe('approved');
-    for (const a of c.accounts.list('claude-code')) c.accounts.update(a.id, { enabled: true });
+    c.usage.set(null, { fiveHour: 10, weekly: 20, resetsAt: null, at: Date.now() });
+    await c.accounts.refresh();
+    await vi.waitFor(() => expect(c.store.listTickets(c.projectId)[0].status).toBe('in_progress'));
+  });
+
+  test('two developers held on different tools: the one whose tool frees up starts', async () => {
+    const c = await crew({ codexCharacter: true });
+    c.usage.set(null, { fiveHour: 99, weekly: 20, resetsAt: null, at: Date.now() });
+    await c.accounts.refresh();
+    for (const a of c.accounts.list('codex')) c.accounts.update(a.id, { cap: 10 });
+    c.team.proposePlan(c.projectId, 0, [c.draft('a'), { ...c.draft('b'), assignee: 'Lina' }]);
+    c.team.approvePlan(c.projectId);
     await c.team.tick(c.projectId);
-    expect(c.store.listTickets(c.projectId)[0].status).toBe('in_progress');
+    expect(c.store.listTickets(c.projectId).map((t) => t.status)).toEqual(['approved', 'approved']);
+    c.usage.set(null, { fiveHour: 10, weekly: 20, resetsAt: null, at: Date.now() });
+    await c.accounts.refresh();
+    await vi.waitFor(() => expect(c.store.listTickets(c.projectId)[0].status).toBe('in_progress'));
+  });
+
+  test('a tool with no account set up is not "full": the ticket starts and the Inbox says what to sign in to', async () => {
+    const c = await crew();
+    for (const a of c.accounts.list('claude-code')) c.accounts.update(a.id, { enabled: false });
+    c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    expect(c.store.listTickets(c.projectId)[0].status).not.toBe('approved');
+    expect(c.store.openInbox(c.projectId).some((i) => i.text.startsWith('All Claude accounts'))).toBe(false);
+  });
+
+  test('a ticket proposed from a chat can say which files it touches', async () => {
+    const c = await crew();
+    const t = c.team.proposeTicket(c.projectId, 'Amine', { title: 'Tags', spec: 's', acceptance: ['a'], touches: ['src/tags/'] });
+    expect(c.store.getTicket(t.id)!.touches).toEqual(['src/tags/']);
   });
 
   test("the playbook's Start command is what Crewroom runs to start the app", async () => {
