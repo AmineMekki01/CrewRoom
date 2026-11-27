@@ -106,6 +106,9 @@ export class Team extends EventEmitter implements TeamPort {
     // The playbook's Start command is what start_app runs (kept on the project for the places that read it).
     this.playbook = new Playbook(store.db, (projectId, command) => this.emit('project', this.store.updateProject(projectId, { devCommand: command })));
     this.meetings = new Meetings(this);
+    this.meetings.on('auto-ended', (m: Meeting) => {
+      this.addItem({ projectId: m.projectId, kind: 'meeting', meetingId: m.id, text: `"${m.title}" wrapped up after 3 hours with no messages. ${m.host} wrote the outcome: keep what you want from it.` });
+    });
     this.meetings.on('summary', (x: { meeting: Meeting; text: string }) => {
       this.emit('message', this.store.addMessage({ projectId: x.meeting.projectId, from: x.meeting.host, to: USER, text: x.text }));
     });

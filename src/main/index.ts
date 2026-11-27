@@ -138,6 +138,10 @@ function setup(): SessionManager {
   const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
   void team.refreshProjects().catch((e) => console.error('project check failed:', e)).then(pollGitHub);
   setInterval(pollGitHub, 60_000);
+  // Meetings nobody has written in for 3 hours wrap up on their own (checked at start and every 10 minutes).
+  const closeIdle = () => { try { team.meetings.closeIdle(); } catch (e) { console.error('meeting check failed:', e); } };
+  closeIdle();
+  setInterval(closeIdle, 10 * 60_000);
   // On quit, finish learning from chats that went quiet (at most 8 s), then quit for real.
   let quitting = false;
   app.on('before-quit', (e) => {
@@ -181,7 +185,7 @@ function setup(): SessionManager {
   // Only things that need the user notify (spec §11); agent chat never does.
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up',
   };
   function notify(item: InboxItem): void {
     if (item.kind === 'memory' || item.kind === 'playbook') return; // for your information: no Mac notification

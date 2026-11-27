@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDb } from '../src/core/db';
+import { migrations, openDb } from '../src/core/db';
 import { Store } from '../src/core/store';
 
 const mem = () => new Store(openDb(':memory:'));
@@ -63,7 +63,7 @@ test('reopening a file db keeps data and user_version', () => {
   new Store(db1).addProject('/tmp/keep');
   db1.close();
   const db2 = openDb(file);
-  expect(db2.pragma('user_version', { simple: true })).toBe(19);
+  expect(db2.pragma('user_version', { simple: true })).toBe(20);
   expect(new Store(db2).listProjects()[0].path).toBe('/tmp/keep');
 });
 
@@ -169,14 +169,12 @@ test('sessions keep one native id per tool', () => {
 });
 
 test("projects' App commands move into their playbook's Start command", () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mig-')), 'swarm.db');
-  const db = openDb(file);
+  const db = openDb(':memory:');
   const store = new Store(db);
   const p = store.addProject('/tmp/mig');
   store.updateProject(p.id, { devCommand: 'npx expo start --web --port $PORT' });
-  db.pragma('user_version = 18');
-  db.close();
-  const again = openDb(file);
+  db.exec(migrations[18]); // the migration that moves App commands into the playbook
+  const again = db;
   expect(again.prepare("SELECT text, author FROM playbook_revisions WHERE project_id = ? AND section = 'start'").get(p.id))
     .toEqual({ text: 'npx expo start --web --port $PORT', author: 'Crewroom' });
 });

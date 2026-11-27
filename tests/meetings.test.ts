@@ -286,3 +286,22 @@ test('a message to the whole room asks the host to bring people in before decidi
   expect(sent.Lea[0]).toContain('The user asked the room');
   expect(sent.Lea[1]).not.toContain('The user asked the room');
 });
+
+describe('meetings: quiet ones close themselves', () => {
+  test('a meeting with no messages for 3 hours wraps up; a recent one stays open; the Inbox says which closed and opens it', async () => {
+    const c = await crew();
+    const old = c.store.addMeeting({ projectId: c.projectId, title: 'Search', kind: 'discuss', host: 'Lea', participants: ['Lea', 'Amine'], maxReplies: 6 });
+    const fresh = c.store.addMeeting({ projectId: c.projectId, title: 'Sync', kind: 'discuss', host: 'Lea', participants: ['Lea', 'Amine'], maxReplies: 6 });
+    const now = Date.now();
+    c.store.db.prepare('UPDATE meetings SET created_at = ? WHERE id = ?').run(now - 5 * 3600_000, old.id);
+    const msg = c.store.addMeetingMessage({ meetingId: old.id, speaker: 'you', text: 'Where next?' });
+    c.store.db.prepare('UPDATE meeting_messages SET at = ? WHERE id = ?').run(now - 4 * 3600_000, msg.id);
+    c.team.meetings.closeIdle(now);
+    expect(c.store.getMeeting(old.id)!.status).toBe('wrapping');
+    expect(c.store.getMeeting(fresh.id)!.status).toBe('open');
+    c.team.meetings.end(old.id, { summary: 'Organise first.', decisions: [], openQuestions: [], actions: [] });
+    const item = c.store.openInbox(c.projectId).find((i: any) => i.kind === 'meeting');
+    expect(item).toMatchObject({ meetingId: old.id });
+    expect(item!.text).toMatch(/"Search" wrapped up after 3 hours with no messages/);
+  });
+});

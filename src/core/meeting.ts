@@ -99,6 +99,22 @@ export class Meetings extends EventEmitter {
     return w;
   }
 
+  /** Meetings Crewroom wrapped up because they went quiet (the user hears when the outcome is in). */
+  private autoWrapped = new Set<number>();
+
+  /** Open meetings with no message for `idleMs` (3 hours) wrap up on their own: the host writes the outcome. */
+  closeIdle(now = Date.now(), idleMs = 3 * 3600_000): void {
+    for (const p of this.t.store.listProjects()) {
+      for (const m of this.t.store.listMeetings(p.id)) {
+        if (m.status !== 'open' || this.busy(m.id)) continue;
+        const last = this.t.store.listMeetingMessages(m.id).at(-1)?.at ?? m.createdAt;
+        if (now - last < idleMs) continue;
+        this.autoWrapped.add(m.id);
+        this.wrapUp(m.id);
+      }
+    }
+  }
+
   /** end_meeting from the host: the outcome is kept, posted in the meeting and in Team chat. */
   end(meetingId: number, outcome: MeetingOutcome): Meeting {
     const m = this.meeting(meetingId);
@@ -106,6 +122,7 @@ export class Meetings extends EventEmitter {
     this.post(m.id, m.host, `Outcome: ${outcome.summary}`);
     this.emit('meeting', done);
     this.emit('summary', { meeting: done, text: `Meeting "${m.title}": ${outcome.summary}` });
+    if (this.autoWrapped.delete(m.id)) this.emit('auto-ended', done);
     return done;
   }
 
