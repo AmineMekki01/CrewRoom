@@ -102,6 +102,12 @@ export class Playbook {
         ? `## Project playbook\nThe playbook for this project is empty. Before your own task, work out how this project is set up, run and checked (read the README and config files, try the commands in your own copy), then write each section with update_playbook (sections: ${list}). The next agents rely on it.\n${rule}`
         : `## Project playbook\nThe playbook for this project is empty: the developer on the first ticket works it out. Do not run setup or install commands yourself; read the README and config files. You may write what you learn from them with update_playbook (sections: ${list}).`;
     }
-    return `## Project playbook\nHow the crew sets up, runs and checks this project. ${safety}\n${rule}\n\n${sections}`;
+    const empty = SECTIONS.filter((s) => !now.some((r) => r.section === s.id));
+    const missing = empty.length ? `\nStill empty: ${empty.map((s) => s.title).join(', ')}. Fill them with update_playbook as you work them out (${empty.map((s) => `${s.id}: ${s.hint}`).join(' · ')}).` : '';
+    // A smooth ticket teaches as much as a failed one: the commands that just worked are the playbook's.
+    const handIn = mode === 'discover'
+      ? '\nBefore you hand in your work (review or QA verdict), make sure Run it and Check a change say what you actually ran to run and verify it; update them if they do not.'
+      : '';
+    return `## Project playbook\nHow the crew sets up, runs and checks this project. ${safety}\n${rule}${missing}${handIn}\n\n${sections}`;
   }
 }
