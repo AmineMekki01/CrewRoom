@@ -29,6 +29,8 @@ export interface Verdict {
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
   /** Spec §28: checks the acceptance criteria need that couldn't be run, each with why. */
   unverified?: string[];
+  /** The reviewer's check of each acceptance criterion. */
+  criteria?: CriterionCheck[];
   /** Errors the app logged in the browser console during QA. */
   consoleErrors?: (string | ConsoleError)[]; // plain strings: verdicts from before the steps were kept
 }
@@ -82,7 +84,16 @@ export interface Ticket {
   designBrief: string | null;
   /** Files or folders the lead expects it to change (tickets sharing some don't run at the same time). */
   touches: string[];
+  /** How big the dev's change is (lockfiles and generated files left out), measured when it goes to review. */
+  size: ChangeSize | null;
+  /** What the dev handed in: what changed, how it was tested, why, what you should check, and decisions made. */
+  handin: Handin | null;
 }
+
+export interface ChangeSize { files: number; added: number; removed: number }
+export interface Handin { what: string; howTested: string; why?: string; check?: string; decisions?: string[] }
+/** A reviewer's check of one acceptance criterion, with what proves it. */
+export interface CriterionCheck { criterion: string; met: boolean; proof: string }
 
 /** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
 export interface TicketDraft {

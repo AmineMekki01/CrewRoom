@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
+import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { BUSY, waitsFor } from '../shared/parallel';
@@ -487,6 +487,13 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
+  /** A merged ticket's decisions (from the dev's hand-in) become project notes: the team and you can find them later. */
+  keepDecisions(t: Ticket): void {
+    for (const d of t.handin?.decisions ?? []) {
+      if (d.trim()) this.memory.addNote({ scope: 'project', projectId: t.projectId, kind: 'decision', text: d, ticketId: t.id, origin: 'agent', author: t.assignee });
+    }
+  }
+
   async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string, done?: DevDone): Promise<Ticket> {
     const t = this.ticket(ticketId);
     if (t.status === status) return t; // repeated call: nothing new to tell the user
@@ -500,6 +507,8 @@ export class Team extends EventEmitter implements TeamPort {
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
+      const size = await diffSize(t.worktree, p.defaultBranch).catch(() => null);
+      this.store.updateTicket(t.id, { size, ...(done ? { handin: done } : {}) });
       if (p.githubRepo) {
         if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
         // Spec §21: the dev proves it works, when proof is possible (an app command and a browser).
@@ -540,6 +549,7 @@ export class Team extends EventEmitter implements TeamPort {
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
       this.resolveTicketItems(t.id);
+      this.keepDecisions(t);
       void this.learnFrom(t.id);
       const s = this.store.sessionForTicket(t.id);
       try {

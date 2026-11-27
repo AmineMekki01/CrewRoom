@@ -94,7 +94,9 @@ export const migrations: string[] = [
    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
    CREATE TABLE note_uses (note_id INTEGER NOT NULL, session_id INTEGER NOT NULL, ticket_id INTEGER, how TEXT NOT NULL, at INTEGER NOT NULL,
      PRIMARY KEY (note_id, session_id, how));
-   CREATE INDEX note_uses_by_note ON note_uses(note_id);`
+   CREATE INDEX note_uses_by_note ON note_uses(note_id);`,
+  `ALTER TABLE tickets ADD COLUMN size TEXT;
+   ALTER TABLE tickets ADD COLUMN handin TEXT;`
 ];
 
 export function openDb(file: string): Db {
