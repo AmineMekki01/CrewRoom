@@ -99,3 +99,14 @@ test('removing a project removes its playbook', () => {
   store.removeProject(p);
   expect(pb.history(p, 'about')).toEqual([]);
 });
+
+test('a partly written playbook names the empty sections, and the dev and QA make Run it and Check a change match what they ran', () => {
+  const { pb, p } = setup();
+  pb.update(p, 'setup', 'npm install', 'you', 'Edited by you');
+  const dev = pb.promptText(p, 'discover');
+  expect(dev).toMatch(/still empty: What this is, Run it, Check a change, Gotchas/i);
+  expect(dev).toMatch(/before you hand in your work[\s\S]*run it[\s\S]*check a change[\s\S]*what you actually ran/i);
+  const lead = pb.promptText(p, 'maintain');
+  expect(lead).toMatch(/still empty/i);
+  expect(lead).not.toMatch(/before you hand in your work/i);
+});
