@@ -3,6 +3,7 @@ import { Avatar } from './Avatar';
 import { Icon } from './Icon';
 import type { CrewStatus } from '../../../shared/crew';
 import { waitsFor } from '../../../shared/parallel';
+import { isLarge, sizeText } from '../../../shared/review';
 
 // Without GitHub, "in review" means waiting for the user's local merge.
 const LOCAL_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
@@ -142,6 +143,7 @@ export function Board(p: {
                       <Avatar name={t.assignee} />
                       <span>{t.assignee}</span>
                       <Verdicts t={t} />
+                      {t.size && t.status !== 'merged' && <span className={`note ${isLarge(t.size) ? 'warn' : ''}`} title={`${sizeText(t.size)}${isLarge(t.size) ? ': large, harder to review well' : ''}`}>+{t.size.added} −{t.size.removed}</span>}
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
                       {t.status === 'approved' && !waitingOn.length && (() => {
                         const w = waitsFor(t, p.tickets);

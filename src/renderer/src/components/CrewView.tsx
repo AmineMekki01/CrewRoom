@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { sameModelReviewers } from '../../../shared/review';
 import type { Character } from '../../../shared/types';
 import { fromTemplate, TEMPLATES, type CrewStatus } from '../../../shared/crew';
 import { personalityFor } from '../../../shared/characterCopy';
@@ -39,6 +40,11 @@ export function CrewView({ characters, status, onOpen, onCreated }: {
           );
         })}
       </div>
+      {sameModelReviewers(characters).map((s) => (
+        <div key={s.reviewer} className="callout small">
+          {s.reviewer} reviews on the same tool and model as {s.devs.join(' and ')}: the same model tends to miss the same mistakes. If you can, put {s.reviewer} on another provider (on {s.reviewer}'s page).
+        </div>
+      ))}
       <button className="linkish" style={{ alignSelf: 'flex-start' }} onClick={() => swarm.openCharactersFolder()}>Open the characters folder</button>
       {adding && <NewCharacterDialog characters={characters} onClose={() => setAdding(false)} onCreated={(n) => { setAdding(false); onCreated(n); }} />}
     </div>

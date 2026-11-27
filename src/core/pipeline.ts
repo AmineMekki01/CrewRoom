@@ -3,7 +3,8 @@ import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
 import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from './evidence';
 import type { Team } from './team';
-import type { ChangeSize, ConsoleError, CriterionCheck, Handin, Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
+import { LARGE_CHANGE, sizeText } from '../shared/review';
+import type { ConsoleError, CriterionCheck, Handin, Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -47,9 +48,6 @@ export function qaBody(name: string, ok: boolean, summary: string, results: Scen
 
 const criteriaText = (c?: CriterionCheck[]) => (c?.length ? `\n\n**Acceptance criteria**\n${c.map((x) => `- ${x.met ? '✅' : '❌'} ${x.criterion} — ${x.proof}`).join('\n')}` : '');
 
-/** Over this many changed lines (generated files aside), a change is flagged as large: reviews of big changes miss more. */
-export const LARGE_CHANGE = 400;
-export const sizeText = (s: ChangeSize) => `${s.files} file${s.files === 1 ? '' : 's'}, +${s.added} −${s.removed}`;
 
 const unverifiedText = (u?: string[]) => (u?.length ? `\n\n**Couldn't verify**\n${u.map((x) => `- ${x}`).join('\n')}` : '');
 
