@@ -117,7 +117,7 @@ export class SessionManager extends EventEmitter {
   constructor(private store: Store, private opts: SessionManagerOpts) {
     super();
     this.createSession = opts.createSession ?? ((o) => new ClaudeSession(o));
-    opts.accounts?.onChange(() => this.unpark());
+    opts.accounts?.onChange(() => { this.unpark(); this.releaseHeld(); });
   }
 
   get accounts(): Accounts | undefined {
@@ -442,6 +442,40 @@ export class SessionManager extends EventEmitter {
   /** wantsHome for a stored session (false when its character is gone). */
   private goesHome(s: Session): boolean {
     try { return this.wantsHome(s, this.character(s.character)); } catch { return false; }
+  }
+
+  /** Whether a character could start work now: some account of their main or backup tool has room (true without accounts). */
+  roomFor(character: string): boolean {
+    const accounts = this.opts.accounts;
+    if (!accounts) return true;
+    let ch: Character;
+    try { ch = this.character(character); } catch { return false; }
+    const tools = [mainTool(ch), ...(ch.backup ? [ch.backup] : [])];
+    // No account set up at all is not "full": the work starts and says what to sign in to.
+    if (!tools.some((p) => accounts.ready(p))) return true;
+    return tools.some((p) => !!accounts.pick(null, p));
+  }
+
+  /** Per project, the characters whose ticket waits for an account with room. */
+  private held = new Map<number, Set<string>>();
+
+  /** A ticket of this project is held back because the character has no account with room: say so once. */
+  holdForRoom(projectId: number, character: string): void {
+    const set = this.held.get(projectId) ?? new Set<string>();
+    if (set.has(character)) return;
+    this.held.set(projectId, set.add(character));
+    let tool: Provider = 'claude-code';
+    try { tool = mainTool(this.character(character)); } catch { /* keep the default */ }
+    this.emit('accounts-full', { projectId, resetsAt: this.opts.accounts?.earliestReset(tool) ?? null, tool });
+  }
+
+  /** Accounts changed: a project holding work for someone who now has room ticks again (it re-holds the rest). */
+  private releaseHeld(): void {
+    for (const [projectId, set] of [...this.held]) {
+      if (![...set].some((c) => this.roomFor(c))) continue;
+      this.held.delete(projectId);
+      this.emit('room-for-held', { projectId });
+    }
   }
 
   /** Whether some tool the session may use has an account with room. */

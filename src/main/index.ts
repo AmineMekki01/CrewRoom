@@ -317,7 +317,6 @@ function setup(): SessionManager {
       mgr.send(sessionId, text);
     },
     retryTicket: (id: number, note?: string) => team.retryTicket(id, note),
-    setDevCommand: (projectId: number, command: string) => team.setDevCommand(projectId, command),
     openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url) || isSignInPage(url)) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     overlaps: (projectId: number) => team.overlaps(projectId),

@@ -53,6 +53,7 @@ const draftShape = z.object({
   dependsOn: z.array(z.string()).describe('Keys of tickets that must be merged first'),
   assignee: z.string().describe('Name of the dev to build it'),
   needsDesign: z.boolean().optional().describe('True when it adds or changes what users see (screens, flows, wording): the designer writes a brief first and checks the result'),
+  touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
 });
 
 export const shapes = {
@@ -123,6 +124,7 @@ export const shapes = {
   propose_ticket: {
     title: z.string(), spec: z.string().describe('What to build and why, in a few lines'),
     acceptance: z.array(z.string()).describe('How to know it is done'), assignee: z.string().optional().describe('A dev; defaults to you if you are a dev'),
+    touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
   },
   tell_ticket: { ticket: z.number().describe('A ticket you are working on now'), text: z.string().describe('The instruction, as the user gave it') },
   end_meeting: {
@@ -307,7 +309,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
       'Use get_history(session_id, from_event, to_event) for the full detail.',
     ].join('\n');
   },
-  async propose_ticket(ctx, d: { title: string; spec: string; acceptance: string[]; assignee?: string }) {
+  async propose_ticket(ctx, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[] }) {
     if (ctx.role !== 'chat') return 'Error: only a chat proposes single tickets; the lead plans with create_tickets.';
     try {
       const t = ctx.team.proposeTicket(ctx.projectId, ctx.character, d);

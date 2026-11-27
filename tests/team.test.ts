@@ -174,6 +174,15 @@ test('editTicket refuses after approval', async () => {
   expect(() => team.deleteTicket(a.id)).toThrow(/only planned tickets/);
 });
 
+test('tickets that change the same files run one after the other; independent ones run together', async () => {
+  const { team, store, projectId } = await setup();
+  team.setMaxConcurrent(projectId, 3);
+  team.proposePlan(projectId, 0, [{ ...d('a'), touches: ['App.js'] }, { ...d('b', 'Nora'), touches: ['src/list/'] }, { ...d('c'), touches: ['./App.js'] }]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  expect(store.listTickets(projectId).map((t) => [t.title, t.status])).toEqual([['Ticket a', 'in_progress'], ['Ticket b', 'in_progress'], ['Ticket c', 'approved']]);
+});
+
 test('restart keeps in-progress tickets and does not re-dispatch', async () => {
   const { team, store, home, chars, dbFile, projectId } = await setup();
   team.proposePlan(projectId, 0, [d('a'), d('b')]);
@@ -353,6 +362,57 @@ describe('memory tools', async () => {
     expect(await handlers.update_playbook(amine, { section: 'setup', text: 'pip install -e .\nexport DATA=/data', reason: 'DATA' })).toMatch(/^Updated/);
   });
 
+  test('no ticket starts while every account its developer can use is full; it starts once one has room', async () => {
+    const c = await crew();
+    c.usage.set(null, { fiveHour: 99, weekly: 20, resetsAt: null, at: Date.now() });
+    await c.accounts.refresh();
+    c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    expect(c.store.listTickets(c.projectId)[0].status).toBe('approved');
+    c.usage.set(null, { fiveHour: 10, weekly: 20, resetsAt: null, at: Date.now() });
+    await c.accounts.refresh();
+    await vi.waitFor(() => expect(c.store.listTickets(c.projectId)[0].status).toBe('in_progress'));
+  });
+
+  test('two developers held on different tools: the one whose tool frees up starts', async () => {
+    const c = await crew({ codexCharacter: true });
+    c.usage.set(null, { fiveHour: 99, weekly: 20, resetsAt: null, at: Date.now() });
+    await c.accounts.refresh();
+    for (const a of c.accounts.list('codex')) c.accounts.update(a.id, { cap: 10 });
+    c.team.proposePlan(c.projectId, 0, [c.draft('a'), { ...c.draft('b'), assignee: 'Lina' }]);
+    c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    expect(c.store.listTickets(c.projectId).map((t) => t.status)).toEqual(['approved', 'approved']);
+    c.usage.set(null, { fiveHour: 10, weekly: 20, resetsAt: null, at: Date.now() });
+    await c.accounts.refresh();
+    await vi.waitFor(() => expect(c.store.listTickets(c.projectId)[0].status).toBe('in_progress'));
+  });
+
+  test('a tool with no account set up is not "full": the ticket starts and the Inbox says what to sign in to', async () => {
+    const c = await crew();
+    for (const a of c.accounts.list('claude-code')) c.accounts.update(a.id, { enabled: false });
+    c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+    c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    expect(c.store.listTickets(c.projectId)[0].status).not.toBe('approved');
+    expect(c.store.openInbox(c.projectId).some((i) => i.text.startsWith('All Claude accounts'))).toBe(false);
+  });
+
+  test('a ticket proposed from a chat can say which files it touches', async () => {
+    const c = await crew();
+    const t = c.team.proposeTicket(c.projectId, 'Amine', { title: 'Tags', spec: 's', acceptance: ['a'], touches: ['src/tags/'] });
+    expect(c.store.getTicket(t.id)!.touches).toEqual(['src/tags/']);
+  });
+
+  test("the playbook's Start command is what Crewroom runs to start the app", async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    expect(await handlers.update_playbook({ ...ctxOf(c, s.id) }, { section: 'start', text: 'npm run web -- --port $PORT', reason: 'Expo needs web' })).toMatch(/^Updated/);
+    expect(c.store.getProject(c.projectId)!.devCommand).toBe('npm run web -- --port $PORT');
+    expect(await handlers.update_playbook({ ...ctxOf(c, s.id) }, { section: 'start', text: 'npm install\nnpm run web', reason: 'x' })).toMatch(/^Error: .*one line/);
+  });
+
   test('remember refuses long notes (they would go into every prompt)', async () => {
     const c = await crew();
     const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
@@ -409,7 +469,8 @@ test('with every account full nothing starts, one inbox alert says when the firs
   expect(alerts[0].text).toBe(`All Claude accounts are at their cap. The first resets at ${new Date(resets).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`);
   c.usage.set(null, { fiveHour: 10, weekly: 20, resetsAt: null, at: Date.now() });
   await c.accounts.refresh();
-  expect(c.opened.some((o) => o.opts.cwd === c.store.getTicket(a.id)!.worktree)).toBe(true);
+  // Held tickets start once an account has room (their worktree is made first, so it takes a moment).
+  await vi.waitFor(() => expect(c.opened.some((o) => o.opts.cwd === c.store.getTicket(a.id)!.worktree)).toBe(true));
   expect(c.store.openInbox(c.projectId).filter((i) => i.text.startsWith('All Claude accounts'))).toHaveLength(0);
 });
 
