@@ -12,13 +12,13 @@ const toTicket = (r: Row): Ticket => ({
   id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
   worktree: r.worktree, port: r.port, issue: r.issue, pr: r.pr, reviewer: r.reviewer, qa: r.qa, failures: r.failures,
-  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', needsDesign: !!r.needs_design, designer: r.designer ?? null, designBrief: r.design_brief ?? null, touches: JSON.parse(r.touches ?? '[]'), createdAt: r.created_at, updatedAt: r.updated_at,
+  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', needsDesign: !!r.needs_design, designer: r.designer ?? null, designBrief: r.design_brief ?? null, touches: JSON.parse(r.touches ?? '[]'), size: r.size ? JSON.parse(r.size) : null, handin: r.handin ? JSON.parse(r.handin) : null, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 const ticketColumns = {
   title: 'title', spec: 'spec', acceptance: 'acceptance', assignee: 'assignee', status: 'status', notes: 'notes',
   branch: 'branch', worktree: 'worktree', port: 'port', dependsOn: 'depends_on',
   issue: 'issue', pr: 'pr', reviewer: 'reviewer', qa: 'qa', failures: 'failures', verdicts: 'verdicts', round: 'round', appRound: 'app_round',
-  needsDesign: 'needs_design', designer: 'designer', designBrief: 'design_brief', touches: 'touches',
+  needsDesign: 'needs_design', designer: 'designer', designBrief: 'design_brief', touches: 'touches', size: 'size', handin: 'handin',
 } as const;
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
 const toMeeting = (r: Row): Meeting => ({
@@ -144,7 +144,7 @@ export class Store {
   updateTicket(id: number, patch: TicketPatch): Ticket {
     for (const [k, v] of Object.entries(patch)) {
       const col = ticketColumns[k as keyof typeof ticketColumns];
-      this.db.prepare(`UPDATE tickets SET ${col} = ?, updated_at = ? WHERE id = ?`).run(Array.isArray(v) ? JSON.stringify(v) : typeof v === 'boolean' ? Number(v) : v, Date.now(), id);
+      this.db.prepare(`UPDATE tickets SET ${col} = ?, updated_at = ? WHERE id = ?`).run(Array.isArray(v) || (v !== null && typeof v === 'object') ? JSON.stringify(v) : typeof v === 'boolean' ? Number(v) : v, Date.now(), id);
     }
     return this.getTicket(id)!;
   }

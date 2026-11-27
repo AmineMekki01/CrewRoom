@@ -3,7 +3,7 @@ import type { Character, Project, Ticket } from '../src/shared/types';
 
 const ch = (name: string, roles = ['dev']): Character => ({ name, tool: 'claude-code', roles, personality: `${name} likes small diffs.`, file: '', unsupported: false });
 const project: Project = { id: 1, path: '/p/app', name: 'app', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: null };
-const ticket: Ticket = { origin: 'plan', needsDesign: false, designer: null, designBrief: null, touches: [],
+const ticket: Ticket = { origin: 'plan', needsDesign: false, designer: null, designBrief: null, touches: [], size: null, handin: null,
   id: 7, projectId: 1, title: 'Search', spec: 'Add search', acceptance: ['filters notes'], dependsOn: [], assignee: 'Amine',
   status: 'in_progress', notes: '', branch: 'swarm/7-search', worktree: '/w/7', port: 4100, createdAt: 0, updatedAt: 0,
   issue: null, pr: null, reviewer: null, qa: null, failures: 0, verdicts: [], round: 1, appRound: 0,
@@ -119,4 +119,32 @@ test('the project playbook goes into every working prompt', () => {
   const p = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], playbook: '## Project playbook\n### Run it\nsnakemake -j 4' });
   expect(p).toContain('### Run it');
   expect(p).toContain('snakemake -j 4');
+});
+
+test('review and QA hunt fake tests, hidden errors and work nobody asked for; the reviewer goes criterion by criterion', () => {
+  for (const role of ['reviewer', 'qa'] as const) {
+    const p = buildSystemPrompt({ character: ch('Lea', [role]), role, project, ticket, devs: [], roster: [] });
+    expect(p).toMatch(/tests that can't fail/);
+    expect(p).toMatch(/swallow/);
+    expect(p).toMatch(/fallback/);
+  }
+  const r = buildSystemPrompt({ character: ch('Lea', ['reviewer']), role: 'reviewer', project, ticket, devs: [], roster: [] });
+  expect(r).toMatch(/duplicates/);
+  expect(r).toMatch(/nobody asked for/);
+  expect(r).toMatch(/every acceptance criterion in criteria/);
+});
+
+test('devs prove a bug fix with a test that fails without it, ask instead of guessing, and say why, what to check and what they decided', () => {
+  const p = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [] });
+  expect(p).toMatch(/fails without the fix/);
+  expect(p).toMatch(/ask_human/);
+  expect(p).toMatch(/assumption/);
+  expect(p).toMatch(/why, check and decisions/);
+});
+
+test('the lead explores first, asks about real choices, and keeps tickets small', () => {
+  const p = buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [] });
+  expect(p).toMatch(/Explore the code first/);
+  expect(p).toMatch(/ask_human/);
+  expect(p).toMatch(/400 changed lines/);
 });

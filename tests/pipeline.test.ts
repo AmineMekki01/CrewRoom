@@ -6,15 +6,16 @@ import { crew, fakeGitHub, git } from './harness';
 async function ghCrew() {
   const c = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
   /** One ticket for Amine (reviewer Lea, QA Kai or Nora), started, with a commit, then marked done. */
-  const done = async (draftKey = 'a', assignee = 'Amine') => {
+  const done = async (draftKey = 'a', assignee = 'Amine', o: { files?: Record<string, string>; handin?: Record<string, unknown> } = {}) => {
     const [t] = c.team.proposePlan(c.projectId, 0, [c.draft(draftKey, assignee)]);
     await c.team.approvePlan(c.projectId);
     await c.team.tick(c.projectId);
     const wt = c.store.getTicket(t.id)!.worktree!;
     fs.writeFileSync(path.join(wt, `${draftKey}.txt`), draftKey);
+    for (const [f, text] of Object.entries(o.files ?? {})) fs.writeFileSync(path.join(wt, f), text);
     git(wt, ['add', '-A']);
     git(wt, ['commit', '-qm', `work ${draftKey}`]);
-    await c.team.setTicketStatus(t.id, 'in_review', '', assignee, { what: 'Built it.', howTested: 'Tested by hand.' });
+    await c.team.setTicketStatus(t.id, 'in_review', '', assignee, { what: 'Built it.', howTested: 'Tested by hand.', ...o.handin });
     return c.store.getTicket(t.id)!;
   };
   const sessionOf = (ticketId: number, role: string) =>
@@ -78,7 +79,7 @@ test('QA approval makes the ticket ready and tells the user', async () => {
   expect(c.github.called('comment').at(-1)!.args[2]).toMatch(/^🧪 QA by (Kai|Nora): ✅ approved \(5\/5 scenarios\)\n\nAll good\.$/);
   expect(t.status).toBe('ready_to_merge');
   expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({
-    kind: 'review', text: expect.stringMatching(/^PR #\d+ "Ticket a" ready: built by Amine · reviewed by Lea ✅ · QA by (Kai|Nora) ✅ \(5\/5 scenarios\)$/),
+    kind: 'review', text: expect.stringMatching(/^PR #\d+ "Ticket a" ready: built by Amine · reviewed by Lea ✅ · QA by (Kai|Nora) ✅ \(5\/5 scenarios\) · 1 file, \+1 −0 · ⚠ reviewed on the same model as the dev: another provider would catch different mistakes$/),
   })]);
 });
 
@@ -812,4 +813,47 @@ test('console errors carry the steps QA took just before them, on the PR, for th
   expect(c.github.called('comment').at(-1)!.args[2]).toContain(
     `- \`TypeError: Cannot read properties of undefined (reading '0')\`\n  Right after ${q.character}: 1) \`ran in the page: () => localStorage.setItem('@morrow/notes-v2', '[{"id":"h"}]')\` 2) \`opened http://localhost:4105\``);
   expect(t.notes).toContain(steps);
+});
+
+test('the reviewer ticks each acceptance criterion; an unmet one sends the ticket back', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'Close.', findings: [], criteria: [{ criterion: 'works', met: false, proof: 'an empty note crashes' }] });
+  expect(t.status).toBe('changes_needed');
+  expect(t.notes).toMatch(/Not met: works — an empty note crashes/);
+});
+
+test('met criteria are kept on the verdict and listed on the PR with their proof', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  const criteria = [{ criterion: 'works', met: true, proof: 'notes.test.ts: empty note case' }];
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { summary: 'Good.', findings: [], criteria });
+  expect(t.status).toBe('in_qa');
+  expect(t.verdicts[0].criteria).toEqual(criteria);
+  expect((c.github.called('review').at(-1)!.args[3] as any).body).toMatch(/\*\*Acceptance criteria\*\*\n- ✅ works — notes\.test\.ts: empty note case/);
+});
+
+test('a change over 400 lines is flagged on the ready card and the reviewer is asked if it should have been split; lockfiles do not count', async () => {
+  const c = await ghCrew();
+  const big = Array.from({ length: 450 }, (_, i) => `line ${i}`).join('\n') + '\n';
+  const t = await c.done('a', 'Amine', { files: { 'big.js': big, 'package-lock.json': big + big } });
+  expect(c.store.getTicket(t.id)!.size).toEqual({ files: 2, added: 451, removed: 0 });
+  const first = c.store.listEvents(c.sessionOf(t.id, 'reviewer')!.id).find((e: any) => e.event.kind === 'user_text') as any;
+  expect(first.event.text).toMatch(/451 changed lines[\s\S]*should have been split/);
+  let r = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  r = await c.team.pipeline.verdict(t.id, qa(c, r), { ok: true, notes: 'ok', scenarios: { passed: 1, total: 1 } });
+  expect(c.team.inbox(c.projectId).find((i) => i.kind === 'review')!.text).toMatch(/⚠ large change: 2 files, \+451 −0/);
+});
+
+test('the dev says why, what to check and what was decided: on the PR, on the ready card, and kept as decisions when merged', async () => {
+  const c = await ghCrew();
+  let t = await c.done('a', 'Amine', { handin: { why: 'Users lost drafts.', check: 'Open an empty note.', decisions: ['Drafts stay in localStorage, not on the server'] } });
+  expect((c.github.called('createPr')[0].args[1] as any).body).toMatch(/## Why\nUsers lost drafts\.[\s\S]*## What to check\nOpen an empty note\.[\s\S]*## Decisions\n- Drafts stay in localStorage, not on the server/);
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  t = await c.team.pipeline.verdict(t.id, qa(c, t), { ok: true, notes: 'ok', scenarios: { passed: 1, total: 1 } });
+  expect(c.team.inbox(c.projectId).find((i) => i.kind === 'review')!.text).toMatch(/check: Open an empty note\./);
+  await c.team.merge(t.id);
+  expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'project' })).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'decision', text: 'Drafts stay in localStorage, not on the server', ticketId: t.id, author: 'Amine' }),
+  ]));
 });
