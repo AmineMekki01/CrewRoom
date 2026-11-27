@@ -30,3 +30,11 @@ test('a blocked ticket still holds its files', () => {
   const tickets = [t(1, 'blocked', ['App.js'])];
   expect(waitsFor(t(2, 'approved', ['App.js']), tickets)).toEqual({ ticket: 1, files: ['App.js'] });
 });
+
+test('a reviewer on the same tool and model as devs is found, with those devs', async () => {
+  const { sameModelReviewers } = await import('../src/shared/review');
+  const c = (name: string, roles: string[], tool = 'claude-code', model?: string) => ({ name, roles, tool, model, personality: '', file: '', unsupported: false }) as never;
+  expect(sameModelReviewers([c('Lea', ['reviewer']), c('Amine', ['dev']), c('Nora', ['dev'], 'codex')])).toEqual([{ reviewer: 'Lea', devs: ['Amine'] }]);
+  expect(sameModelReviewers([c('Lea', ['reviewer'], 'codex'), c('Amine', ['dev'])])).toEqual([]);
+  expect(sameModelReviewers([c('Lea', ['reviewer'], 'claude-code', 'opus'), c('Amine', ['dev'], 'claude-code', 'sonnet')])).toEqual([]);
+});
