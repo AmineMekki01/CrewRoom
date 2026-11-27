@@ -80,10 +80,16 @@ export interface Ticket {
   needsDesign: boolean;
   designer: string | null;
   designBrief: string | null;
+  /** Files or folders the lead expects it to change (tickets sharing some don't run at the same time). */
+  touches: string[];
 }
 
 /** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
-export interface TicketDraft { key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean }
+export interface TicketDraft {
+  key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean;
+  /** Files or folders it will likely change: tickets that share some don't run at the same time. */
+  touches?: string[];
+}
 
 export type SessionStatus = 'running' | 'waiting' | 'idle' | 'error' | 'stopped';
 
@@ -196,7 +202,6 @@ export interface SwarmApi {
   setMaxConcurrent(projectId: number, n: number): Promise<Project>;
   /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
   merge(ticketId: number): Promise<boolean>;
-  setDevCommand(projectId: number, command: string): Promise<Project>;
   /** Opens a GitHub link in the browser (only https://github.com/ links). */
   openExternal(url: string): Promise<void>;
   /** Checks GitHub now for merged or closed PRs. */

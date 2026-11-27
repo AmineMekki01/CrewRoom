@@ -63,7 +63,7 @@ test('reopening a file db keeps data and user_version', () => {
   new Store(db1).addProject('/tmp/keep');
   db1.close();
   const db2 = openDb(file);
-  expect(db2.pragma('user_version', { simple: true })).toBe(17);
+  expect(db2.pragma('user_version', { simple: true })).toBe(19);
   expect(new Store(db2).listProjects()[0].path).toBe('/tmp/keep');
 });
 
@@ -166,4 +166,17 @@ test('sessions keep one native id per tool', () => {
   expect(store.getSession(s.id)!.nativeIds).toEqual({ codex: 'thread-1', 'claude-code': 'claude-1' });
   store.updateSession(s.id, { provider: 'codex', nativeId: store.getSession(s.id)!.nativeIds.codex ?? null });
   expect(store.getSession(s.id)!.nativeId).toBe('thread-1');
+});
+
+test("projects' App commands move into their playbook's Start command", () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mig-')), 'swarm.db');
+  const db = openDb(file);
+  const store = new Store(db);
+  const p = store.addProject('/tmp/mig');
+  store.updateProject(p.id, { devCommand: 'npx expo start --web --port $PORT' });
+  db.pragma('user_version = 18');
+  db.close();
+  const again = openDb(file);
+  expect(again.prepare("SELECT text, author FROM playbook_revisions WHERE project_id = ? AND section = 'start'").get(p.id))
+    .toEqual({ text: 'npx expo start --web --port $PORT', author: 'Crewroom' });
 });

@@ -53,6 +53,7 @@ const draftShape = z.object({
   dependsOn: z.array(z.string()).describe('Keys of tickets that must be merged first'),
   assignee: z.string().describe('Name of the dev to build it'),
   needsDesign: z.boolean().optional().describe('True when it adds or changes what users see (screens, flows, wording): the designer writes a brief first and checks the result'),
+  touches: z.array(z.string()).optional().describe('Files or folders it will likely change (e.g. "App.js", "src/list/"). Tickets that share some never run at the same time'),
 });
 
 export const shapes = {

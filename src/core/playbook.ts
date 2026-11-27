@@ -24,7 +24,8 @@ const toRevision = (r: Row): PlaybookRevision => ({ id: r.id, projectId: r.proje
 const title = (id: string) => SECTIONS.find((s) => s.id === id)?.title ?? id;
 
 export class Playbook {
-  constructor(private db: Db) {}
+  /** `onStart`: the Start command changed (Crewroom runs it to start the project's app). */
+  constructor(private db: Db, private onStart?: (projectId: number, command: string | null) => void) {}
 
   /** The latest version of each section that has any, a cleared one included, in section order. */
   latest(projectId: number): PlaybookRevision[] {
@@ -58,6 +59,9 @@ export class Playbook {
     if (!SECTIONS.some((s) => s.id === section)) throw new Error(`no section "${section}": use one of ${SECTIONS.map((s) => s.id).join(', ')}`);
     const t = text.trim();
     if (t.length > MAX_SECTION) throw new Error(`keep a section under ${MAX_SECTION} characters: short steps and exact commands; put long details in a file in the repo and point to it`);
+    if (section === 'start' && t) {
+      if (t.includes('\n')) throw new Error('the Start command is one line: the command that starts the app');
+    }
     const others = this.get(projectId).filter((r) => r.section !== section).reduce((n, r) => n + r.text.length, 0);
     if (others + t.length > MAX_TOTAL) throw new Error(`the whole playbook must stay under ${MAX_TOTAL} characters (it goes into every prompt): trim it`);
     const now = this.history(projectId, section)[0];
@@ -67,6 +71,7 @@ export class Playbook {
     if (now && now.text === t) return now;
     const r = this.db.prepare('INSERT INTO playbook_revisions (project_id, section, text, author, reason, at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(projectId, section, t, author, reason.trim(), Date.now());
+    if (section === 'start') this.onStart?.(projectId, t || null);
     return this.revision(Number(r.lastInsertRowid))!;
   }
 
