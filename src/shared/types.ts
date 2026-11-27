@@ -325,6 +325,8 @@ export interface MemoryNote {
   id: number; projectId: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
   sources: number[]; ticketId: number | null; supersededBy: number | null; createdAt: number; updatedAt: number;
   origin: NoteOrigin; /** The character who saved it (origin 'agent'). */ author: string | null; /** When you last edited it. */ editedAt: number | null;
+  /** Where it reached agents (in their instructions or through recall); filled by listNotes. */
+  uses?: { sessions: number; tickets: number[]; lastAt: number | null };
 }
 export interface NoteInput {
   scope: NoteScope; kind: NoteKind; text: string; projectId?: number | null; character?: string | null; sources?: number[]; ticketId?: number | null;
