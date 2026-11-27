@@ -212,3 +212,13 @@ test('each note knows where it was used: which tickets, how many sessions, when 
   expect(na.uses!.lastAt).toEqual(expect.any(Number));
   expect(nb.uses).toEqual({ sessions: 0, tickets: [], lastAt: null });
 });
+
+test('removing a project forgets where notes were used in it', () => {
+  const { memory, store } = setup() as any;
+  const p = store.addProject('/tmp/gone');
+  const s = store.createSession({ projectId: p.id, character: 'Amine', title: 'x', role: 'dev', cwd: '/tmp/gone' });
+  const n = memory.addNote({ scope: 'user', kind: 'preference', text: 'Small PRs' });
+  memory.recordUse([n.id], { sessionId: s.id, ticketId: 11, how: 'prompt' });
+  store.removeProject(p.id);
+  expect(memory.listNotes({}).find((x: any) => x.id === n.id)!.uses).toEqual({ sessions: 0, tickets: [], lastAt: null });
+});

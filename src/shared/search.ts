@@ -28,10 +28,9 @@ export function searchLocal(query: string, d: Data): SearchResult[] {
   const out: SearchResult[] = [];
   const num = /^#?(\d+)$/.exec(q)?.[1];
   for (const t of d.tickets) {
-    const s = num ? (String(t.id) === num ? 100 : 0) : score(q, t.title, t.spec);
+    const s = num && String(t.id) === num ? 100 : score(q.replace(/^#/, ''), t.title, t.spec);
     if (s) out.push({ kind: 'ticket', id: t.id, title: `#${t.id} ${t.title}`, detail: t.status.replaceAll('_', ' '), score: s + 2 });
   }
-  if (num) return out.sort((a, b) => b.score - a.score);
   for (const c of d.characters) {
     const s = score(q, c.name);
     if (s) out.push({ kind: 'character', id: c.name, title: c.name, detail: c.roles.join(', '), score: s + 3 });

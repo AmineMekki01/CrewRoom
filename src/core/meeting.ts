@@ -32,6 +32,9 @@ export function mentions(text: string, participants: string[]): string[] {
  * become its message. @mentions pick who speaks next; a reply limit per user message keeps it from running away.
  * Events: 'meeting' (Meeting), 'meetingMessage' (MeetingMessage), 'meetingTyping' ({ meetingId, speaker }).
  */
+/** A meeting with no message for this long wraps up on its own. */
+export const MEETING_IDLE_MS = 3 * 3600_000;
+
 export class Meetings extends EventEmitter {
   private queue = new Map<number, Turn[]>();
   private running = new Set<number>();
@@ -89,7 +92,8 @@ export class Meetings extends EventEmitter {
   }
 
   /** The user asks to wrap up: the host writes the outcome with end_meeting (spec §26). */
-  wrapUp(meetingId: number): Meeting {
+  wrapUp(meetingId: number, auto = false): Meeting {
+    if (!auto) this.autoWrapped.delete(meetingId); // you asked: no "wrapped up on its own" item
     const m = this.meeting(meetingId);
     if (m.status === 'ended' || (m.status === 'wrapping' && this.busy(m.id))) return m;
     const w = this.t.store.updateMeeting(m.id, { status: 'wrapping' });
@@ -102,17 +106,30 @@ export class Meetings extends EventEmitter {
   /** Meetings Crewroom wrapped up because they went quiet (the user hears when the outcome is in). */
   private autoWrapped = new Set<number>();
 
-  /** Open meetings with no message for `idleMs` (3 hours) wrap up on their own: the host writes the outcome. */
-  closeIdle(now = Date.now(), idleMs = 3 * 3600_000): void {
+  /**
+   * Open meetings with no message for 3 hours wrap up on their own: the host writes the outcome (two per check, so
+   * accounts stay free for tickets). Ones quiet for over a week just close, without a model call.
+   */
+  closeIdle(now = Date.now(), perCheck = 2): void {
+    let started = 0;
     for (const p of this.t.store.listProjects()) {
       for (const m of this.t.store.listMeetings(p.id)) {
         if (m.status !== 'open' || this.busy(m.id)) continue;
-        const last = this.t.store.listMeetingMessages(m.id).at(-1)?.at ?? m.createdAt;
-        if (now - last < idleMs) continue;
+        const last = (this.t.store.db.prepare('SELECT MAX(at) AS at FROM meeting_messages WHERE meeting_id = ?').get(m.id) as { at: number | null }).at ?? m.createdAt;
+        if (now - last < MEETING_IDLE_MS) continue;
+        if (now - last > 7 * 24 * 3600_000) { this.closeQuietly(m.id); continue; }
+        if (started >= perCheck) continue;
+        started++;
         this.autoWrapped.add(m.id);
-        this.wrapUp(m.id);
+        this.wrapUp(m.id, true);
       }
     }
+  }
+
+  /** Closes a quiet meeting with no outcome (too old to summarise, or the host couldn't). */
+  private closeQuietly(meetingId: number): void {
+    this.post(meetingId, SYSTEM, 'Closed after 3 hours with no messages: no outcome was written.');
+    this.emit('meeting', this.t.store.updateMeeting(meetingId, { status: 'ended', endedAt: Date.now() }));
   }
 
   /** end_meeting from the host: the outcome is kept, posted in the meeting and in Team chat. */
@@ -157,7 +174,10 @@ export class Meetings extends EventEmitter {
           // One turn going wrong (project removed, session taken over…) never stops the meeting for good.
           if (!this.t.store.getMeeting(meetingId)) { this.queue.delete(meetingId); break; }
           this.post(meetingId, SYSTEM, `${next.speaker} can't answer right now: ${(e as Error).message}`);
-          if (next.wrap && this.meeting(meetingId).status === 'wrapping') this.emit('meeting', this.t.store.updateMeeting(meetingId, { status: 'open' }));
+          if (next.wrap && this.meeting(meetingId).status === 'wrapping') {
+            if (this.autoWrapped.delete(meetingId)) this.closeQuietly(meetingId);
+            else this.emit('meeting', this.t.store.updateMeeting(meetingId, { status: 'open' }));
+          }
         }
       }
     } finally {
@@ -197,7 +217,8 @@ export class Meetings extends EventEmitter {
     }
     // The wrap-up turn ended without end_meeting: back to open, the user can try again.
     const after = this.meeting(m.id);
-    if (turn.wrap && after.status === 'wrapping') {
+    if (turn.wrap && after.status === 'wrapping' && this.autoWrapped.delete(m.id)) this.closeQuietly(m.id);
+    else if (turn.wrap && after.status === 'wrapping') {
       this.emit('meeting', this.t.store.updateMeeting(m.id, { status: 'open' }));
       this.post(m.id, SYSTEM, `${after.host} didn't write the outcome. Try Wrap up again.`);
     }
