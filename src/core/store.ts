@@ -32,7 +32,7 @@ const toMessage = (r: Row): Message => ({
 const toInbox = (r: Row): InboxItem => ({
   id: r.id, projectId: r.project_id, kind: r.kind, sessionIds: JSON.parse(r.session_ids), ticketId: r.ticket_id,
   requestId: r.request_id, text: r.text, options: r.options ? JSON.parse(r.options) : null, answer: r.answer,
-  createdAt: r.created_at, resolvedAt: r.resolved_at,
+  createdAt: r.created_at, resolvedAt: r.resolved_at, meetingId: r.meeting_id ?? null,
 });
 const toProposal = (r: Row): Proposal => ({
   id: r.id, projectId: r.project_id, question: r.question, lead: r.lead, features: JSON.parse(r.features),
@@ -85,6 +85,7 @@ export class Store {
       this.db.prepare("DELETE FROM memory_notes WHERE project_id = ? AND scope = 'project'").run(id);
       this.db.prepare('DELETE FROM playbook_revisions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
+      this.db.prepare('DELETE FROM note_uses WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM messages WHERE project_id = ?').run(id);
@@ -249,14 +250,23 @@ export class Store {
     return r && toMessage(r);
   }
 
-  addInbox(i: { projectId: number; kind: InboxKind; sessionIds?: number[]; ticketId?: number | null; requestId?: string; text: string; options?: string[] }): InboxItem {
+  /** An app setting (JSON text), or null when never set. */
+  getSetting(key: string): string | null {
+    return (this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
+  addInbox(i: { projectId: number; kind: InboxKind; sessionIds?: number[]; ticketId?: number | null; requestId?: string; text: string; options?: string[]; meetingId?: number | null }): InboxItem {
     const { lastInsertRowid } = this.db
       .prepare(
-        `INSERT INTO inbox (project_id, kind, session_ids, ticket_id, request_id, text, options, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO inbox (project_id, kind, session_ids, ticket_id, request_id, text, options, created_at, meeting_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(i.projectId, i.kind, JSON.stringify(i.sessionIds ?? []), i.ticketId ?? null, i.requestId ?? null, i.text,
-        i.options?.length ? JSON.stringify(i.options) : null, Date.now());
+        i.options?.length ? JSON.stringify(i.options) : null, Date.now(), i.meetingId ?? null);
     return this.getInbox(Number(lastInsertRowid))!;
   }
 

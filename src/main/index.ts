@@ -1,3 +1,4 @@
+import { shouldNotify } from '../shared/notify';
 import { execFile } from 'node:child_process';
 import { isSignInPage, runSignIn, type SignInRun } from '../core/signIn';
 import { claudeBinary } from '../core/claudeSession';
@@ -138,6 +139,10 @@ function setup(): SessionManager {
   const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
   void team.refreshProjects().catch((e) => console.error('project check failed:', e)).then(pollGitHub);
   setInterval(pollGitHub, 60_000);
+  // Meetings nobody has written in for 3 hours wrap up on their own (checked at start and every 10 minutes).
+  const closeIdle = () => { try { team.meetings.closeIdle(); } catch (e) { console.error('meeting check failed:', e); } };
+  closeIdle();
+  setInterval(closeIdle, 10 * 60_000);
   // On quit, finish learning from chats that went quiet (at most 8 s), then quit for real.
   let quitting = false;
   app.on('before-quit', (e) => {
@@ -176,18 +181,32 @@ function setup(): SessionManager {
   team.on('inbox', (item: InboxItem) => {
     toWindow('swarm:inbox', item);
     if (!item.resolvedAt) notify(item);
+    dockBadge(item);
   });
+  // The Dock icon shows how many things wait for you, and bounces once for a new one while you're elsewhere.
+  // This works even when macOS blocks notifications (the dev build can't get permission).
+  function dockBadge(item: InboxItem): void {
+    const { n } = store.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE resolved_at IS NULL AND kind NOT IN ('memory', 'playbook', 'meeting')").get() as { n: number };
+    app.setBadgeCount(n);
+    if (!item.resolvedAt && !win?.isFocused() && shouldNotify(item.kind, notifyPrefs())) app.dock?.bounce('informational');
+  }
+  dockBadge({ resolvedAt: Date.now() } as InboxItem); // the count at start, no bounce
 
   // Only things that need the user notify (spec §11); agent chat never does.
+  let notifyBlocked = false;
+  const notifyPrefs = (): Record<string, boolean> => { try { return JSON.parse(store.getSetting('notifications') ?? '{}'); } catch { return {}; } };
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up',
   };
   function notify(item: InboxItem): void {
-    if (item.kind === 'memory' || item.kind === 'playbook') return; // for your information: no Mac notification
+    if (!shouldNotify(item.kind, notifyPrefs())) return; // your choice in Settings › General
     if (!Notification.isSupported() || process.env.CREWROOM_SMOKE) return;
     const n = new Notification({ title: TITLES[item.kind], body: item.text });
     shown.add(n);
+    // macOS refuses when notifications are off for the app: Settings says so (no error otherwise).
+    n.on('failed', () => { notifyBlocked = true; shown.delete(n); });
+    n.on('show', () => { notifyBlocked = false; });
     n.on('click', () => {
       if (win) {
         if (win.isMinimized()) win.restore();
@@ -395,6 +414,10 @@ function setup(): SessionManager {
       toWindow('swarm:playbook', projectId);
       return r;
     },
+    notifyGet: () => notifyPrefs(),
+    notifyBlocked: () => notifyBlocked,
+    openNotificationSettings: () => void shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension'),
+    notifySet: (prefs: Record<string, boolean>) => { store.setSetting('notifications', JSON.stringify(prefs)); return prefs; },
     memoryUpdate: (id: number, text: string) => {
       const n = team.memory.editByYou(id, text);
       void team.memory.embedPending().catch(() => undefined);

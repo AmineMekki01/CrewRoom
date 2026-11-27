@@ -2,7 +2,8 @@ import Database from 'better-sqlite3';
 
 export type Db = Database.Database;
 
-const migrations: string[] = [
+/** @internal Exported for migration tests. */
+export const migrations: string[] = [
   `CREATE TABLE projects (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL);
    CREATE TABLE sessions (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
      character TEXT NOT NULL, provider TEXT NOT NULL, native_id TEXT, model TEXT, status TEXT NOT NULL,
@@ -88,7 +89,12 @@ const migrations: string[] = [
   `INSERT INTO playbook_revisions (project_id, section, text, author, reason, at)
      SELECT id, 'start', dev_command, 'Crewroom', 'Moved here from the App command setting', CAST(strftime('%s', 'now') AS INTEGER) * 1000
      FROM projects WHERE dev_command IS NOT NULL AND TRIM(dev_command) != '' AND instr(dev_command, char(10)) = 0 AND length(dev_command) <= 300
-       AND NOT EXISTS (SELECT 1 FROM playbook_revisions r WHERE r.project_id = projects.id AND r.section = 'start');`
+       AND NOT EXISTS (SELECT 1 FROM playbook_revisions r WHERE r.project_id = projects.id AND r.section = 'start');`,
+  `ALTER TABLE inbox ADD COLUMN meeting_id INTEGER;
+   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+   CREATE TABLE note_uses (note_id INTEGER NOT NULL, session_id INTEGER NOT NULL, ticket_id INTEGER, how TEXT NOT NULL, at INTEGER NOT NULL,
+     PRIMARY KEY (note_id, session_id, how));
+   CREATE INDEX note_uses_by_note ON note_uses(note_id);`
 ];
 
 export function openDb(file: string): Db {

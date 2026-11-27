@@ -20,6 +20,7 @@ const PATHS: Record<string, string> = {
   bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z',
   alert: 'M12 4 2.5 20h19zM12 10v4M12 17v.5',
   menu: 'M4 7h16M4 12h16M4 17h16',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-3.5-3.5',
   accounts: 'M3 8h15v8H3zM18 10.5h2.5v3H18M6 11v2',
   warning: 'M12 4 2.5 20h19zM12 10v4M12 17v.5',
 };
