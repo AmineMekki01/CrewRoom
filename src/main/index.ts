@@ -1,3 +1,4 @@
+import { shouldNotify } from '../shared/notify';
 import { execFile } from 'node:child_process';
 import { isSignInPage, runSignIn, type SignInRun } from '../core/signIn';
 import { claudeBinary } from '../core/claudeSession';
@@ -183,12 +184,13 @@ function setup(): SessionManager {
   });
 
   // Only things that need the user notify (spec §11); agent chat never does.
+  const notifyPrefs = (): Record<string, boolean> => { try { return JSON.parse(store.getSetting('notifications') ?? '{}'); } catch { return {}; } };
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
     question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up',
   };
   function notify(item: InboxItem): void {
-    if (item.kind === 'memory' || item.kind === 'playbook') return; // for your information: no Mac notification
+    if (!shouldNotify(item.kind, notifyPrefs())) return; // your choice in Settings › General
     if (!Notification.isSupported() || process.env.CREWROOM_SMOKE) return;
     const n = new Notification({ title: TITLES[item.kind], body: item.text });
     shown.add(n);
@@ -399,6 +401,8 @@ function setup(): SessionManager {
       toWindow('swarm:playbook', projectId);
       return r;
     },
+    notifyGet: () => notifyPrefs(),
+    notifySet: (prefs: Record<string, boolean>) => { store.setSetting('notifications', JSON.stringify(prefs)); return prefs; },
     memoryUpdate: (id: number, text: string) => {
       const n = team.memory.editByYou(id, text);
       void team.memory.embedPending().catch(() => undefined);

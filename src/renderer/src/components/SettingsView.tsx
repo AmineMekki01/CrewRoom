@@ -4,6 +4,7 @@ import type { ThemeChoice } from '../theme';
 import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
 import { PlaybookView } from './PlaybookView';
+import { NOTIFY_GROUPS } from '../../../shared/notify';
 
 export type AccountRow = Account & { usage: Usage | null; notice?: string | null };
 
@@ -317,6 +318,8 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                 <button onClick={() => swarm.openCharactersFolder()}>Open the characters folder</button>
               </div>
             </div>
+            <h2>Notifications</h2>
+            <Notifications />
           </>
         )}
         {section === 'projects' && (
@@ -345,6 +348,28 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
         )}
         {section === 'accounts' && (<><h2>Accounts</h2><AccountsTab accounts={accounts} onLogin={onLogin} /></>)}
       </div>
+    </div>
+  );
+}
+
+/** Which Inbox events show a Mac notification. Everything still lands in the Inbox. */
+function Notifications() {
+  const [prefs, setPrefs] = useState<Record<string, boolean> | null>(null);
+  useEffect(() => { swarm.notifyGet().then(setPrefs).catch(() => setPrefs({})); }, []);
+  if (!prefs) return null;
+  const toggle = (id: string, on: boolean) => { const next = { ...prefs, [id]: on }; setPrefs(next); void swarm.notifySet(next); };
+  return (
+    <div className="group-card">
+      {NOTIFY_GROUPS.map((g) => {
+        const on = prefs[g.id] ?? g.on;
+        return (
+          <label key={g.id} className="setting-row">
+            <div className="grow"><b>{g.label}</b><div className="note">{g.hint}</div></div>
+            <input type="checkbox" className="switch-input" role="switch" aria-checked={on} checked={on} onChange={(e) => toggle(g.id, e.target.checked)} />
+          </label>
+        );
+      })}
+      <div className="setting-row"><span className="note">Everything still shows in the Inbox; this is only about Mac notifications. What the crew learned never notifies.</span></div>
     </div>
   );
 }
