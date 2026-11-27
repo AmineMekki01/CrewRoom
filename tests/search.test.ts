@@ -36,3 +36,8 @@ test('a number also finds sessions and meetings that mention it', () => {
   expect(r[0]).toMatchObject({ kind: 'ticket', id: 12 });
   expect(r.some((x) => x.kind === 'session' && x.id === 40)).toBe(true);
 });
+
+test('tickets from other projects are found too, and say which project they are in', () => {
+  const r = searchLocal('#10', { ...(data as any), tickets: [...(data as any).tickets, { id: 10, title: 'Collision-free note ids', spec: '', status: 'merged', projectId: 2, project: 'smart-note-taking-app' }] } as never);
+  expect(r[0]).toMatchObject({ kind: 'ticket', id: 10, projectId: 2, detail: 'merged · smart-note-taking-app' });
+});
