@@ -121,9 +121,12 @@ const PROOF: Partial<Record<Role, [string, string]>> = {
   qa: [
     `2. start_app, open the URL with the browser tools, and record a short video of the main flow (browser_start_video /
    browser_stop_video).
-3. Run the plan like a careful user. Take a screenshot of each key pass and of every failure with
-   browser_take_screenshot (no filename). Screenshot distinct screens: when several checks end on the same screen, say
-   what differs (stored data, a value) in the scenario instead of another identical screenshot.
+3. Run the plan like a careful user, at the size users use (resize the browser: phone size for a mobile app). Don't
+   redo by hand what the automated tests already prove (an order, a value, a stored setting): run them, and cite the
+   test in that scenario. Spend your time on what tests can't show: how it looks, small screens, long text, errors.
+   Screenshot with browser_take_screenshot (no filename) every failure and each distinct screen worth seeing, at most 6
+   screenshots in all: when checks end on the same or a near-identical screen, say what differs in the scenario
+   instead of another screenshot.
    A crash, an error screen or an error in the console is always a finding, even when your test data caused it: report
    it as a failed scenario with the data you used, and say whether real users could hit it (old or edited data, slow
    network, unusual input). A failed request your check expected (a 401 for a wrong password) is not one.
