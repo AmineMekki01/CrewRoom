@@ -101,7 +101,7 @@ export const shapes = {
       steps: z.string().optional(), expected: z.string().optional(), actual: z.string().optional(),
     })).optional().describe('QA: every scenario of your test plan and its result (steps/expected/actual for failures)'),
     skipped: z.array(z.object({ name: z.string(), reason: z.string() })).optional().describe('QA: planned checks you did not run, and why'),
-    criteria: z.array(z.object({ criterion: z.string(), met: z.boolean(), proof: z.string().describe('What shows it: a test, a command and its output, what you saw') }))
+    criteria: z.array(z.object({ criterion: z.string(), met: z.union([z.boolean(), z.literal('unverified')]).describe("'unverified' when you can't check it (e.g. something only QA's browser run shows): never false for that"), proof: z.string().describe('What shows it: a test, a command and its output, what you saw') }))
       .optional().describe('Reviewer: every acceptance criterion of the ticket, met or not, with its proof'),
     unverified: z.array(z.string()).optional().describe('Checks the acceptance criteria need that you could not run, even with run_tests, each with why. Never count these as passed'),
     scenarios_passed: z.number().optional().describe('QA: scenarios that passed'),
@@ -213,7 +213,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
   async update_ticket(ctx, { id, status, notes, what, how_tested, why, check, decisions }: { id: number; status: 'in_review' | 'blocked'; notes?: string; what?: string; how_tested?: string; why?: string; check?: string; decisions?: string[] }) {
     if (ctx.ticketId !== id) return `Error: you can only update your own ticket${ctx.ticketId ? ` (#${ctx.ticketId})` : ''}.`;
     try {
-      const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested ? { what: what ?? '', howTested: how_tested ?? '', why, check, decisions } : undefined);
+      const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested || why || check || decisions ? { what: what ?? '', howTested: how_tested ?? '', why, check, decisions } : undefined);
       return `Ticket #${t.id} is now ${t.status}.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
@@ -254,7 +254,10 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
   }) {
     if (ctx.role !== 'reviewer' && ctx.role !== 'qa') return 'Error: only the reviewer or QA of a ticket can submit a review.';
     const acceptance = ctx.role === 'reviewer' && ctx.ticketId != null ? ctx.team.store.getTicket(ctx.ticketId)?.acceptance ?? [] : [];
-    const missing = acceptance.filter((a2) => !(a.criteria ?? []).some((c) => c.criterion.trim().toLowerCase() === a2.trim().toLowerCase()));
+    // Reviewers rephrase a little (a checkbox, numbering, case, a final period): compare the words only.
+    const norm = (x: string) => x.toLowerCase().replace(/^[\s\-*\d.)\[\]x]+/, '').replace(/[`*_"']/g, '').replace(/[.!;:,\s]+$/, '').replace(/\s+/g, ' ').trim();
+    const given = (a.criteria ?? []).map((c) => norm(c.criterion));
+    const missing = given.length >= acceptance.length ? [] : acceptance.filter((x) => !given.includes(norm(x)));
     if (missing.length) return `Error: go through every acceptance criterion in criteria (missing: ${missing.join('; ')}), each met or not with its proof.`;
     const scenarios = a.scenarios_total != null ? { passed: a.scenarios_passed ?? 0, total: a.scenarios_total } : undefined;
     if (ctx.role === 'reviewer' && a.summary == null) return 'Error: give a one-line summary, and your findings (or an empty list).';

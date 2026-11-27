@@ -234,9 +234,13 @@ export async function installHooks(repo: string): Promise<{ installed: boolean; 
 /** Lockfiles and minified files: generated, so they don't count toward how big a change is to review. */
 const GENERATED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|composer\.lock|Gemfile\.lock|go\.sum|[^/]+\.min\.(js|css))$/;
 
-/** How big a branch's change is against `base` (since they split), generated files left out. */
+/**
+ * How big a branch's change is since it left `base`, generated files left out. The remote's base when there is one:
+ * the local one can be behind (a dev that rebased onto origin/main would otherwise count everything merged since).
+ */
 export async function diffSize(wt: string, base: string): Promise<{ files: number; added: number; removed: number }> {
-  const out = await git(wt, ['diff', '--numstat', `${base}...HEAD`]);
+  const remote = await git(wt, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${base}`]).then(() => true, () => false);
+  const out = await git(wt, ['diff', '--numstat', '--no-renames', `${remote ? `origin/${base}` : base}...HEAD`]);
   const size = { files: 0, added: 0, removed: 0 };
   for (const line of out.split('\n').filter(Boolean)) {
     const [a, r, file] = line.split('\t');

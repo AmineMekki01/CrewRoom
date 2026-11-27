@@ -143,7 +143,7 @@ export function Board(p: {
                       <Avatar name={t.assignee} />
                       <span>{t.assignee}</span>
                       <Verdicts t={t} />
-                      {t.size && t.status !== 'merged' && <span className={`note ${isLarge(t.size) ? 'warn' : ''}`} title={`${sizeText(t.size)}${isLarge(t.size) ? ': large, harder to review well' : ''}`}>+{t.size.added} −{t.size.removed}</span>}
+                      {t.size && t.status !== 'merged' && <span className={`note ${isLarge(t.size) ? 'warn' : ''}`} title={`${sizeText(t.size)}${isLarge(t.size) ? ': large, harder to review well' : ''}`}>+{t.size.added} −{t.size.removed}{isLarge(t.size) ? ' · large' : ''}</span>}
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
                       {t.status === 'approved' && !waitingOn.length && (() => {
                         const w = waitsFor(t, p.tickets);

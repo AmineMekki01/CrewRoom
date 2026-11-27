@@ -46,7 +46,8 @@ export function qaBody(name: string, ok: boolean, summary: string, results: Scen
   ].join('\n');
 }
 
-const criteriaText = (c?: CriterionCheck[]) => (c?.length ? `\n\n**Acceptance criteria**\n${c.map((x) => `- ${x.met ? '✅' : '❌'} ${x.criterion} — ${x.proof}`).join('\n')}` : '');
+/** Met and unverifiable criteria with their proof (unmet ones are already blocking findings). */
+const criteriaText = (c?: CriterionCheck[]) => (c?.some((x) => x.met !== false) ? `\n\n**Acceptance criteria**\n${c.filter((x) => x.met !== false).map((x) => `- ${x.met === true ? '✅' : '❔'} ${x.criterion} — ${x.proof}`).join('\n')}` : '');
 
 
 const unverifiedText = (u?: string[]) => (u?.length ? `\n\n**Couldn't verify**\n${u.map((x) => `- ${x}`).join('\n')}` : '');
@@ -144,7 +145,8 @@ export class Pipeline {
     const forDevErrors = errors.length ? `\nErrors in the app's console during QA:\n${consoleErrorLines(errors, from.character)}` : '';
     if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published, errors, errorsText, forDevErrors);
     const structured = step === 'review' && (v.summary != null || v.findings != null);
-    const unmet = (v.criteria ?? []).filter((c) => !c.met).map((c): Finding => ({ severity: 'blocking', text: `Not met: ${c.criterion} — ${c.proof}` }));
+    v = { ...v, unverified: [...(v.unverified ?? []), ...(v.criteria ?? []).filter((c) => c.met === 'unverified').map((c) => `${c.criterion}: ${c.proof}`)] };
+    const unmet = (v.criteria ?? []).filter((c) => c.met === false).map((c): Finding => ({ severity: 'blocking', text: `Not met: ${c.criterion} — ${c.proof}` }));
     const findings = [...unmet, ...(v.findings ?? [])];
     const ok = structured ? !findings.some((f) => f.severity === 'blocking') : v.ok ?? true;
     const notes = structured ? v.summary ?? '' : v.notes ?? '';

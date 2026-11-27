@@ -103,7 +103,7 @@ export function TicketPanel(p: {
                   {t.handin.why && <><dt>Why</dt><dd>{t.handin.why}</dd></>}
                   <dt>How it was tested</dt><dd>{t.handin.howTested}</dd>
                   {t.handin.check && <><dt>What to check</dt><dd>{t.handin.check}</dd></>}
-                  {!!t.handin.decisions?.length && <><dt>Decisions</dt><dd><ul>{t.handin.decisions.map((d) => <li key={d}>{d}</li>)}</ul></dd></>}
+                  {!!t.handin.decisions?.length && <><dt>Decisions</dt><dd><ul>{t.handin.decisions.map((d, i) => <li key={i}>{d}</li>)}</ul></dd></>}
                 </dl>
               )}
             </div>
@@ -140,8 +140,8 @@ function VerdictDetail({ v }: { v: Verdict }) {
     <div className="verdict-detail">
       {(v.summary ?? v.notes) && <Markdown text={v.summary ?? v.notes} />}
       {!!v.criteria?.length && (
-        <ul className="criteria">{v.criteria.map((c) => (
-          <li key={c.criterion} className={c.met ? 'ok' : 'bad'}><span aria-label={c.met ? 'Met' : 'Not met'}>{c.met ? '✅' : '❌'}</span> {c.criterion} <span className="note">{c.proof}</span></li>
+        <ul className="criteria">{v.criteria.map((c, i) => (
+          <li key={i}><span aria-hidden>{c.met === true ? '✅' : c.met === false ? '❌' : '❔'}</span><span className="sr-only">{c.met === true ? 'Met: ' : c.met === false ? 'Not met: ' : "Couldn't check: "}</span> {c.criterion} <span className="note">{c.proof}</span></li>
         ))}</ul>
       )}
       {!!v.findings?.length && (
