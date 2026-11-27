@@ -34,6 +34,7 @@ function setup(over: Partial<TeamPort> = {}) {
     proposeTicket: () => ({}) as any,
     tellTicket: () => undefined,
     endMeeting: () => undefined,
+    updatePlaybook: () => undefined,
     ...over,
   };
   const ctx = (o: Partial<ToolCtx>): ToolCtx => ({ team, sessionId: 1, character: 'Amine', role: 'dev', projectId: p.id, ticketId: null, ...o });
@@ -82,7 +83,7 @@ test('crewServer exposes the crew tool names', () => {
   const { ctx } = setup();
   const s = crewServer(ctx({}));
   expect(s.name).toBe('crew');
-  expect(TOOL_NAMES).toEqual(['create_tickets', 'submit_design_brief', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features', 'submit_review', 'submit_design_check', 'run_tests', 'start_app', 'stop_app', 'app_logs', 'remember', 'recall', 'get_history', 'propose_ticket', 'tell_ticket', 'end_meeting']);
+  expect(TOOL_NAMES).toEqual(['create_tickets', 'submit_design_brief', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features', 'submit_review', 'submit_design_check', 'run_tests', 'start_app', 'stop_app', 'app_logs', 'remember', 'recall', 'get_history', 'propose_ticket', 'tell_ticket', 'end_meeting', 'update_playbook']);
 });
 
 test('send_message uses the caller as sender and its ticket by default', async () => {
@@ -156,4 +157,15 @@ test('reviewers can start the app (they must run it before their verdict)', asyn
   const { ctx } = setup({ startApp: async (c: any) => { calls.push(c.role); return 'http://localhost:4107'; } });
   expect(await handlers.start_app(ctx({ role: 'reviewer', ticketId: 1 }), {})).toMatch(/http:\/\/localhost:4107/);
   expect(calls).toEqual(['reviewer']);
+});
+
+test('update_playbook records the change as the calling character; chats and meetings only read it', async () => {
+  const calls: unknown[] = [];
+  const { ctx } = setup({ updatePlaybook: (c, section, text, reason) => { calls.push([c.character, section, text, reason]); } });
+  expect(await handlers.update_playbook(ctx({ character: 'Kai', role: 'qa' }), { section: 'check', text: 'npm test', reason: 'The e2e needs PORT' }))
+    .toMatch(/^Updated[\s\S]*agents that start from now on/i);
+  expect(await handlers.update_playbook(ctx({ character: 'Kai', role: 'qa' }), { section: 'check', text: '  ', reason: 'r' })).toMatch(/^Error.*user/);
+  expect(calls).toEqual([['Kai', 'check', 'npm test', 'The e2e needs PORT']]);
+  expect(await handlers.update_playbook(ctx({ role: 'chat' }), { section: 'check', text: 'x', reason: 'r' })).toMatch(/^Error/);
+  expect(await handlers.update_playbook(ctx({ role: 'meeting' }), { section: 'check', text: 'x', reason: 'r' })).toMatch(/^Error/);
 });

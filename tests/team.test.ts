@@ -340,6 +340,19 @@ describe('memory tools', async () => {
     expect(c.team.memory.getNote(old.id)!.supersededBy).not.toBeNull();
   });
 
+  test('an agent changing the playbook tells you in the Inbox, and a change from an old copy is refused', async () => {
+    const c = await crew();
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    const seen = { setup: null as number | null };
+    const amine = { ...ctxOf(c, s.id), playbookSeen: seen };
+    expect(await handlers.update_playbook(amine, { section: 'setup', text: 'pip install -e .', reason: 'First setup' })).toMatch(/^Updated/);
+    const item = c.store.openInbox().find((i: any) => i.kind === 'playbook');
+    expect(item?.text).toMatch(/Amine changed the playbook's Setup: First setup/);
+    const kai = { ...ctxOf(c, s.id), character: 'Kai', playbookSeen: { setup: null } };
+    expect(await handlers.update_playbook(kai, { section: 'setup', text: 'conda env create', reason: 'conda' })).toMatch(/^Error: .*changed since you read it by Amine/);
+    expect(await handlers.update_playbook(amine, { section: 'setup', text: 'pip install -e .\nexport DATA=/data', reason: 'DATA' })).toMatch(/^Updated/);
+  });
+
   test('remember refuses long notes (they would go into every prompt)', async () => {
     const c = await crew();
     const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });

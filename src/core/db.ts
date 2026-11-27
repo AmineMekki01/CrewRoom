@@ -79,7 +79,10 @@ const migrations: string[] = [
   `ALTER TABLE accounts ADD COLUMN api_key TEXT;`,
   `ALTER TABLE memory_notes ADD COLUMN origin TEXT NOT NULL DEFAULT 'auto';
    ALTER TABLE memory_notes ADD COLUMN author TEXT;
-   ALTER TABLE memory_notes ADD COLUMN edited_at INTEGER;`
+   ALTER TABLE memory_notes ADD COLUMN edited_at INTEGER;`,
+  `CREATE TABLE playbook_revisions (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+     section TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL);
+   CREATE INDEX playbook_by_section ON playbook_revisions(project_id, section, id);`
 ];
 
 export function openDb(file: string): Db {
