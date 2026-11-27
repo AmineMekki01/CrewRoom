@@ -5,6 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
+import { BUSY, waitsFor } from '../shared/parallel';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
 import { timeline, timelineText } from './timeline';
@@ -33,7 +34,6 @@ const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_
 // Tickets holding a port and worktree.
 const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge', 'blocked'];
 // Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work; §27: design).
-const BUSY: Ticket['status'][] = ['in_design', 'in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa'];
 // Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
 // ponytail: browser found once per app run (see Team's constructor); restart Crewroom after installing one.
 const LOOP_LIMIT = 6;
@@ -103,7 +103,8 @@ export class Team extends EventEmitter implements TeamPort {
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
     this.memory = o.memory ?? new Memory(store.db, null);
-    this.playbook = new Playbook(store.db);
+    // The playbook's Start command is what start_app runs (kept on the project for the places that read it).
+    this.playbook = new Playbook(store.db, (projectId, command) => this.emit('project', this.store.updateProject(projectId, { devCommand: command })));
     this.meetings = new Meetings(this);
     this.meetings.on('summary', (x: { meeting: Meeting; text: string }) => {
       this.emit('message', this.store.addMessage({ projectId: x.meeting.projectId, from: x.meeting.host, to: USER, text: x.text }));
@@ -129,6 +130,13 @@ export class Team extends EventEmitter implements TeamPort {
     });
     mgr.on('accounts-free', (x: { projectId: number }) => {
       for (const i of this.store.openInbox(x.projectId)) if (ACCOUNTS_FULL.test(i.text)) this.dismiss(i.id);
+      void this.tick(x.projectId); // tickets held back while accounts were full can start
+    });
+    mgr.on('room-for-held', (x: { projectId: number }) => {
+      if (!this.store.listSessions(x.projectId).some((s) => s.status === 'waiting')) {
+        for (const i of this.store.openInbox(x.projectId)) if (ACCOUNTS_FULL.test(i.text)) this.dismiss(i.id);
+      }
+      void this.tick(x.projectId);
     });
     mgr.on('permission', (r: PermissionRequest) => {
       const s = this.store.getSession(r.sessionId);
@@ -262,10 +270,9 @@ export class Team extends EventEmitter implements TeamPort {
       const branch = await setupRepo(p.path);
       const hooks = await installHooks(p.path);
       const githubRepo = await this.github.repoOf(p.path);
-      const project = this.store.updateProject(projectId, {
-        defaultBranch: branch, githubRepo, devCommand: p.devCommand ?? detectDevCommand(p.path),
-      });
-      this.emit('project', project);
+      this.emit('project', this.store.updateProject(projectId, { defaultBranch: branch, githubRepo }));
+      this.adoptStartCommand(projectId, p.path);
+      const project = this.project(projectId);
       return { project, hookNote: hooks.note };
     });
   }
@@ -397,8 +404,8 @@ export class Team extends EventEmitter implements TeamPort {
     for (const p of this.store.listProjects()) {
       if (!p.defaultBranch || (p.githubRepo && p.devCommand)) continue;
       const githubRepo = p.githubRepo ?? (await this.github.repoOf(p.path));
-      const devCommand = p.devCommand ?? detectDevCommand(p.path);
-      if (githubRepo !== p.githubRepo || devCommand !== p.devCommand) this.emit('project', this.store.updateProject(p.id, { githubRepo, devCommand }));
+      if (githubRepo !== p.githubRepo) this.emit('project', this.store.updateProject(p.id, { githubRepo }));
+      if (!p.devCommand) this.adoptStartCommand(p.id, p.path);
       if (githubRepo && !p.githubRepo) {
         // Tickets that were waiting for a local merge now go through the PR flow instead of getting stuck.
         for (const t of this.store.listTickets(p.id)) if (t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, { what: t.notes || t.title, howTested: '(built before the PR flow)' });
@@ -432,10 +439,11 @@ export class Team extends EventEmitter implements TeamPort {
     return this.store.updateTicket(t.id, { reviewer: t.reviewer ?? this.pick('reviewer', t), qa: t.qa ?? this.pick('qa', t) });
   }
 
-  setDevCommand(projectId: number, command: string): Project {
-    const project = this.store.updateProject(projectId, { devCommand: command.trim() || null });
-    this.emit('project', project);
-    return project;
+  /** A start command found in the project's files becomes the playbook's Start command, unless it has one. */
+  private adoptStartCommand(projectId: number, dir: string): void {
+    const found = detectDevCommand(dir);
+    if (!found || this.playbook.history(projectId, 'start').length) return;
+    try { this.playbook.update(projectId, 'start', found, 'Crewroom', 'Found in the project files'); this.emit('playbook', projectId); } catch { /* not a usable start command */ }
   }
 
   /**
@@ -676,11 +684,11 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Spec §25: from a chat, one planned ticket next to any pending plan (nothing planned is replaced). */
-  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
+  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[] }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     if (!devs.length) throw new Error('there is no dev to build it. Ask the user to add a character with the dev role.');
     const assignee = d.assignee && devs.includes(d.assignee) ? d.assignee : devs.includes(from) ? from : devs[0];
-    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee }], origin);
+    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee, touches: d.touches }], origin);
     this.emit('ticket', t);
     this.addItem({ projectId, kind: 'plan', text: `${from} proposed a ticket: ${t.title}` });
     return t;
@@ -920,7 +928,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** Runs the caller's app: a dev from its worktree on the ticket's port, QA from its copy on port + 5. */
   async startApp(ctx: ToolCtx): Promise<string> {
     const { key, cwd, port, p } = this.appFor(ctx);
-    if (!p.devCommand) throw new Error("the app command isn't set. Ask the user (ask_human) to set it on the Board.");
+    if (!p.devCommand) throw new Error("the playbook has no Start command. Work out the one line that starts the app on $PORT and write it with update_playbook (section start); if you can't, ask the user (ask_human).");
     // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
     const scratch = path.join(this.o.home, 'tmp', String(p.id));
     const npmCache = path.join(this.agentCache(), 'npm');
@@ -1238,6 +1246,11 @@ export class Team extends EventEmitter implements TeamPort {
       const busy = tickets.filter((x) => BUSY.includes(x.status) && (p.githubRepo || x.status !== 'in_review')).length;
       if (busy >= p.maxConcurrent) return;
       if (!t.dependsOn.every((dep) => merged.has(dep))) continue;
+      // Two tickets changing the same files at once end in a merge conflict: the later one waits.
+      if (waitsFor(t, tickets)) continue;
+      // Every account the developer could use is full: starting now would only hold a slot while waiting.
+      const who = t.needsDesign && !t.designBrief ? (this.designerFor(t) ?? t.assignee) : t.assignee;
+      if (!this.mgr.roomFor(who)) { this.mgr.holdForRoom(projectId, who); continue; }
       await this.startTicket(p, t, tickets);
     }
   }

@@ -156,7 +156,7 @@ test('only the assigned reviewer, at the review step, can give a review verdict'
 test('dev and QA run the real app on their own ports from their own folders', async () => {
   const c = await ghCrew();
   let t = await c.done();
-  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
+  c.team.playbook.update(c.projectId, 'start', `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`, 'you', 'test');
   t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
   const q = c.sessionOf(t.id, 'qa')!;
   const base = { team: c.team, projectId: c.projectId, ticketId: t.id };
@@ -391,7 +391,7 @@ describe('the dev proves it works', () => {
   const PROOF_TEXT = /Attach proof: take at least one screenshot/;
   async function started(o: { browser?: null } = {}) {
     const c = await crew({ github: fakeGitHub({ repo: 'me/notes' }), ...o });
-    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
+    c.team.playbook.update(c.projectId, 'start', 'npx expo start --web --port $PORT', 'you', 'test');
     const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
     await c.team.approvePlan(c.projectId);
     await c.team.tick(c.projectId);
@@ -463,7 +463,7 @@ describe('the dev proves it works', () => {
 
   test('starting the app as the dev counts for this round', async () => {
     const c = await started();
-    c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"`);
+    c.team.playbook.update(c.projectId, 'start', `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"`, 'you', 'test');
     await c.team.startApp({ team: c.team, sessionId: 1, character: 'Amine', role: 'dev', projectId: c.projectId, ticketId: c.t.id });
     c.apps.stopAll();
     expect(c.store.getTicket(c.t.id)!.appRound).toBe(1);
@@ -483,7 +483,7 @@ describe('a real review', () => {
     const common = fs.realpathSync(path.join(c.proj, '.git'));
     expect(ro.sandbox!.filesystem!.allowWrite).toContain(r.cwd);
     expect(ro.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([t.worktree, `${common}/refs`, `${common}/hooks`]));
-    c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`);
+    c.team.playbook.update(c.projectId, 'start', `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`, 'you', 'test');
     const url = await c.team.startApp({ team: c.team, sessionId: r.id, character: 'Lea', role: 'reviewer', projectId: c.projectId, ticketId: t.id });
     try {
       expect(url).toBe(`http://localhost:${t.port! + 7}`);
@@ -553,7 +553,7 @@ describe('QA reports', () => {
 
   test('QA without a screenshot is refused', async () => {
     const { c, t } = await inQa();
-    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
+    c.team.playbook.update(c.projectId, 'start', 'npx expo start --web --port $PORT', 'you', 'test');
     const s = c.sessionOf(t.id, 'qa')!;
     await expect(c.team.pipeline.verdict(t.id, { sessionId: s.id, character: s.character, role: 'qa' }, { summary: 'x', results: [] }))
       .rejects.toThrow('Attach proof: screenshots of key passes and every failure, with browser_take_screenshot (no filename).');
@@ -595,7 +595,7 @@ describe('QA reports', () => {
 test('a reviewer must run the app before reviewing, when the project can run it', async () => {
   const c = await ghCrew();
   let t = await c.done();
-  c.team.setDevCommand(c.projectId, `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"`);
+  c.team.playbook.update(c.projectId, 'start', `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(process.env.PORT)"`, 'you', 'test');
   const r = reviewer(c, t);
   c.team.reviewerRan.clear();
   await expect(c.team.pipeline.verdict(t.id, r, { summary: 'Fine.', findings: [] })).rejects.toThrow('Run the app first (start_app) and look at the change, then review.');
@@ -608,7 +608,7 @@ test('a reviewer must run the app before reviewing, when the project can run it'
 describe('review fixes', () => {
   test('a screenshot saved with a file name in the worktree still counts as proof, and leaves the worktree clean', async () => {
     const c = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
-    c.team.setDevCommand(c.projectId, 'npx expo start --web --port $PORT');
+    c.team.playbook.update(c.projectId, 'start', 'npx expo start --web --port $PORT', 'you', 'test');
     const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
     await c.team.approvePlan(c.projectId);
     await c.team.tick(c.projectId);

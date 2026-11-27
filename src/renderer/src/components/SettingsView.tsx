@@ -279,10 +279,10 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
 
 /** Settings like any desktop app: General (appearance), Projects (each project's own settings), Accounts. */
 export type SettingsSection = 'general' | 'projects' | 'accounts';
-export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax, onSetDevCommand }: {
+export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax }: {
   section: SettingsSection; onSection: (s: SettingsSection) => void; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void;
   themeChoice: ThemeChoice; onTheme: (c: ThemeChoice) => void;
-  projects: Project[]; onAddProject: () => void; onRemoveProject: (id: number) => void; onSetMax: (id: number, n: number) => void; onSetDevCommand: (id: number, cmd: string) => void;
+  projects: Project[]; onAddProject: () => void; onRemoveProject: (id: number) => void; onSetMax: (id: number, n: number) => void;
 }) {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   useEffect(() => {
@@ -329,13 +329,8 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                   <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}{p.githubRepo ? ` · GitHub: ${p.githubRepo}` : ' · no GitHub remote: merges stay on this Mac'}</div></div>
                   <button className="danger-link" onClick={() => onRemoveProject(p.id)}>Remove</button>
                 </div>
-                <label className="setting-row">
-                  <div className="grow"><b>App command</b><div className="note">How agents start your app to test it; $PORT becomes each agent's own port.</div></div>
-                  <input className="mono-input" defaultValue={p.devCommand ?? ''} key={`${p.id}-${p.devCommand}`} placeholder="npm run dev -- --port $PORT"
-                    onBlur={(e) => e.target.value.trim() !== (p.devCommand ?? '') && onSetDevCommand(p.id, e.target.value)} />
-                </label>
                 <div className="setting-row">
-                  <div className="grow"><b>Agents at once</b><div className="note">How many build at the same time. More is faster and uses accounts faster.</div></div>
+                  <div className="grow"><b>Up to {p.maxConcurrent} at once</b><div className="note">The most tickets worked on at the same time. The lead plans what can run in parallel; tickets that change the same files wait for each other, and none start while every account they could use is full.</div></div>
                   <span className="stepper">
                     <button onClick={() => onSetMax(p.id, p.maxConcurrent - 1)} disabled={p.maxConcurrent <= 1} aria-label="Fewer">−</button>
                     <b>{p.maxConcurrent}</b>

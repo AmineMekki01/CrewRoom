@@ -82,7 +82,13 @@ const migrations: string[] = [
    ALTER TABLE memory_notes ADD COLUMN edited_at INTEGER;`,
   `CREATE TABLE playbook_revisions (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
      section TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL);
-   CREATE INDEX playbook_by_section ON playbook_revisions(project_id, section, id);`
+   CREATE INDEX playbook_by_section ON playbook_revisions(project_id, section, id);`,
+  `ALTER TABLE tickets ADD COLUMN touches TEXT NOT NULL DEFAULT '[]';`,
+  // The App command setting moves into each project's playbook (its Start command).
+  `INSERT INTO playbook_revisions (project_id, section, text, author, reason, at)
+     SELECT id, 'start', dev_command, 'Crewroom', 'Moved here from the App command setting', CAST(strftime('%s', 'now') AS INTEGER) * 1000
+     FROM projects WHERE dev_command IS NOT NULL AND TRIM(dev_command) != '' AND instr(dev_command, char(10)) = 0 AND length(dev_command) <= 300
+       AND NOT EXISTS (SELECT 1 FROM playbook_revisions r WHERE r.project_id = projects.id AND r.section = 'start');`
 ];
 
 export function openDb(file: string): Db {

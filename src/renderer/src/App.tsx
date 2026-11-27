@@ -290,7 +290,7 @@ export function App() {
   if (view === 'settings') {
     body = <SettingsView section={settingsSection} onSection={setSettingsSection} onLogin={(t) => { setTakeOvers((list) => [...list, t]); setTerminalOpen(true); }}
       themeChoice={themeChoice} onTheme={setTheme} projects={projects} onAddProject={addProject} onRemoveProject={removeProject}
-      onSetMax={(id, n) => attempt(() => swarm.setMaxConcurrent(id, n))} onSetDevCommand={(id, cmd) => attempt(() => swarm.setDevCommand(id, cmd))} />;
+      onSetMax={(id, n) => attempt(() => swarm.setMaxConcurrent(id, n))} />;
   } else if (!project) {
     body = (
       <div className="empty">

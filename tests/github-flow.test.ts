@@ -58,12 +58,6 @@ test('abandon closes the issue', async () => {
   expect(github.called('closeIssue')).toEqual([{ method: 'closeIssue', args: [expect.any(String), issue, 'Abandoned in Crewroom.'] }]);
 });
 
-test('setDevCommand stores a trimmed command, empty clears it', async () => {
-  const { team, projectId } = await ghCrew();
-  expect(team.setDevCommand(projectId, '  npm run dev -- --port $PORT ').devCommand).toBe('npm run dev -- --port $PORT');
-  expect(team.setDevCommand(projectId, '  ').devCommand).toBeNull();
-});
-
 test('projects set up before Stage 3 get their GitHub repo and app command at startup', async () => {
   const { team, store, projectId } = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
   store.updateProject(projectId, { githubRepo: null, devCommand: null }); // as left by Stage 2
@@ -74,7 +68,7 @@ test('projects set up before Stage 3 get their GitHub repo and app command at st
 
 test('refreshing keeps a command the user set', async () => {
   const { team, store, projectId } = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
-  team.setDevCommand(projectId, 'npm run web -- --port $PORT');
+  team.playbook.update(projectId, 'start', 'npm run web -- --port $PORT', 'you', 'test');
   await team.refreshProjects();
   expect(store.getProject(projectId)!.devCommand).toBe('npm run web -- --port $PORT');
 });
