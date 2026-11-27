@@ -153,3 +153,10 @@ test('the lead asks all its questions at once and waits for the answer before pl
   expect(p).toMatch(/in one ask_human call/);
   expect(p).toMatch(/end your turn/);
 });
+
+test("QA doesn't redo by hand what the tests already prove, and screenshots only what they can't show, at the size users use", () => {
+  const p = buildSystemPrompt({ character: ch('Kai', ['qa']), role: 'qa', project, ticket, devs: [], roster: [] });
+  expect(p).toMatch(/already prove/);
+  expect(p).toMatch(/at most 6\s+screenshots/);
+  expect(p).toMatch(/phone size for a mobile app/);
+});
