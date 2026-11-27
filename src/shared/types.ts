@@ -263,6 +263,9 @@ export interface SwarmApi {
   memoryUpdate(id: number, text: string): Promise<MemoryNote>;
   /** Your Mac notification choices, by group (missing = the default). */
   notifyGet(): Promise<Record<string, boolean>>;
+  /** True when macOS refused the last notification (they're off for the app in System Settings). */
+  notifyBlocked(): Promise<boolean>;
+  openNotificationSettings(): Promise<void>;
   notifySet(prefs: Record<string, boolean>): Promise<Record<string, boolean>>;
   /** A character's own notes (they follow them across projects). */
   memoryCharacter(name: string): Promise<MemoryNote[]>;

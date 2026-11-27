@@ -184,6 +184,7 @@ function setup(): SessionManager {
   });
 
   // Only things that need the user notify (spec §11); agent chat never does.
+  let notifyBlocked = false;
   const notifyPrefs = (): Record<string, boolean> => { try { return JSON.parse(store.getSetting('notifications') ?? '{}'); } catch { return {}; } };
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
@@ -194,6 +195,9 @@ function setup(): SessionManager {
     if (!Notification.isSupported() || process.env.CREWROOM_SMOKE) return;
     const n = new Notification({ title: TITLES[item.kind], body: item.text });
     shown.add(n);
+    // macOS refuses when notifications are off for the app: Settings says so (no error otherwise).
+    n.on('failed', () => { notifyBlocked = true; shown.delete(n); });
+    n.on('show', () => { notifyBlocked = false; });
     n.on('click', () => {
       if (win) {
         if (win.isMinimized()) win.restore();
@@ -402,6 +406,8 @@ function setup(): SessionManager {
       return r;
     },
     notifyGet: () => notifyPrefs(),
+    notifyBlocked: () => notifyBlocked,
+    openNotificationSettings: () => void shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension'),
     notifySet: (prefs: Record<string, boolean>) => { store.setSetting('notifications', JSON.stringify(prefs)); return prefs; },
     memoryUpdate: (id: number, text: string) => {
       const n = team.memory.editByYou(id, text);
