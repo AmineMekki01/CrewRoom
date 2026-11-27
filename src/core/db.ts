@@ -87,7 +87,7 @@ const migrations: string[] = [
   // The App command setting moves into each project's playbook (its Start command).
   `INSERT INTO playbook_revisions (project_id, section, text, author, reason, at)
      SELECT id, 'start', dev_command, 'Crewroom', 'Moved here from the App command setting', CAST(strftime('%s', 'now') AS INTEGER) * 1000
-     FROM projects WHERE dev_command IS NOT NULL AND TRIM(dev_command) != ''
+     FROM projects WHERE dev_command IS NOT NULL AND TRIM(dev_command) != '' AND instr(dev_command, char(10)) = 0 AND length(dev_command) <= 300
        AND NOT EXISTS (SELECT 1 FROM playbook_revisions r WHERE r.project_id = projects.id AND r.section = 'start');`
 ];
 

@@ -450,26 +450,31 @@ export class SessionManager extends EventEmitter {
     if (!accounts) return true;
     let ch: Character;
     try { ch = this.character(character); } catch { return false; }
-    return [mainTool(ch), ...(ch.backup ? [ch.backup] : [])].some((p) => !!accounts.pick(null, p));
+    const tools = [mainTool(ch), ...(ch.backup ? [ch.backup] : [])];
+    // No account set up at all is not "full": the work starts and says what to sign in to.
+    if (!tools.some((p) => accounts.ready(p))) return true;
+    return tools.some((p) => !!accounts.pick(null, p));
   }
 
-  /** Projects whose next ticket waits for an account with room, and whose developer it is. */
-  private held = new Map<number, string>();
+  /** Per project, the characters whose ticket waits for an account with room. */
+  private held = new Map<number, Set<string>>();
 
-  /** A ticket of this project is held back because the character has no account with room: say so (once). */
+  /** A ticket of this project is held back because the character has no account with room: say so once. */
   holdForRoom(projectId: number, character: string): void {
+    const set = this.held.get(projectId) ?? new Set<string>();
+    if (set.has(character)) return;
+    this.held.set(projectId, set.add(character));
     let tool: Provider = 'claude-code';
     try { tool = mainTool(this.character(character)); } catch { /* keep the default */ }
-    this.held.set(projectId, character);
     this.emit('accounts-full', { projectId, resetsAt: this.opts.accounts?.earliestReset(tool) ?? null, tool });
   }
 
-  /** Accounts changed: projects holding work whose developer now has room can start it. */
+  /** Accounts changed: a project holding work for someone who now has room ticks again (it re-holds the rest). */
   private releaseHeld(): void {
-    for (const [projectId, character] of [...this.held]) {
-      if (!this.roomFor(character)) continue;
+    for (const [projectId, set] of [...this.held]) {
+      if (![...set].some((c) => this.roomFor(c))) continue;
       this.held.delete(projectId);
-      if (![...this.parked.keys()].some((id) => this.store.getSession(id)?.projectId === projectId)) this.emit('accounts-free', { projectId });
+      this.emit('room-for-held', { projectId });
     }
   }
 
