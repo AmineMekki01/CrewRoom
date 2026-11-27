@@ -181,7 +181,16 @@ function setup(): SessionManager {
   team.on('inbox', (item: InboxItem) => {
     toWindow('swarm:inbox', item);
     if (!item.resolvedAt) notify(item);
+    dockBadge(item);
   });
+  // The Dock icon shows how many things wait for you, and bounces once for a new one while you're elsewhere.
+  // This works even when macOS blocks notifications (the dev build can't get permission).
+  function dockBadge(item: InboxItem): void {
+    const { n } = store.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE resolved_at IS NULL AND kind NOT IN ('memory', 'playbook', 'meeting')").get() as { n: number };
+    app.setBadgeCount(n);
+    if (!item.resolvedAt && !win?.isFocused() && shouldNotify(item.kind, notifyPrefs())) app.dock?.bounce('informational');
+  }
+  dockBadge({ resolvedAt: Date.now() } as InboxItem); // the count at start, no bounce
 
   // Only things that need the user notify (spec §11); agent chat never does.
   let notifyBlocked = false;
