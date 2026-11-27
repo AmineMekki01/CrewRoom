@@ -355,11 +355,18 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
 /** Which Inbox events show a Mac notification. Everything still lands in the Inbox. */
 function Notifications() {
   const [prefs, setPrefs] = useState<Record<string, boolean> | null>(null);
-  useEffect(() => { swarm.notifyGet().then(setPrefs).catch(() => setPrefs({})); }, []);
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => { swarm.notifyGet().then(setPrefs).catch(() => setPrefs({})); swarm.notifyBlocked().then(setBlocked).catch(() => undefined); }, []);
   if (!prefs) return null;
   const toggle = (id: string, on: boolean) => { const next = { ...prefs, [id]: on }; setPrefs(next); void swarm.notifySet(next); };
   return (
     <div className="group-card">
+      {blocked && (
+        <div className="setting-row notify-blocked" role="alert">
+          <div className="grow"><b>macOS is blocking Crewroom's notifications</b><div className="note">In System Settings › Notifications, turn on Allow notifications for Crewroom (it's listed as “Electron” while it runs from npm run dev).</div></div>
+          <button onClick={() => void swarm.openNotificationSettings()}>Open System Settings</button>
+        </div>
+      )}
       {NOTIFY_GROUPS.map((g) => {
         const on = prefs[g.id] ?? g.on;
         return (

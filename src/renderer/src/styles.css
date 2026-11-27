@@ -634,3 +634,4 @@ button.cm-tag:hover { color: var(--accent); border-color: var(--accent); }
 .search-empty { padding: 18px 12px; color: var(--muted); font-size: 13px; text-align: center; }
 @media (max-width: 860px) { .search-button { min-width: 0; } .search-button .search-label, .search-button kbd { display: none; } }
 .memory-meta .unused { color: var(--warn); }
+.notify-blocked { background: color-mix(in srgb, var(--warn) 12%, transparent); }
