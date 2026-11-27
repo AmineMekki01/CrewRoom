@@ -85,6 +85,7 @@ export class Store {
       this.db.prepare("DELETE FROM memory_notes WHERE project_id = ? AND scope = 'project'").run(id);
       this.db.prepare('DELETE FROM playbook_revisions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
+      this.db.prepare('DELETE FROM note_uses WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM messages WHERE project_id = ?').run(id);

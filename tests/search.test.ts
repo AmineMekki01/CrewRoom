@@ -30,3 +30,9 @@ test('people, sessions and meetings are found by name and title', () => {
   expect(searchLocal('future', data)[0]).toMatchObject({ kind: 'meeting', id: 2 });
   expect(searchLocal('   ', data)).toEqual([]);
 });
+
+test('a number also finds sessions and meetings that mention it', () => {
+  const r = searchLocal('#12', data);
+  expect(r[0]).toMatchObject({ kind: 'ticket', id: 12 });
+  expect(r.some((x) => x.kind === 'session' && x.id === 40)).toBe(true);
+});

@@ -24,3 +24,8 @@ test('settings are kept in the database', () => {
   store.setSetting('notifications', JSON.stringify({ plans: false }));
   expect(JSON.parse(store.getSetting('notifications')!)).toEqual({ plans: false });
 });
+
+test('a broken saved choice falls back to the defaults instead of failing', () => {
+  expect(shouldNotify('plan', null)).toBe(true);
+  expect(shouldNotify('plan', { plans: 'no' } as never)).toBe(true);
+});

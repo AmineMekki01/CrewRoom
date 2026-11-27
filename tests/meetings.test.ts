@@ -305,3 +305,46 @@ describe('meetings: quiet ones close themselves', () => {
     expect(item!.text).toMatch(/"Search" wrapped up after 3 hours with no messages/);
   });
 });
+
+describe('meetings: closing on their own, the hard cases', () => {
+  const quiet = (c: any, title: string, hoursAgo: number) => {
+    const m = c.store.addMeeting({ projectId: c.projectId, title, kind: 'discuss', host: 'Lea', participants: ['Lea', 'Amine'], maxReplies: 6 });
+    c.store.db.prepare('UPDATE meetings SET created_at = ? WHERE id = ?').run(Date.now() - hoursAgo * 3600_000, m.id);
+    return m;
+  };
+  const settle = (c: any, id: number) => vi.waitFor(() => expect(c.team.meetings.busy(id)).toBe(false), { timeout: 3000 });
+
+  test('if the host can not write the outcome, the meeting closes once, without asking you to try again', async () => {
+    const c = await crew({ autoReply: () => 'ok' }); // answers without calling end_meeting
+    const m = quiet(c, 'Search', 4);
+    c.team.meetings.closeIdle();
+    await settle(c, m.id);
+    expect(c.store.getMeeting(m.id)!.status).toBe('ended');
+    const said = c.store.listMeetingMessages(m.id).map((x: any) => x.text).join('\n');
+    expect(said).not.toMatch(/Try Wrap up again/);
+    expect(said).toMatch(/Closed after 3 hours with no messages/);
+    const n = c.store.listMeetingMessages(m.id).length;
+    c.team.meetings.closeIdle(Date.now() + 10 * 3600_000);
+    expect(c.store.listMeetingMessages(m.id).length).toBe(n);
+  });
+
+  test('a meeting you wrap up yourself gives no "wrapped up on its own" item', async () => {
+    const c = await crew();
+    const m = quiet(c, 'Search', 4);
+    c.team.meetings.closeIdle();
+    c.team.meetings.wrapUp(m.id); // you click Wrap up too
+    c.team.meetings.end(m.id, { summary: 's', decisions: [], openQuestions: [], actions: [] });
+    expect(c.store.openInbox(c.projectId).some((i: any) => i.kind === 'meeting')).toBe(false);
+  });
+
+  test('meetings quiet for more than a week close without a model call; at most two others wrap per check', async () => {
+    const c = await crew();
+    const old = quiet(c, 'Ancient', 24 * 10);
+    const a = quiet(c, 'A', 4), b = quiet(c, 'B', 5), d = quiet(c, 'D', 6);
+    const before = c.opened.length;
+    c.team.meetings.closeIdle();
+    expect(c.store.getMeeting(old.id)!.status).toBe('ended');
+    expect([a, b, d].filter((m) => c.store.getMeeting(m.id)!.status === 'wrapping')).toHaveLength(2);
+    expect(c.opened.length - before).toBeLessThanOrEqual(2);
+  });
+});

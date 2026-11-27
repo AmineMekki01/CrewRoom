@@ -72,7 +72,8 @@ export function App() {
   }, [navOpen]);
   // ⌘K (Ctrl+K) opens search from anywhere.
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen((o) => !o); } };
+    const mac = navigator.platform.startsWith('Mac');
+    const key = (e: KeyboardEvent) => { if ((mac ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen((o) => !o); } };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, []);

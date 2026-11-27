@@ -10,7 +10,8 @@ export const NOTIFY_GROUPS: { id: string; label: string; hint: string; kinds: In
 ];
 
 /** Whether an Inbox item of this kind shows a Mac notification, given your choices (missing = the default). */
-export function shouldNotify(kind: InboxKind, prefs: Record<string, boolean>): boolean {
+export function shouldNotify(kind: InboxKind, prefs: Record<string, boolean> | null): boolean {
   const g = NOTIFY_GROUPS.find((x) => x.kinds.includes(kind));
-  return !!g && (prefs[g.id] ?? g.on); // learned notes and playbook changes are never notifications
+  const v = prefs && typeof prefs === 'object' ? prefs[g?.id ?? ''] : undefined;
+  return !!g && (typeof v === 'boolean' ? v : g.on); // learned notes and playbook changes are never notifications
 }
