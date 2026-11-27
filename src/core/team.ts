@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
+import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { BUSY, waitsFor } from '../shared/parallel';
@@ -975,8 +975,14 @@ export class Team extends EventEmitter implements TeamPort {
     const { key, cwd, port } = this.appFor(ctx);
     if (this.testing.has(key)) throw new Error('a run is already going in your folder; wait for its result.');
     this.testing.add(key);
+    // The tests need the port, so the app stops for the run; one that was running is started again after it.
+    const wasRunning = this.apps.running(key);
     try {
-      return await this.runTestsIn(ctx, key, cwd, port, script, installBrowsers);
+      const out = await this.runTestsIn(ctx, key, cwd, port, script, installBrowsers);
+      if (!wasRunning) return out;
+      const again = await this.startApp(ctx).then((url) => `Your app was stopped for the run and started again at ${url}.`,
+        (e) => `Your app was stopped for the run and didn't start again: ${(e as Error).message.split('\n')[0]} Call start_app.`);
+      return `${out}\n\n${again}`;
     } finally {
       this.testing.delete(key);
     }
@@ -1077,8 +1083,10 @@ export class Team extends EventEmitter implements TeamPort {
       const dirs = ticket?.status === 'in_design_check' ? (['dev', 'review'] as const).map((r) => evidenceDir(this.o.home, ticket, r)).filter((d) => fs.existsSync(d)) : [];
       const shots = dirs.flatMap((d) => listProof(d)).filter((x) => x.kind === 'image').map((x) => `- ${x.local}`);
       const seen = shots.length ? `\n\n## Screenshots of this round\n${shots.join('\n')}` : dirs.length || ticket?.status === 'in_design_check' ? '\n\n## Screenshots of this round\n(none: judge from the code and say what you could not see)' : '';
+      // The whole ticket's proof (every round and role) is readable: no question to the user per screenshot.
+      const proof = ticket ? [path.dirname(evidenceDir(this.o.home, ticket, 'dev'))].filter((d) => fs.existsSync(d)) : [];
       return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt + seen, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        additionalDirectories: dirs, codex: { sandboxMode: 'read-only', writable: [], crew } };
+        additionalDirectories: proof, codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
@@ -1087,6 +1095,8 @@ export class Team extends EventEmitter implements TeamPort {
     if (s.role === 'reviewer' && ticket?.worktree) {
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
       fs.mkdirSync(tmpDir, { recursive: true });
+      const proofDir = path.dirname(evidenceDir(this.o.home, ticket, 'review'));
+      fs.mkdirSync(proofDir, { recursive: true });
       const dev = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
       // A reviewer from before Stage 3.5 works in the dev's worktree: it resumes read-only (no copy of its own).
       const ownCopy = s.cwd && s.cwd !== ticket.worktree ? s.cwd : null;
@@ -1096,7 +1106,7 @@ export class Team extends EventEmitter implements TeamPort {
         cwd: ownCopy ?? ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
         sandbox: reviewSandbox({ worktree: ticket.worktree, ownCopy: ownCopy ?? tmpDir, ownGitDir: own?.own ?? tmpDir, tmpDir,
           gitDir: dev.common, devGitDir: dev.own, agentCache: this.agentCache() }),
-        additionalDirectories: [tmpDir],
+        additionalDirectories: [tmpDir, proofDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         // A branch that never exists: the hooks then refuse every ref change from this session.
         env: {
@@ -1290,7 +1300,15 @@ export class Team extends EventEmitter implements TeamPort {
     const branch = `swarm/${t.id}-${slug(t.title)}`;
     const worktree = path.join(this.o.home, 'worktrees', String(p.id), String(t.id));
     try {
-      await this.lock(p.id).run(() => createWorktree(p.path, worktree, branch, p.defaultBranch!));
+      await this.lock(p.id).run(async () => {
+        // On GitHub, start from what is merged there: the project folder's main can be behind (pulled late, or not at all).
+        let base = p.defaultBranch!;
+        if (p.githubRepo) {
+          await fetchBranch(p.path, base).then(() => { base = `origin/${base}`; },
+            (e) => console.error(`#${t.id} starts from the local ${base}: fetching it failed:`, (e as Error).message));
+        }
+        await createWorktree(p.path, worktree, branch, base);
+      });
     } catch (e) {
       this.blockTicket(t.id, `Could not create the worktree: ${(e as Error).message}`);
       return;

@@ -915,3 +915,22 @@ test("nothing of the hand-in is kept while the dev's work is refused", async () 
   await expect(c.team.setTicketStatus(t0.id, 'in_review', '', 'Amine', { what: '', howTested: '' })).rejects.toThrow(/say what changed/);
   expect(c.store.getTicket(t0.id)).toMatchObject({ size: null, handin: null });
 });
+
+test("a new ticket starts from GitHub's latest main, even when the project folder's main is behind", async () => {
+  const c = await ghCrew();
+  const origin = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'origin-'));
+  git(origin, ['init', '-q', '--bare', '-b', 'main']);
+  git(c.proj, ['remote', 'add', 'origin', origin]);
+  git(c.proj, ['push', '-q', 'origin', 'main']);
+  const other = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'other-'));
+  git(other, ['clone', '-q', origin, '.']);
+  fs.writeFileSync(path.join(other, 'merged.txt'), 'merged on GitHub');
+  git(other, ['add', '.']);
+  git(other, ['commit', '-qm', 'merged PR']);
+  git(other, ['push', '-q', 'origin', 'main']);
+  const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a')]);
+  await c.team.approvePlan(c.projectId);
+  await c.team.tick(c.projectId);
+  const wt = c.store.getTicket(t.id)!.worktree!;
+  expect(fs.existsSync(path.join(wt, 'merged.txt'))).toBe(true);
+});

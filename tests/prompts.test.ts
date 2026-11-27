@@ -160,3 +160,9 @@ test("QA doesn't redo by hand what the tests already prove, and screenshots only
   expect(p).toMatch(/at most 6\s+screenshots/);
   expect(p).toMatch(/phone size for a mobile app/);
 });
+
+test("QA doesn't fail a ticket over its own tools: only for what a user of the app could hit", () => {
+  const p = buildSystemPrompt({ character: ch('Kai', ['qa']), role: 'qa', project, ticket, devs: [], roster: [] });
+  expect(p).toMatch(/your own tools fail/);
+  expect(p).toMatch(/not a failed scenario/);
+});
