@@ -12,6 +12,7 @@ const KIND: Record<InboxItem['kind'], { label: string; icon: string; action: str
   proposal: { label: 'New ideas', icon: 'bulb', action: 'Review ideas' },
   alert: { label: 'Needs a look', icon: 'alert', action: 'Open' },
   memory: { label: 'Learned', icon: 'memory', action: 'See what they learned' },
+  playbook: { label: 'Playbook changed', icon: 'list', action: 'See the playbook' },
 };
 
 function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (a: string) => void }) {
@@ -83,12 +84,12 @@ export function Inbox(p: {
       )}
       {updates.map((i) => (
         <article key={i.id} className="ibx-update">
-          <span className="ibx-icon small" aria-hidden><Icon name="memory" size={14} /></span>
+          <span className="ibx-icon small" aria-hidden><Icon name={KIND[i.kind].icon} size={14} /></span>
           <div className="ibx-body">
             <p className="ibx-text">{i.text}</p>
             <div className="ibx-meta">
               <span className="ibx-time">{ago(i.createdAt)}</span>
-              <button className="ibx-link" onClick={() => p.onOpen(i)}>{KIND.memory.action}</button>
+              <button className="ibx-link" onClick={() => p.onOpen(i)}>{KIND[i.kind].action}</button>
             </div>
           </div>
           <button className="icon-button small" onClick={() => p.onDismiss(i.id)} aria-label="Clear this update" title="Clear"><Icon name="close" size={14} /></button>

@@ -114,3 +114,9 @@ test('QA reports crashes even from odd test data; devs record their change being
   expect(buildSystemPrompt({ character: ch('Kai'), role: 'qa', project, ticket, devs: [], roster: [], canProve: true })).toContain('A crash, an error screen or an error in the console is always a finding');
   expect(buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], canProve: true })).toContain('your change being used');
 });
+
+test('the project playbook goes into every working prompt', () => {
+  const p = buildSystemPrompt({ character: ch('Amine'), role: 'dev', project, ticket, devs: [], roster: [], playbook: '## Project playbook\n### Run it\nsnakemake -j 4' });
+  expect(p).toContain('### Run it');
+  expect(p).toContain('snakemake -j 4');
+});

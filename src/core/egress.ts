@@ -1,5 +1,6 @@
 import http from 'node:http';
 import net from 'node:net';
+import { PACKAGE_REGISTRIES } from './registries';
 
 /**
  * Spec §30: hosts an OpenCode agent may reach. OpenCode itself, the main model providers' APIs, and package and
@@ -9,7 +10,7 @@ const ALLOWED = [
   'opencode.ai', '*.opencode.ai', 'models.dev',
   'api.anthropic.com', 'api.openai.com', 'generativelanguage.googleapis.com', 'openrouter.ai', '*.openrouter.ai',
   'api.deepseek.com', 'api.mistral.ai', 'api.groq.com', 'api.x.ai', 'api.together.xyz', 'api.fireworks.ai', 'api.moonshot.ai',
-  'registry.npmjs.org', '*.npmjs.org', 'registry.yarnpkg.com', 'cdn.playwright.dev', 'playwright.download.prss.microsoft.com',
+  ...PACKAGE_REGISTRIES, 'cdn.playwright.dev', 'playwright.download.prss.microsoft.com',
 ];
 
 export function allowedHost(host: string, list = ALLOWED): boolean {
