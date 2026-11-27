@@ -93,7 +93,7 @@ export interface Ticket {
 export interface ChangeSize { files: number; added: number; removed: number }
 export interface Handin { what: string; howTested: string; why?: string; check?: string; decisions?: string[] }
 /** A reviewer's check of one acceptance criterion, with what proves it. */
-export interface CriterionCheck { criterion: string; met: boolean; proof: string }
+export interface CriterionCheck { criterion: string; met: boolean | 'unverified'; proof: string }
 
 /** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
 export interface TicketDraft {

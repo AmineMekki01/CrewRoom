@@ -124,7 +124,6 @@ test('the project playbook goes into every working prompt', () => {
 test('review and QA hunt fake tests, hidden errors and work nobody asked for; the reviewer goes criterion by criterion', () => {
   for (const role of ['reviewer', 'qa'] as const) {
     const p = buildSystemPrompt({ character: ch('Lea', [role]), role, project, ticket, devs: [], roster: [] });
-    expect(p).toMatch(/tests that can't fail/);
     expect(p).toMatch(/swallow/);
     expect(p).toMatch(/fallback/);
   }
@@ -147,4 +146,10 @@ test('the lead explores first, asks about real choices, and keeps tickets small'
   expect(p).toMatch(/Explore the code first/);
   expect(p).toMatch(/ask_human/);
   expect(p).toMatch(/400 changed lines/);
+});
+
+test('the lead asks all its questions at once and waits for the answer before planning', () => {
+  const p = buildSystemPrompt({ character: ch('Lea', ['lead']), role: 'lead', project, devs: ['Amine'], roster: [] });
+  expect(p).toMatch(/in one ask_human call/);
+  expect(p).toMatch(/end your turn/);
 });

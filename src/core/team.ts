@@ -486,7 +486,6 @@ export class Team extends EventEmitter implements TeamPort {
     return project;
   }
 
-  /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
   /** A merged ticket's decisions (from the dev's hand-in) become project notes: the team and you can find them later. */
   keepDecisions(t: Ticket): void {
     for (const d of t.handin?.decisions ?? []) {
@@ -494,6 +493,7 @@ export class Team extends EventEmitter implements TeamPort {
     }
   }
 
+  /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
   async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string, done?: DevDone): Promise<Ticket> {
     const t = this.ticket(ticketId);
     if (t.status === status) return t; // repeated call: nothing new to tell the user
@@ -507,8 +507,11 @@ export class Team extends EventEmitter implements TeamPort {
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
-      const size = await diffSize(t.worktree, p.defaultBranch).catch(() => null);
-      this.store.updateTicket(t.id, { size, ...(done ? { handin: done } : {}) });
+      // Kept once the work is accepted for review (a refused hand-in leaves nothing behind).
+      const keep = async () => {
+        const size = await diffSize(t.worktree!, p.defaultBranch!).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
+        this.store.updateTicket(t.id, { size, ...(done ? { handin: done } : {}) });
+      };
       if (p.githubRepo) {
         if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
         // Spec §21: the dev proves it works, when proof is possible (an app command and a browser).
@@ -518,8 +521,10 @@ export class Team extends EventEmitter implements TeamPort {
             throw new Error('Attach proof: take at least one screenshot of the feature working with browser_take_screenshot (no filename); for UI changes also record a short video (browser_start_video / browser_stop_video).');
           }
         }
+        await keep();
         return this.pipeline.devDone(ticketId, done);
       }
+      await keep();
     }
     const updated = this.store.updateTicket(ticketId, { status, notes });
     this.emit('ticket', updated);
@@ -815,6 +820,7 @@ export class Team extends EventEmitter implements TeamPort {
       // The user's answers to questions are stored as their messages too.
       const userWords = this.store.listMessages(t.projectId).filter((m) => m.ticketId === t.id && m.from === USER).map((m) => m.text);
       const existing = [...this.memory.keywordNotes(`${t.title} ${t.spec}`, t.projectId, undefined, 20),
+        ...this.memory.listNotes({ projectId: t.projectId, ticketId: t.id }), // e.g. its decisions, kept at merge
         ...participants.flatMap((c) => this.memory.listNotes({ scope: 'character', character: c }).slice(0, 5))];
       const input: LearnInput = { projectId: t.projectId, ticket: t, userWords, participants, transcript,
         existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
