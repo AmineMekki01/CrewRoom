@@ -2,6 +2,7 @@ import type { Character, GitState, Project, Proposal, Session, Ticket, TicketSta
 import { Avatar } from './Avatar';
 import { Icon } from './Icon';
 import type { CrewStatus } from '../../../shared/crew';
+import { waitsFor } from '../../../shared/parallel';
 
 // Without GitHub, "in review" means waiting for the user's local merge.
 const LOCAL_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
@@ -142,6 +143,10 @@ export function Board(p: {
                       <span>{t.assignee}</span>
                       <Verdicts t={t} />
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
+                      {t.status === 'approved' && !waitingOn.length && (() => {
+                        const w = waitsFor(t, p.tickets);
+                        return w ? <span className="note" title={`Both change ${w.files.join(', ')}`}>waits for #{w.ticket}: same files ({w.files.slice(0, 2).join(', ')}{w.files.length > 2 ? '…' : ''})</span> : null;
+                      })()}
                       {(p.overlaps ?? []).filter((o) => o.ticketId === t.id || o.with === t.id).map((o) => (
                         <span key={`${o.ticketId}-${o.with}`} className="overlap" title={`Both change: ${o.files.join(', ')}`}>
                           Overlaps #{o.ticketId === t.id ? o.with : o.ticketId} ({o.files.slice(0, 2).join(', ')}{o.files.length > 2 ? '…' : ''})

@@ -117,7 +117,7 @@ export class SessionManager extends EventEmitter {
   constructor(private store: Store, private opts: SessionManagerOpts) {
     super();
     this.createSession = opts.createSession ?? ((o) => new ClaudeSession(o));
-    opts.accounts?.onChange(() => this.unpark());
+    opts.accounts?.onChange(() => { this.unpark(); this.releaseHeld(); });
   }
 
   get accounts(): Accounts | undefined {
@@ -442,6 +442,35 @@ export class SessionManager extends EventEmitter {
   /** wantsHome for a stored session (false when its character is gone). */
   private goesHome(s: Session): boolean {
     try { return this.wantsHome(s, this.character(s.character)); } catch { return false; }
+  }
+
+  /** Whether a character could start work now: some account of their main or backup tool has room (true without accounts). */
+  roomFor(character: string): boolean {
+    const accounts = this.opts.accounts;
+    if (!accounts) return true;
+    let ch: Character;
+    try { ch = this.character(character); } catch { return false; }
+    return [mainTool(ch), ...(ch.backup ? [ch.backup] : [])].some((p) => !!accounts.pick(null, p));
+  }
+
+  /** Projects whose next ticket waits for an account with room, and whose developer it is. */
+  private held = new Map<number, string>();
+
+  /** A ticket of this project is held back because the character has no account with room: say so (once). */
+  holdForRoom(projectId: number, character: string): void {
+    let tool: Provider = 'claude-code';
+    try { tool = mainTool(this.character(character)); } catch { /* keep the default */ }
+    this.held.set(projectId, character);
+    this.emit('accounts-full', { projectId, resetsAt: this.opts.accounts?.earliestReset(tool) ?? null, tool });
+  }
+
+  /** Accounts changed: projects holding work whose developer now has room can start it. */
+  private releaseHeld(): void {
+    for (const [projectId, character] of [...this.held]) {
+      if (!this.roomFor(character)) continue;
+      this.held.delete(projectId);
+      if (![...this.parked.keys()].some((id) => this.store.getSession(id)?.projectId === projectId)) this.emit('accounts-free', { projectId });
+    }
   }
 
   /** Whether some tool the session may use has an account with room. */
