@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Character, HistoryHit, Meeting, MemoryNote, Session, Ticket } from '../../../shared/types';
+import type { Character, HistoryHit, Meeting, MemoryNote, Project, Session, Ticket } from '../../../shared/types';
 import { searchLocal, type SearchResult } from '../../../shared/search';
 import { Icon } from './Icon';
 import { swarm } from '../api';
@@ -16,13 +16,20 @@ const ICON: Record<Item['kind'], string> = { ticket: 'board', character: 'crew',
  * ⌘K: one box to find anything in the project: tickets (by number or words), the crew, sessions, meetings, what the
  * crew remembers and past conversations. Arrows move, Enter opens, Escape closes.
  */
-export function SearchPalette({ projectId, tickets, characters, sessions, meetings, onClose, onOpen }: {
-  projectId: number; tickets: Ticket[]; characters: Character[]; sessions: Session[]; meetings: Meeting[];
+export function SearchPalette({ projectId, projects, tickets, characters, sessions, meetings, onClose, onOpen }: {
+  projectId: number; projects: Project[]; tickets: Ticket[]; characters: Character[]; sessions: Session[]; meetings: Meeting[];
   onClose: () => void; onOpen: (item: Item) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
+  // Ticket numbers are unique across projects: tickets of the other projects are found too.
+  const [elsewhere, setElsewhere] = useState<(Ticket & { project: string })[]>([]);
+  useEffect(() => {
+    const others = projects.filter((p) => p.id !== projectId);
+    Promise.all(others.map((p) => swarm.listTickets(p.id).then((ts) => ts.map((t) => ({ ...t, project: p.name })))))
+      .then((l) => setElsewhere(l.flat())).catch(() => undefined);
+  }, [projects, projectId]);
   const [memory, setMemory] = useState<{ notes: MemoryNote[]; history: HistoryHit[] }>({ notes: [], history: [] });
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;
@@ -38,7 +45,7 @@ export function SearchPalette({ projectId, tickets, characters, sessions, meetin
   }, [q, projectId]);
   const items = useMemo<Item[]>(() => {
     const local = searchLocal(q, {
-      tickets, characters: characters.filter((c) => !c.unsupported),
+      tickets: [...tickets, ...elsewhere], characters: characters.filter((c) => !c.unsupported),
       sessions: sessions.filter((s) => s.role !== 'chat' && s.role !== 'meeting'), meetings,
     }).map((r) => ({ ...r, group: GROUP[r.kind] }));
     const groups = ['Tickets', 'Crew', 'Sessions', 'Meetings'].flatMap((g) => local.filter((r) => r.group === g).slice(0, 5));
@@ -47,7 +54,7 @@ export function SearchPalette({ projectId, tickets, characters, sessions, meetin
       ...memory.notes.slice(0, 5).map((n) => ({ kind: 'note' as const, id: n.id, title: n.text, detail: n.scope === 'character' ? `${n.character} · ${n.kind}` : n.kind, group: 'Memory', note: n })),
       ...memory.history.slice(0, 5).map((h) => ({ kind: 'history' as const, id: h.chunkId, title: h.text.replace(/\s+/g, ' ').slice(0, 140), detail: h.character, group: 'Conversations', hit: h })),
     ];
-  }, [q, tickets, characters, sessions, meetings, memory]);
+  }, [q, tickets, elsewhere, characters, sessions, meetings, memory]);
   useEffect(() => setActive(0), [q]);
   const open = (i: Item) => { onOpen(i); onClose(); };
   return (

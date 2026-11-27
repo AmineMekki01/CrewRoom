@@ -1,9 +1,10 @@
 /** What ⌘K finds in what the app already has loaded: tickets, the crew, sessions and meetings. */
 export type SearchKind = 'ticket' | 'character' | 'session' | 'meeting';
-export interface SearchResult { kind: SearchKind; id: number | string; title: string; detail: string; score: number }
+export interface SearchResult { kind: SearchKind; id: number | string; title: string; detail: string; score: number; /** Set for a ticket in another project. */ projectId?: number }
 
 interface Data {
-  tickets: { id: number; title: string; spec: string; status: string }[];
+  /** `project` (its name) is set for tickets of other projects. */
+  tickets: { id: number; title: string; spec: string; status: string; projectId?: number; project?: string }[];
   characters: { name: string; roles: string[] }[];
   sessions: { id: number; title: string; character: string; role: string }[];
   meetings: { id: number; title: string; status: string }[];
@@ -29,7 +30,7 @@ export function searchLocal(query: string, d: Data): SearchResult[] {
   const num = /^#?(\d+)$/.exec(q)?.[1];
   for (const t of d.tickets) {
     const s = num && String(t.id) === num ? 100 : score(q.replace(/^#/, ''), t.title, t.spec);
-    if (s) out.push({ kind: 'ticket', id: t.id, title: `#${t.id} ${t.title}`, detail: t.status.replaceAll('_', ' '), score: s + 2 });
+    if (s) out.push({ kind: 'ticket', id: t.id, title: `#${t.id} ${t.title}`, detail: t.status.replaceAll('_', ' ') + (t.project ? ` · ${t.project}` : ''), score: s + 2 - (t.project ? 1 : 0), ...(t.project ? { projectId: t.projectId } : {}) });
   }
   for (const c of d.characters) {
     const s = score(q, c.name);

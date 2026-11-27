@@ -428,11 +428,12 @@ export function App() {
         </main>
       </div>
       {searchOpen && project && (
-        <SearchPalette projectId={project.id} tickets={tickets} characters={characters} sessions={sessions} meetings={meetings}
+        <SearchPalette projectId={project.id} projects={projects} tickets={tickets} characters={characters} sessions={sessions} meetings={meetings}
           onClose={() => setSearchOpen(false)}
           onOpen={(it) => {
             setPanel(null);
-            if (it.kind === 'ticket') { setSessionId(null); setTicketId(Number(it.id)); setView('board'); }
+            if (it.kind === 'ticket' && it.projectId != null && it.projectId !== project.id) setOpenTarget({ projectId: it.projectId, ticketId: Number(it.id), sessionId: null });
+            else if (it.kind === 'ticket') { setSessionId(null); setTicketId(Number(it.id)); setView('board'); }
             else if (it.kind === 'character') openCharacter(String(it.id));
             else if (it.kind === 'session') openSession(Number(it.id));
             else if (it.kind === 'meeting') { setMeetingId(Number(it.id)); setView('meeting'); }
