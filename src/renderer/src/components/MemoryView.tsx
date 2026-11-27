@@ -11,6 +11,13 @@ const KIND: Record<MemoryNote['kind'], string> = { work: 'Work', fix: 'Fix', dec
 const owner = (n: MemoryNote) => (n.scope === 'user' ? 'You' : n.scope === 'character' ? n.character : 'Project');
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' });
 
+/** Where a note reached agents, in words: "Used in #11, #12 · 3 sessions" or "Not used yet". */
+function usedText(u: NonNullable<MemoryNote['uses']>): string {
+  if (!u.sessions) return 'Not used yet';
+  const where = u.tickets.length ? `in ${u.tickets.slice(-4).map((t) => `#${t}`).join(', ')}${u.tickets.length > 4 ? '…' : ''} · ` : '';
+  return `Used ${where}${u.sessions} session${u.sessions === 1 ? '' : 's'}`;
+}
+
 /** Where a note came from, in words: how it was made, on which ticket, and whether you edited it. */
 export function noteOrigin(n: MemoryNote): string {
   const on = n.ticketId ? ` on #${n.ticketId}` : '';
@@ -46,6 +53,7 @@ export function NoteRow({ n, byId, onOpen, onChanged, hideOwner }: { n: MemoryNo
         <div className="memory-meta">
           {!hideOwner && <span>{owner(n)}</span>}
           <span>{noteOrigin(n)}</span>
+          {n.uses && <span className={n.uses.sessions ? '' : 'unused'} title={n.uses.lastAt ? `Last used ${day(n.uses.lastAt)}` : 'No agent has been given this note yet'}>{usedText(n.uses)}</span>}
           <span>{day(n.createdAt)}</span>
           {n.sources.length > 0 && <button className="linkish" onClick={() => onOpen(n.sources[0])}>See where it came from</button>}
           {replaced && <span>replaced by n{n.supersededBy}{byId.get(n.supersededBy!) ? '' : ' (deleted)'}</span>}

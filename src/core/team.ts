@@ -777,8 +777,10 @@ export class Team extends EventEmitter implements TeamPort {
     return note;
   }
 
-  recall(ctx: ToolCtx, query: string): Promise<RecallResult> {
-    return this.memory.search(query, { projectId: ctx.projectId, character: ctx.character });
+  async recall(ctx: ToolCtx, query: string): Promise<RecallResult> {
+    const r = await this.memory.search(query, { projectId: ctx.projectId, character: ctx.character });
+    this.memory.recordUse(r.notes.map((n) => n.id), { sessionId: ctx.sessionId, ticketId: ctx.ticketId, how: 'recall' });
+    return r;
   }
 
   history(ctx: ToolCtx, sessionId: number, from: number, to: number): string | null {
@@ -1019,6 +1021,7 @@ export class Team extends EventEmitter implements TeamPort {
     // Proof is only asked for when the agent can make it: an app command and a browser (devs: on GitHub projects).
     const canProve = !!p.devCommand && !!this.browser && (s.role !== 'dev' || !!p.githubRepo);
     const memory = this.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
+    this.memory.recordUse([...memory.preferences, ...memory.lessons, ...memory.project].map((n) => n.id), { sessionId: s.id, ticketId: ticket?.id ?? null, how: 'prompt' });
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
     // Dev and QA work in sandboxed copies and may try commands; chats and meetings only read the playbook.
     const playbook = this.playbook.promptText(p.id, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain');

@@ -199,3 +199,16 @@ test('saving a note unchanged does not make it yours', () => {
   expect(memory.editByYou(n.id, '  Check the board ').editedAt).toBeNull();
   expect(memory.yours(n.id)).toBe(false);
 });
+
+test('each note knows where it was used: which tickets, how many sessions, when last', () => {
+  const { memory } = setup();
+  const a = memory.addNote({ scope: 'character', kind: 'lesson', text: 'Run the app first', character: 'Amine' });
+  const b = memory.addNote({ scope: 'character', kind: 'lesson', text: 'Never used', character: 'Amine' });
+  memory.recordUse([a.id], { sessionId: 1, ticketId: 11, how: 'prompt' });
+  memory.recordUse([a.id], { sessionId: 1, ticketId: 11, how: 'prompt' }); // the same session again: counted once
+  memory.recordUse([a.id], { sessionId: 2, ticketId: 12, how: 'recall' });
+  const [na, nb] = [a, b].map((n) => memory.listNotes({ scope: 'character', character: 'Amine' }).find((x) => x.id === n.id)!);
+  expect(na.uses).toMatchObject({ sessions: 2, tickets: [11, 12] });
+  expect(na.uses!.lastAt).toEqual(expect.any(Number));
+  expect(nb.uses).toEqual({ sessions: 0, tickets: [], lastAt: null });
+});
