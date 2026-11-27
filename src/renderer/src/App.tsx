@@ -3,6 +3,7 @@ import type { Character, CharacterError, GitState, InboxItem, Message, Permissio
 import { swarm } from './api';
 import { Sidebar, type Place } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { SearchPalette } from './components/SearchPalette';
 import { SettingsView, type AccountRow, type SettingsSection } from './components/SettingsView';
 import { CharacterView, type CharacterTab } from './components/CharacterView';
 import { CrewView } from './components/CrewView';
@@ -47,6 +48,7 @@ export function App() {
   const [characterTab, setCharacterTab] = useState<CharacterTab>('work');
   const [panel, setPanel] = useState<'inbox' | 'chat' | null>(null);
   const [navOpen, setNavOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(() => localStorage.getItem('crewroom.terminalOpen') === '1');
   // Escape closes the Inbox / Team chat panel wherever focus is; focus goes back to where it was.
   useEffect(() => {
@@ -68,6 +70,13 @@ export function App() {
     wide.addEventListener('change', onWide);
     return () => { window.removeEventListener('keydown', esc); wide.removeEventListener('change', onWide); back?.focus?.(); };
   }, [navOpen]);
+  // ⌘K (Ctrl+K) opens search from anywhere.
+  useEffect(() => {
+    const mac = navigator.platform.startsWith('Mac');
+    const key = (e: KeyboardEvent) => { if ((mac ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen((o) => !o); } };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
   const toggleTerminal = () => setTerminalOpen((o) => { localStorage.setItem('crewroom.terminalOpen', o ? '0' : '1'); return !o; });
   const [characterName, setCharacterName] = useState<string | null>(null);
   const [meetingId, setMeetingId] = useState<number | null>(null);
@@ -380,6 +389,7 @@ export function App() {
       onOpen={(i) => {
         setPanel(null);
         const o = openTargetFor(i);
+        if (o.view === 'meeting' && o.meetingId != null) { setProjectId(o.projectId); setMeetingId(o.meetingId); setView('meeting'); return; }
         if (o.view === 'playbook') { setProjectId(o.projectId); openSettings('projects'); return; }
         if (o.view === 'proposal' || o.view === 'memory') { setProjectId(o.projectId); setView(o.view); return; }
         setOpenTarget({ projectId: o.projectId, ticketId: o.ticketId, sessionId: o.sessionId });
@@ -396,7 +406,7 @@ export function App() {
   return (
     <div className="app">
       <TopBar projects={projects} projectId={projectId} onProject={selectProject} onAddProject={addProject} onProjectSettings={() => openSettings('projects')}
-        onMenu={() => { setPanel(null); setNavOpen((o) => !o); }} menuOpen={navOpen} onProjectMenu={() => setNavOpen(false)}
+        onMenu={() => { setPanel(null); setNavOpen((o) => !o); }} onSearch={() => setSearchOpen(true)} menuOpen={navOpen} onProjectMenu={() => setNavOpen(false)}
         inboxCount={inbox.length} panel={panel} hasProject={!!project} onPanel={(x) => { setNavOpen(false); setPanel((cur) => (cur === x ? null : x)); }}
         onSettings={() => (view === 'settings' ? openBoard() : openSettings('general'))} settingsOn={view === 'settings'} />
       <div className="main">
@@ -417,6 +427,21 @@ export function App() {
             }} />
         </main>
       </div>
+      {searchOpen && project && (
+        <SearchPalette projectId={project.id} projects={projects} tickets={tickets} characters={characters} sessions={sessions} meetings={meetings}
+          onClose={() => setSearchOpen(false)}
+          onOpen={(it) => {
+            setPanel(null);
+            if (it.kind === 'ticket' && it.projectId != null && it.projectId !== project.id) setOpenTarget({ projectId: it.projectId, ticketId: Number(it.id), sessionId: null });
+            else if (it.kind === 'ticket') { setSessionId(null); setTicketId(Number(it.id)); setView('board'); }
+            else if (it.kind === 'character') openCharacter(String(it.id));
+            else if (it.kind === 'session') openSession(Number(it.id));
+            else if (it.kind === 'meeting') { setMeetingId(Number(it.id)); setView('meeting'); }
+            else if (it.kind === 'history') void openEvent(it.hit.firstEvent);
+            else if (it.kind === 'note' && it.note.scope === 'character' && it.note.character) openCharacter(it.note.character, 'memory');
+            else setView('memory');
+          }} />
+      )}
       {panel && project && (
         <>
           <div className="panel-backdrop" onMouseDown={() => setPanel(null)} />

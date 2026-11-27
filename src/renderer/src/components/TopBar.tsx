@@ -6,7 +6,7 @@ import { Logo } from './Logo';
 /** The bar across the top: the project you work in, and the things that come to you (team chat, inbox), and settings. */
 export function TopBar(p: {
   projects: Project[]; projectId: number | null; onProject: (id: number) => void; onAddProject: () => void; onProjectSettings: () => void;
-  onMenu: () => void; menuOpen: boolean; /** Opening the project menu closes the slide-over nav. */ onProjectMenu: () => void;
+  onMenu: () => void; menuOpen: boolean; onSearch: () => void; /** Opening the project menu closes the slide-over nav. */ onProjectMenu: () => void;
   inboxCount: number; hasProject: boolean; panel: 'inbox' | 'chat' | null; onPanel: (p: 'inbox' | 'chat') => void; onSettings: () => void; settingsOn: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -42,6 +42,11 @@ export function TopBar(p: {
           </div>
         )}
       </div>
+      {p.hasProject && (
+        <button className="search-button" onClick={p.onSearch} aria-label="Search (Command K)">
+          <Icon name="search" size={16} /><span className="search-label">Search</span><kbd>⌘K</kbd>
+        </button>
+      )}
       <div className="topbar-actions">
         {p.hasProject && <button className={`icon-button ${p.panel === 'chat' ? 'on' : ''}`} onClick={() => p.onPanel('chat')} aria-label="Team chat" title="Team chat"><Icon name="chat" size={20} /></button>}
         {p.hasProject && <button className={`icon-button ${p.panel === 'inbox' ? 'on' : ''}`} onClick={() => p.onPanel('inbox')} aria-label={`Inbox, ${p.inboxCount} waiting`} title="Inbox">

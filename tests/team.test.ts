@@ -413,6 +413,14 @@ describe('memory tools', async () => {
     expect(await handlers.update_playbook({ ...ctxOf(c, s.id) }, { section: 'start', text: 'npm install\nnpm run web', reason: 'x' })).toMatch(/^Error: .*one line/);
   });
 
+  test("notes given to an agent, or found with recall, count as used on that agent's ticket", async () => {
+    const c = await crew();
+    const note = c.team.memory.addNote({ scope: 'user', kind: 'preference', text: 'Keep PRs small' });
+    const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
+    c.team.sessionSetup(c.store.getSession(s.id)!);
+    expect(c.team.memory.listNotes({}).find((n) => n.id === note.id)!.uses!.sessions).toBe(1);
+  });
+
   test('remember refuses long notes (they would go into every prompt)', async () => {
     const c = await crew();
     const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });

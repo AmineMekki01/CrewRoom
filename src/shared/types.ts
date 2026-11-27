@@ -146,7 +146,7 @@ export interface CharacterError { file: string; message: string }
 /** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
 export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
 
-export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook';
+export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook' | 'meeting';
 
 /** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
 export interface InboxItem {
@@ -161,6 +161,8 @@ export interface InboxItem {
   answer: string | null;
   createdAt: number;
   resolvedAt: number | null;
+  /** A meeting it is about (a meeting that closed itself). */
+  meetingId: number | null;
 }
 
 export interface GitState { repo: boolean; hasCommit: boolean; branch: string | null; dirty: boolean; fileCount: number }
@@ -259,6 +261,12 @@ export interface SwarmApi {
   /** Hybrid search over notes and this project's history. */
   memorySearch(projectId: number, query: string): Promise<RecallResult>;
   memoryUpdate(id: number, text: string): Promise<MemoryNote>;
+  /** Your Mac notification choices, by group (missing = the default). */
+  notifyGet(): Promise<Record<string, boolean>>;
+  /** True when macOS refused the last notification (they're off for the app in System Settings). */
+  notifyBlocked(): Promise<boolean>;
+  openNotificationSettings(): Promise<void>;
+  notifySet(prefs: Record<string, boolean>): Promise<Record<string, boolean>>;
   /** A character's own notes (they follow them across projects). */
   memoryCharacter(name: string): Promise<MemoryNote[]>;
   /** A note you add for a character. */
@@ -320,6 +328,8 @@ export interface MemoryNote {
   id: number; projectId: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
   sources: number[]; ticketId: number | null; supersededBy: number | null; createdAt: number; updatedAt: number;
   origin: NoteOrigin; /** The character who saved it (origin 'agent'). */ author: string | null; /** When you last edited it. */ editedAt: number | null;
+  /** Where it reached agents (in their instructions or through recall); filled by listNotes. */
+  uses?: { sessions: number; tickets: number[]; lastAt: number | null };
 }
 export interface NoteInput {
   scope: NoteScope; kind: NoteKind; text: string; projectId?: number | null; character?: string | null; sources?: number[]; ticketId?: number | null;

@@ -244,6 +244,7 @@ export class Memory {
   deleteNote(id: number): void {
     // Notes it replaced stay replaced: deleting a bad correction must not bring an outdated fact back.
     this.db.prepare('DELETE FROM memory_notes WHERE id = ?').run(id);
+    this.db.prepare('DELETE FROM note_uses WHERE note_id = ?').run(id);
   }
 
   listNotes(f: { projectId?: number; scope?: NoteScope; character?: string; ticketId?: number; includeReplaced?: boolean }): MemoryNote[] {
@@ -254,7 +255,27 @@ export class Memory {
     if (f.character) where.push('character = @character');
     if (f.ticketId != null) where.push('ticket_id = @ticketId');
     const sql = `SELECT * FROM memory_notes ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC`;
-    return (this.db.prepare(sql).all({ projectId: f.projectId ?? null, scope: f.scope ?? null, character: f.character ?? null, ticketId: f.ticketId ?? null }) as NoteRow[]).map(toNote);
+    const notes = (this.db.prepare(sql).all({ projectId: f.projectId ?? null, scope: f.scope ?? null, character: f.character ?? null, ticketId: f.ticketId ?? null }) as NoteRow[]).map(toNote);
+    return this.withUses(notes);
+  }
+
+  /** Notes reached an agent: put in its instructions (`prompt`) or found with recall. One count per session and way. */
+  recordUse(noteIds: number[], o: { sessionId: number; ticketId: number | null; how: 'prompt' | 'recall' }): void {
+    const ins = this.db.prepare('INSERT OR IGNORE INTO note_uses (note_id, session_id, ticket_id, how, at) VALUES (?, ?, ?, ?, ?)');
+    const now = Date.now();
+    this.db.transaction(() => { for (const id of new Set(noteIds)) ins.run(id, o.sessionId, o.ticketId, o.how, now); })();
+  }
+
+  /** Each note with where it was used: how many sessions, which tickets, when last. */
+  private withUses(notes: MemoryNote[]): MemoryNote[] {
+    if (!notes.length) return notes;
+    const rows = this.db.prepare(`SELECT note_id, COUNT(DISTINCT session_id) AS sessions, GROUP_CONCAT(DISTINCT ticket_id) AS tickets, MAX(at) AS last
+      FROM note_uses WHERE note_id IN (${notes.map(() => '?').join(',')}) GROUP BY note_id`).all(...notes.map((n) => n.id)) as { note_id: number; sessions: number; tickets: string | null; last: number }[];
+    const by = new Map(rows.map((r) => [r.note_id, r]));
+    return notes.map((n) => {
+      const r = by.get(n.id);
+      return { ...n, uses: r ? { sessions: r.sessions, tickets: (r.tickets ?? '').split(',').filter(Boolean).map(Number).sort((a, b) => a - b), lastAt: r.last } : { sessions: 0, tickets: [], lastAt: null } };
+    });
   }
 
   /** Whether an agent in this project (as this character) may see and change the note. */

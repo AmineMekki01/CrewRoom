@@ -13,6 +13,7 @@ const KIND: Record<InboxItem['kind'], { label: string; icon: string; action: str
   alert: { label: 'Needs a look', icon: 'alert', action: 'Open' },
   memory: { label: 'Learned', icon: 'memory', action: 'See what they learned' },
   playbook: { label: 'Playbook changed', icon: 'list', action: 'See the playbook' },
+  meeting: { label: 'Meeting wrapped up', icon: 'meetings', action: 'See the outcome' },
 };
 
 function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (a: string) => void }) {

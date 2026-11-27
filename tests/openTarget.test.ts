@@ -15,3 +15,7 @@ test('Open on a ticket item shows the ticket; on a session item, the session', (
 test('a playbook change opens the playbook (Settings › Projects), not the session that made it', () => {
   expect(openTargetFor({ projectId: 3, kind: 'playbook', ticketId: 7, sessionIds: [9] })).toEqual({ projectId: 3, view: 'playbook', ticketId: null, sessionId: null });
 });
+
+test('a meeting that closed itself opens that meeting', () => {
+  expect(openTargetFor({ projectId: 3, kind: 'meeting', ticketId: null, sessionIds: [], meetingId: 5 })).toEqual({ projectId: 3, view: 'meeting', ticketId: null, sessionId: null, meetingId: 5 });
+});
