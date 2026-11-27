@@ -63,7 +63,7 @@ export async function createWorktree(repo: string, wt: string, branch: string, b
   const real = fs.existsSync(wt) ? fs.realpathSync(wt) : null;
   if (real && list.split('\n').some((l) => l === `worktree ${real}` || l === `worktree ${wt}`)) return;
   const branchExists = await ok(git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]));
-  await git(repo, branchExists ? ['worktree', 'add', '-q', wt, branch] : ['worktree', 'add', '-q', '-b', branch, wt, base]);
+  await git(repo, branchExists ? ['worktree', 'add', '-q', wt, branch] : ['worktree', 'add', '-q', '--no-track', '-b', branch, wt, base]);
 }
 
 /**

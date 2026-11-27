@@ -93,3 +93,20 @@ test('a second run_tests while one is going is refused', async () => {
   expect([one, two].filter((x) => x.startsWith('npm run test → exit 0'))).toHaveLength(1);
   expect([one, two].filter((x) => x.includes('a run is already going'))).toHaveLength(1);
 }, 30000);
+
+test('an app started before run_tests is running again after it, and the result says so', async () => {
+  const c = await crew();
+  const { a } = await c.twoDevs();
+  const t = c.store.getTicket(a.id)!;
+  c.store.updateProject(c.projectId, { devCommand: `node -e "require('http').createServer((q,s)=>s.end('x')).listen(Number(process.argv[1]))" $PORT` });
+  fs.writeFileSync(path.join(t.worktree!, 'package.json'), JSON.stringify({ scripts: { test: 'echo ok' } }));
+  const dev = c.store.listSessions(c.projectId).find((s) => s.ticketId === t.id && s.role === 'dev')!;
+  const ctx = { team: c.team, sessionId: dev.id, character: 'Amine', role: 'dev' as const, projectId: c.projectId, ticketId: t.id };
+  try {
+    expect(await handlers.start_app(ctx, {})).toMatch(/running at/);
+    const out = await handlers.run_tests(ctx, { script: 'test' });
+    expect(out).toMatch(/^npm run test → exit 0/);
+    expect(out).toContain(`started again at http://localhost:${t.port}`);
+    expect(await listening(t.port!)).toBe(true);
+  } finally { c.team.stopApp(ctx); }
+}, 60000);

@@ -98,7 +98,11 @@ describe('design check after review', () => {
     expect(opts.disallowedTools).toEqual(expect.arrayContaining(['Edit', 'Write']));
     expect(opts.systemPromptAppend).toContain('## Design brief (by Maya)\nArchived notes greyed out.');
     expect(opts.systemPromptAppend).toMatch(/## Screenshots of this round\n- .*r1-dev\/archive-list\.png/);
-    expect(opts.additionalDirectories).toEqual(expect.arrayContaining([expect.stringMatching(/r1-dev$/)]));
+    // The whole ticket's proof (every round, QA's too) is readable without asking the user.
+    const proof = path.join(c.home, 'evidence', String(c.projectId), String(t.id));
+    expect(opts.additionalDirectories).toEqual(expect.arrayContaining([proof]));
+    const review = c.opened.find((o: any) => o.opts.systemPromptAppend.includes('## Your role\nYou are the reviewer') || o.opts.additionalDirectories?.some((d: string) => d.endsWith('-review')))!;
+    expect(review.opts.additionalDirectories).toEqual(expect.arrayContaining([proof]));
     expect(await handlers.submit_design_check(ctxOf(c, d), { summary: 'Matches the brief.', findings: [{ severity: 'nit', text: 'Icon a bit small.' }] })).toMatch(/posted on the PR/);
     t = c.store.getTicket(t.id);
     expect(c.github.called('comment').at(-1)!.args[2]).toBe('🎨 Design check by Maya: ✅ approved\nMatches the brief.\n\n**Nit** — Icon a bit small.');
