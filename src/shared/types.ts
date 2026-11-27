@@ -261,6 +261,9 @@ export interface SwarmApi {
   /** Hybrid search over notes and this project's history. */
   memorySearch(projectId: number, query: string): Promise<RecallResult>;
   memoryUpdate(id: number, text: string): Promise<MemoryNote>;
+  /** Your Mac notification choices, by group (missing = the default). */
+  notifyGet(): Promise<Record<string, boolean>>;
+  notifySet(prefs: Record<string, boolean>): Promise<Record<string, boolean>>;
   /** A character's own notes (they follow them across projects). */
   memoryCharacter(name: string): Promise<MemoryNote[]>;
   /** A note you add for a character. */

@@ -249,6 +249,15 @@ export class Store {
     return r && toMessage(r);
   }
 
+  /** An app setting (JSON text), or null when never set. */
+  getSetting(key: string): string | null {
+    return (this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
   addInbox(i: { projectId: number; kind: InboxKind; sessionIds?: number[]; ticketId?: number | null; requestId?: string; text: string; options?: string[]; meetingId?: number | null }): InboxItem {
     const { lastInsertRowid } = this.db
       .prepare(

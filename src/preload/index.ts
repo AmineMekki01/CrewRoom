@@ -60,6 +60,8 @@ const api: SwarmApi = {
   memoryList: invoke('memoryList'),
   memorySearch: invoke('memorySearch'),
   memoryUpdate: invoke('memoryUpdate'),
+  notifyGet: invoke('notifyGet'),
+  notifySet: invoke('notifySet'),
   playbookGet: invoke('playbookGet'),
   playbookHistory: invoke('playbookHistory'),
   playbookUpdate: invoke('playbookUpdate'),
