@@ -8,6 +8,7 @@ import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
 import { covers, ruleFor, type RuleDraft } from './rules';
+import { isSecretPath, secretDenyRead, secretReadRules } from './secrets';
 import { IosRunner } from './simulator';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
@@ -1155,7 +1156,24 @@ export class Team extends EventEmitter implements TeamPort {
     return this.roster(projectId).map((r) => `- ${r.name}: ${r.ticket} (${r.status})`).join('\n');
   }
 
+  /** How a session runs, with secrets out of reach whatever its role (spec: never read secrets). */
   sessionSetup(s: Session): SessionSetup {
+    const setup = this.roleSetup(s);
+    const dirs = [...new Set([this.project(s.projectId).path, setup.cwd])];
+    const guard = setup.preCheck;
+    return {
+      ...setup,
+      ...(setup.sandbox ? { sandbox: { ...setup.sandbox, filesystem: { ...setup.sandbox.filesystem, denyRead: [...(setup.sandbox.filesystem?.denyRead ?? []), ...secretDenyRead(dirs)] } } } : {}),
+      disallowedTools: [...(setup.disallowedTools ?? []), ...secretReadRules()],
+      preCheck: (tool, input) => {
+        const file = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
+        if (tool !== 'Bash' && file && isSecretPath(file)) return `${file} holds secrets: agents never read or change it.`;
+        return guard?.(tool, input) ?? null;
+      },
+    };
+  }
+
+  private roleSetup(s: Session): SessionSetup {
     const p = this.project(s.projectId);
     const ch = this.characters().find((c) => c.name === s.character);
     if (!ch) throw new Error(`character not runnable: ${s.character}`);

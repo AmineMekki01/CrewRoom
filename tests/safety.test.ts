@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { crew } from './harness';
+import os from 'node:os';
+import { crew, git } from './harness';
 
 const proofOf = (c: any, ticketId: number) => path.join(c.home, 'evidence', String(c.projectId), String(ticketId));
 
@@ -76,8 +77,33 @@ describe('step 1: "Always for this project"', () => {
 
   test('a rule never covers secrets', async () => {
     const { ruleFor } = await import('../src/core/rules');
-    expect(ruleFor('Read', { file_path: path.join(require('node:os').homedir(), '.ssh/id_ed25519') })).toBeNull();
+    expect(ruleFor('Read', { file_path: path.join(os.homedir(), '.ssh/id_ed25519') })).toBeNull();
     expect(ruleFor('Read', { file_path: '/Volumes/backup/home/.aws/credentials' })).toBeNull();
     expect(ruleFor('Read', { file_path: '/Users/me/app/.env' })).toBeNull();
+  });
+});
+
+describe('step 2: secrets are never read', () => {
+  test("shell commands can't read credentials or the project's .env; the file tools refuse them too", async () => {
+    const c = await crew();
+    fs.writeFileSync(path.join(c.proj, '.env'), 'API_KEY=x');
+    fs.writeFileSync(path.join(c.proj, '.env.example'), 'API_KEY=');
+    git(c.proj, ['add', '.env.example']);
+    git(c.proj, ['commit', '-qm', 'example']);
+    const { a, amine } = await c.twoDevs();
+    const wt = c.store.getTicket(a.id)!.worktree!;
+    fs.writeFileSync(path.join(wt, '.env.local'), 'TOKEN=y');
+    const deny = amine.opts.sandbox!.filesystem!.denyRead!;
+    expect(deny).toEqual(expect.arrayContaining(['~/.ssh', '~/.aws', '~/.npmrc', '~/.config/gh', path.join(c.proj, '.env')]));
+    expect(amine.opts.disallowedTools).toEqual(expect.arrayContaining(['Read(**/.env)', 'Read(**/.env.local)', `Read(/${os.homedir()}/.ssh/**)`]));
+    expect(amine.opts.preCheck!('Read', { file_path: path.join(wt, '.env.local') })).toMatch(/secret/);
+    expect(amine.opts.preCheck!('Read', { file_path: path.join(wt, '.env.example') })).toBeNull();
+  });
+
+  test('the read-only roles and the reviewer are held to the same', async () => {
+    const c = await crew();
+    c.team.startPlan(c.projectId, 'Lea', 'x');
+    expect(c.opened.at(-1)!.opts.sandbox!.filesystem!.denyRead).toEqual(expect.arrayContaining(['~/.ssh', '~/.aws']));
+    expect(c.opened.at(-1)!.opts.disallowedTools).toEqual(expect.arrayContaining(['Read(**/.env)']));
   });
 });
