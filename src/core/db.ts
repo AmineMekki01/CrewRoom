@@ -110,6 +110,8 @@ export const migrations: string[] = [
      kind TEXT NOT NULL, value TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (project_id, kind, value));`,
   // Packages a change adds, as checked on npm at hand-in.
   `ALTER TABLE tickets ADD COLUMN packages TEXT;`,
+  // How much agents ask: careful | balanced | handsoff.
+  `ALTER TABLE projects ADD COLUMN safety TEXT NOT NULL DEFAULT 'balanced';`,
 ];
 
 export function openDb(file: string): Db {

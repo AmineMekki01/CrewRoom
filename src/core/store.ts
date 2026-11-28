@@ -7,7 +7,7 @@ type Row = Record<string, any>;
 
 const toProject = (r: Row): Project => ({
   id: r.id, path: r.path, name: r.name, createdAt: r.created_at, defaultBranch: r.default_branch, maxConcurrent: r.max_concurrent,
-  githubRepo: r.github_repo, devCommand: r.dev_command, testing: r.testing ?? 'web',
+  githubRepo: r.github_repo, devCommand: r.dev_command, testing: r.testing ?? 'web', safety: r.safety ?? 'balanced',
 });
 const toTicket = (r: Row): Ticket => ({
   id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
@@ -39,7 +39,7 @@ const toProposal = (r: Row): Proposal => ({
   id: r.id, projectId: r.project_id, question: r.question, lead: r.lead, features: JSON.parse(r.features),
   picked: r.picked ? JSON.parse(r.picked) : null, status: r.status, createdAt: r.created_at,
 });
-const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent', githubRepo: 'github_repo', devCommand: 'dev_command', testing: 'testing' } as const;
+const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent', githubRepo: 'github_repo', devCommand: 'dev_command', testing: 'testing', safety: 'safety' } as const;
 const toSession = (r: Row): Session => ({
   id: r.id,
   projectId: r.project_id,
@@ -101,7 +101,7 @@ export class Store {
     return (this.db.prepare('SELECT * FROM projects ORDER BY name').all() as Row[]).map(toProject);
   }
 
-  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand' | 'testing'>>): Project {
+  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand' | 'testing' | 'safety'>>): Project {
     for (const [k, v] of Object.entries(patch)) {
       this.db.prepare(`UPDATE projects SET ${projectColumns[k as keyof typeof projectColumns]} = ? WHERE id = ?`).run(v, id);
     }
@@ -226,6 +226,12 @@ export class Store {
 
   removeRule(id: number): void {
     this.db.prepare('DELETE FROM permission_rules WHERE id = ?').run(id);
+  }
+
+  /** Answered permission requests of a project's sessions, newest first. */
+  permissionAnswers(projectId: number, limit: number): { at: number; character: string; payload: string }[] {
+    return this.db.prepare(`SELECT e.ts AS at, s.character, e.payload FROM events e JOIN sessions s ON s.id = e.session_id
+      WHERE s.project_id = ? AND e.kind = 'permission' AND json_extract(e.payload, '$.decision') IS NOT NULL ORDER BY e.id DESC LIMIT ?`).all(projectId, limit) as { at: number; character: string; payload: string }[];
   }
 
   /** turn_done rows of a project's sessions (or of one account's), in order: what was spent (see cost.ts). */

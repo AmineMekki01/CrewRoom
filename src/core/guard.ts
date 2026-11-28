@@ -64,14 +64,14 @@ export function deniedGitCommand(command: string): string | null {
  * shared .git a commit or rebase on its own branch needs. The user's branches (every local branch outside swarm/),
  * the main checkout's HEAD and index, tags, packed refs, config and hooks are denied.
  */
-export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir: string; tmpDir: string; userBranches: string[]; noRefs?: boolean; agentCache?: string }): SandboxSettings {
+export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir: string; tmpDir: string; userBranches: string[]; noRefs?: boolean; agentCache?: string; /** Websites it may reach (default: package registries and known dev sites). */ hosts?: string[] }): SandboxSettings {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
     allowUnsandboxedCommands: false,
     // Package registries, plus Playwright's browser downloads (devs set up and run browser tests, spec §21).
     network: {
-      allowedDomains: [...PACKAGE_REGISTRIES, ...DEV_HOSTS],
+      allowedDomains: o.hosts ?? [...PACKAGE_REGISTRIES, ...DEV_HOSTS],
       allowLocalBinding: true,
     },
     filesystem: {

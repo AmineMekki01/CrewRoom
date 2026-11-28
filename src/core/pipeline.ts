@@ -408,7 +408,7 @@ export class Pipeline {
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
     if (t.size) parts.push(t.size.added + t.size.removed > LARGE_CHANGE ? `⚠ large change: ${sizeText(t.size)}` : sizeText(t.size));
     if (t.handin?.check?.trim()) parts.push(`check: ${t.handin.check.trim()}`);
-    const pkgs = packagesNote(t.packages);
+    const pkgs = packagesNote(t.packages, p.safety);
     if (pkgs) parts.push(pkgs);
     if (review && this.sameModel(t, review.by)) parts.push('⚠ reviewed on the same model as the dev: another provider would catch different mistakes');
     // Older verdicts stored plain strings.

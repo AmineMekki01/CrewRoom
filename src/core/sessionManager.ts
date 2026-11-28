@@ -324,12 +324,12 @@ export class SessionManager extends EventEmitter {
     this.setStatus(sessionId, 'idle');
   }
 
-  resolvePermission(requestId: string, decision: 'allow' | 'deny'): void {
+  resolvePermission(requestId: string, decision: 'allow' | 'deny', by?: 'rule' | 'level'): void {
     const p = this.pending.get(requestId);
     if (!p) return;
     this.pending.delete(requestId);
     const { toolName, input } = p.request;
-    this.record(p.sessionId, { kind: 'permission', requestId, toolName, input, decision });
+    this.record(p.sessionId, { kind: 'permission', requestId, toolName, input, decision, ...(by ? { by } : {}) });
     this.emit('permissionResolved', requestId);
     if (this.store.getSession(p.sessionId)?.status === 'waiting' && ![...this.pending.values()].some((x) => x.sessionId === p.sessionId)) {
       this.setStatus(p.sessionId, 'running');
