@@ -498,6 +498,10 @@ export class Team extends EventEmitter implements TeamPort {
     const t = this.ticket(ticketId);
     if (t.status === status) return t; // repeated call: nothing new to tell the user
     if (status === 'in_review') {
+      // A question the dev asked can change what it builds: review starts on the answered version, not before.
+      const asked = this.store.openInbox(t.projectId).find((i) => i.kind === 'question' && i.ticketId === t.id &&
+        i.sessionIds.some((id) => this.store.getSession(id)?.role === 'dev'));
+      if (asked) throw new Error("you're waiting for the user's answer to your question: finish what doesn't depend on it, then end your turn. The answer wakes you; hand in after it.");
       const p = this.project(t.projectId);
       if (!t.worktree || !p.defaultBranch) throw new Error('this ticket has no worktree');
       // Screenshots saved with a file name land in the worktree: move them to the proof folder before checking it's clean.
