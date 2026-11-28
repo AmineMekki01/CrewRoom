@@ -1,25 +1,25 @@
 import path from 'node:path';
 import type { Db } from './db';
 import { turnRows, type TurnRow } from './cost';
-import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../shared/types';
+import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../shared/types';
 
 type Row = Record<string, any>;
 
 const toProject = (r: Row): Project => ({
   id: r.id, path: r.path, name: r.name, createdAt: r.created_at, defaultBranch: r.default_branch, maxConcurrent: r.max_concurrent,
-  githubRepo: r.github_repo, devCommand: r.dev_command, testing: r.testing ?? 'web',
+  githubRepo: r.github_repo, devCommand: r.dev_command, testing: r.testing ?? 'web', safety: r.safety ?? 'balanced',
 });
 const toTicket = (r: Row): Ticket => ({
   id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
   worktree: r.worktree, port: r.port, issue: r.issue, pr: r.pr, reviewer: r.reviewer, qa: r.qa, failures: r.failures,
-  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', needsDesign: !!r.needs_design, needsNative: !!r.needs_native, designer: r.designer ?? null, designBrief: r.design_brief ?? null, touches: JSON.parse(r.touches ?? '[]'), size: r.size ? JSON.parse(r.size) : null, handin: r.handin ? JSON.parse(r.handin) : null, createdAt: r.created_at, updatedAt: r.updated_at,
+  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', needsDesign: !!r.needs_design, needsNative: !!r.needs_native, packages: r.packages ? JSON.parse(r.packages) : null, designer: r.designer ?? null, designBrief: r.design_brief ?? null, touches: JSON.parse(r.touches ?? '[]'), size: r.size ? JSON.parse(r.size) : null, handin: r.handin ? JSON.parse(r.handin) : null, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 const ticketColumns = {
   title: 'title', spec: 'spec', acceptance: 'acceptance', assignee: 'assignee', status: 'status', notes: 'notes',
   branch: 'branch', worktree: 'worktree', port: 'port', dependsOn: 'depends_on',
   issue: 'issue', pr: 'pr', reviewer: 'reviewer', qa: 'qa', failures: 'failures', verdicts: 'verdicts', round: 'round', appRound: 'app_round',
-  needsDesign: 'needs_design', needsNative: 'needs_native', designer: 'designer', designBrief: 'design_brief', touches: 'touches', size: 'size', handin: 'handin',
+  needsDesign: 'needs_design', needsNative: 'needs_native', packages: 'packages', designer: 'designer', designBrief: 'design_brief', touches: 'touches', size: 'size', handin: 'handin',
 } as const;
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
 const toMeeting = (r: Row): Meeting => ({
@@ -39,7 +39,7 @@ const toProposal = (r: Row): Proposal => ({
   id: r.id, projectId: r.project_id, question: r.question, lead: r.lead, features: JSON.parse(r.features),
   picked: r.picked ? JSON.parse(r.picked) : null, status: r.status, createdAt: r.created_at,
 });
-const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent', githubRepo: 'github_repo', devCommand: 'dev_command', testing: 'testing' } as const;
+const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent', githubRepo: 'github_repo', devCommand: 'dev_command', testing: 'testing', safety: 'safety' } as const;
 const toSession = (r: Row): Session => ({
   id: r.id,
   projectId: r.project_id,
@@ -81,6 +81,7 @@ export class Store {
   removeProject(id: number): void {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM chunks WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM permission_rules WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM meeting_messages WHERE meeting_id IN (SELECT id FROM meetings WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM meetings WHERE project_id = ?').run(id);
       this.db.prepare("DELETE FROM memory_notes WHERE project_id = ? AND scope = 'project'").run(id);
@@ -100,7 +101,7 @@ export class Store {
     return (this.db.prepare('SELECT * FROM projects ORDER BY name').all() as Row[]).map(toProject);
   }
 
-  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand' | 'testing'>>): Project {
+  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand' | 'testing' | 'safety'>>): Project {
     for (const [k, v] of Object.entries(patch)) {
       this.db.prepare(`UPDATE projects SET ${projectColumns[k as keyof typeof projectColumns]} = ? WHERE id = ?`).run(v, id);
     }
@@ -212,6 +213,25 @@ export class Store {
       .run(sessionId, ts, event.kind, JSON.stringify(event));
     this.touch(sessionId);
     return { id: Number(lastInsertRowid), sessionId, ts, event };
+  }
+
+  addRule(projectId: number, kind: PermissionRule['kind'], value: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO permission_rules (project_id, kind, value, created_at) VALUES (?, ?, ?, ?)').run(projectId, kind, value, Date.now());
+  }
+
+  listRules(projectId: number): PermissionRule[] {
+    return (this.db.prepare('SELECT * FROM permission_rules WHERE project_id = ? ORDER BY id').all(projectId) as Row[])
+      .map((r) => ({ id: r.id, projectId: r.project_id, kind: r.kind, value: r.value, createdAt: r.created_at }));
+  }
+
+  removeRule(id: number): void {
+    this.db.prepare('DELETE FROM permission_rules WHERE id = ?').run(id);
+  }
+
+  /** Answered permission requests of a project's sessions, newest first. */
+  permissionAnswers(projectId: number, limit: number): { at: number; character: string; payload: string }[] {
+    return this.db.prepare(`SELECT e.ts AS at, s.character, e.payload FROM events e JOIN sessions s ON s.id = e.session_id
+      WHERE s.project_id = ? AND e.kind = 'permission' AND json_extract(e.payload, '$.decision') IS NOT NULL ORDER BY e.id DESC LIMIT ?`).all(projectId, limit) as { at: number; character: string; payload: string }[];
   }
 
   /** turn_done rows of a project's sessions (or of one account's), in order: what was spent (see cost.ts). */

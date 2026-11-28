@@ -173,3 +173,12 @@ test("shell commands still ask when the user's own rules want a prompt, or their
   expect((await ex('Bash', { command: 'docker ps' }, { signal })).behavior).toBe('deny');
   expect(onPermission).toHaveBeenCalledTimes(2);
 });
+
+test("Crewroom's checks also run as a hook on every tool call, even ones Claude allows without asking (edits in acceptEdits)", async () => {
+  const { q } = make({ onPermission: vi.fn(async () => 'allow' as const), preCheck: (t, i) => (t === 'Edit' && String(i.file_path).startsWith('/proof/') ? 'read-only' : null) });
+  const hook = q.calls[0].options.hooks.PreToolUse[0].hooks[0];
+  const signal = new AbortController().signal;
+  expect(await hook({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: '/proof/r1-qa/x.png' } }, 't1', { signal }))
+    .toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'read-only' } });
+  expect(await hook({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: '/wt/a.js' } }, 't2', { signal })).toEqual({});
+});

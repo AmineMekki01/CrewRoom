@@ -66,7 +66,7 @@ test("a project's testing choice is saved; native testing is only for phone apps
 
 test('the lead marks tickets that need a phone check only when the project tests natively', async () => {
   const { buildSystemPrompt } = await import('../src/core/prompts');
-  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: null, testing: 'web' as const };
+  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: null, testing: 'web' as const, safety: 'balanced' as const };
   const ch = { name: 'Lea', roles: ['lead'], tool: 'claude-code', personality: 'Lea.' } as any;
   expect(buildSystemPrompt({ character: ch, role: 'lead', project, devs: ['Amine'], roster: [] })).not.toMatch(/needsNative/);
   const ios = buildSystemPrompt({ character: ch, role: 'lead', project: { ...project, testing: 'ios' }, devs: ['Amine'], roster: [] });
@@ -85,7 +85,7 @@ test("a ticket keeps the lead's phone-check mark, and the user can switch it off
 
 test('QA gets the phone guide only on a ticket with a phone check', async () => {
   const { buildSystemPrompt } = await import('../src/core/prompts');
-  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: 'x', testing: 'ios' as const };
+  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: 'x', testing: 'ios' as const, safety: 'balanced' as const };
   const ch = { name: 'Kai', roles: ['qa'], tool: 'codex', personality: 'Kai.' } as any;
   const ticket = { id: 9, title: 't', spec: 's', acceptance: ['a'], branch: 'b', port: 4100 } as any;
   expect(buildSystemPrompt({ character: ch, role: 'qa', project, ticket, devs: [], roster: [] })).not.toMatch(/start_native/);

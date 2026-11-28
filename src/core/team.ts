@@ -2,14 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
-import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
+import { GitLock, MergeConflictError, gitDirsSync, addedDiff, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
+import { deniedGitCommand, devSandbox, readOnlySandbox, reviewSandbox, toolGuard } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
+import { covers, ruleFor, type RuleDraft } from './rules';
+import { crewroomSecrets, isSecretPath, secretDenyRead, secretReadRules } from './secrets';
+import { scanDiff } from './secretScan';
+import { basePackages, checkPackages, newPackages, type FetchJson } from './deps';
 import { IosRunner } from './simulator';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
+import { packagesNote } from '../shared/review';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
 import { timeline, timelineText } from './timeline';
@@ -25,7 +30,11 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Testing, TicketSpend } from '../shared/types';
+import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend } from '../shared/types';
+import { DEV_HOSTS, PACKAGE_REGISTRIES } from './registries';
+
+/** Websites devs and QA reach without asking, by the project's level (Hands-off answers the rest itself). */
+const hostsFor = (safety: Safety) => (safety === 'careful' ? PACKAGE_REGISTRIES : [...PACKAGE_REGISTRIES, ...DEV_HOSTS]);
 import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
@@ -105,7 +114,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** How the crew works on each project, kept by the crew. */
   readonly playbook: Playbook;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number; /** The iPhone Simulator for QA's phone checks. */ ios?: IosRunner }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number; /** The iPhone Simulator for QA's phone checks. */ ios?: IosRunner; /** npm lookups for new packages (tests use a fake). */ npm?: FetchJson }) {
     super();
     this.ios = o.ios ?? new IosRunner({ home: o.home });
     this.github = o.github ?? ghCli();
@@ -155,9 +164,16 @@ export class Team extends EventEmitter implements TeamPort {
       const s = this.store.getSession(r.sessionId);
       if (!s) return;
       const i = (r.input ?? {}) as Record<string, unknown>;
-      const what = String(i.command ?? i.file_path ?? i.url ?? '').split('\n')[0].slice(0, 160);
-      this.addItem({ projectId: s.projectId, kind: 'permission', sessionIds: [s.id], ticketId: s.ticketId, requestId: r.requestId,
-        text: `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}` });
+      const rule = ruleFor(r.toolName, i);
+      // Covered by one of the user's "Always" answers: allowed without asking (the decision is in the session's log).
+      if (rule && this.store.listRules(s.projectId).some((x) => covers(x, rule))) { this.mgr.resolvePermission(r.requestId, 'allow', 'rule'); return; }
+      // Hands-off: any website is fine (secrets and files outside the project stay blocked by the sandbox).
+      if (rule?.kind === 'host' && (s.role === 'dev' || s.role === 'qa') && this.project(s.projectId).safety === 'handsoff') { this.mgr.resolvePermission(r.requestId, 'allow', 'level'); return; }
+      if (rule) this.askedRules.set(r.requestId, { projectId: s.projectId, rule });
+      const what = String(i.command ?? i.file_path ?? i.path ?? i.url ?? '').split('\n')[0].slice(0, 160);
+      const text = rule?.kind === 'host' ? `${s.character} wants to reach ${rule.value}` : `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}`;
+      this.addItem({ projectId: s.projectId, kind: 'permission', sessionIds: [s.id], ticketId: s.ticketId, requestId: r.requestId, text,
+        options: rule ? [`Always allow: ${rule.label}`] : undefined });
     });
     // The user wrote to a paused agent: that is their answer, so its stuck item is done.
     mgr.on('released', (sessionId: number) => {
@@ -165,7 +181,7 @@ export class Team extends EventEmitter implements TeamPort {
       this.stuckWatch.reset(sessionId);
       this.resolveWhere((i) => i.kind === 'stuck' && i.sessionIds.includes(sessionId));
     });
-    mgr.on('permissionResolved', (requestId: string) => this.resolveWhere((i) => i.requestId === requestId));
+    mgr.on('permissionResolved', (requestId: string) => { this.askedRules.delete(requestId); this.resolveWhere((i) => i.requestId === requestId); });
   }
 
   /** Open inbox items for a project, newest first. */
@@ -199,6 +215,46 @@ export class Team extends EventEmitter implements TeamPort {
     // A dev waits for its answer before handing in: tell it there won't be one.
     const s = item.kind === 'question' ? this.store.getSession(item.sessionIds[0]) : undefined;
     if (s) this.mgr.deliver(s.id, USER, "I didn't answer your question: go with the option you recommended, and say so in what you hand in.", { wake: true });
+  }
+
+  /** Requests waiting for the user that an "Always" answer could cover, by request id. */
+  private askedRules = new Map<string, { projectId: number; rule: RuleDraft }>();
+
+  /** "Always for this project": allow this request, keep the rule, and allow the waiting requests it covers. */
+  allowAlways(requestId: string): void {
+    const asked = this.askedRules.get(requestId);
+    if (!asked) { this.mgr.resolvePermission(requestId, 'allow'); return; }
+    this.store.addRule(asked.projectId, asked.rule.kind, asked.rule.value);
+    for (const [rid, x] of [...this.askedRules]) {
+      if (x.projectId !== asked.projectId || !covers(asked.rule, x.rule)) continue;
+      this.askedRules.delete(rid);
+      this.mgr.resolvePermission(rid, 'allow');
+    }
+  }
+
+  setSafety(projectId: number, safety: Safety): Project {
+    const project = this.store.updateProject(projectId, { safety });
+    this.emit('project', project);
+    return project;
+  }
+
+  /** The last answers to permission requests: what, who, and whether you, a rule or the level decided. */
+  recentDecisions(projectId: number, limit = 20): Decision[] {
+    return this.store.permissionAnswers(projectId, limit).map((r) => {
+      const e = JSON.parse(r.payload) as { toolName: string; input: Record<string, unknown>; decision: 'allow' | 'deny'; by?: 'rule' | 'level' };
+      const i = e.input ?? {};
+      const what = ruleFor(e.toolName, i)?.label ?? `${e.toolName}: ${String(i.command ?? i.file_path ?? i.path ?? i.url ?? '').split('\n')[0].slice(0, 120)}`;
+      const decision = e.decision === 'deny' ? 'denied by you' : e.by === 'rule' ? 'allowed by your rule' : e.by === 'level' ? 'allowed (Hands-off)' : 'allowed by you';
+      return { at: r.at, character: r.character, what, decision };
+    });
+  }
+
+  rules(projectId: number): PermissionRule[] {
+    return this.store.listRules(projectId);
+  }
+
+  removeRule(id: number): void {
+    this.store.removeRule(id);
   }
 
   /** Resume agents paused by the loop guard. */
@@ -542,10 +598,19 @@ export class Team extends EventEmitter implements TeamPort {
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
+      // Never push a secret: the change's added lines are scanned first (the value is never repeated, here or to the user).
+      const hits = scanDiff(await addedDiff(t.worktree, p.defaultBranch));
+      if (hits.length) {
+        const where = hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.kind})`).join(', ');
+        this.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id, sessionIds: [],
+          text: `${t.assignee}'s change on #${t.id} looks like it has a secret: ${where}. Nothing was pushed; ${t.assignee} was told to remove it.` });
+        throw new Error(`your change adds what looks like a secret: ${where}. Nothing was pushed. Remove it from the code and from your commits (read it from an environment variable or a .env file, which git ignores), then hand in again. If it's a harmless test value, add the comment "secret-scan: ignore" on that line.`);
+      }
       // Kept once the work is accepted for review (a refused hand-in leaves nothing behind).
       const keep = async () => {
         const size = await diffSize(t.worktree!, p.defaultBranch!).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
-        this.store.updateTicket(t.id, { size, ...(done ? { handin: done } : {}) });
+        const packages = await this.checkNewPackages(t, p).catch((e) => { console.error(`package check of #${t.id} failed:`, e); return null; });
+        this.store.updateTicket(t.id, { size, packages, ...(done ? { handin: done } : {}) });
       };
       if (p.githubRepo) {
         if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
@@ -567,7 +632,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.resolveTicketItems(ticketId);
     if (status === 'blocked') this.alertBlocked(updated);
     else this.addItem({ projectId: t.projectId, kind: 'review', sessionIds: s ? [s.id] : [], ticketId,
-      text: `#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.` });
+      text: [`#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.`, packagesNote(updated.packages, this.project(t.projectId).safety)].filter(Boolean).join(' · ') });
     void this.tick(t.projectId);
     return updated;
   }
@@ -1012,6 +1077,14 @@ export class Team extends EventEmitter implements TeamPort {
     return url;
   }
 
+  /** New packages in the change, looked up on npm (anything odd shows on Ready to merge). */
+  private async checkNewPackages(t: Ticket, p: Project): Promise<PackageCheck[] | null> {
+    const names = await newPackages(t.worktree!, p.defaultBranch!);
+    if (!names.length) return null;
+    const found = await checkPackages(names, await basePackages(t.worktree!, p.defaultBranch!), this.o.npm);
+    return found; // what's odd shows on Ready to merge, where the user decides
+  }
+
   /** Whether the caller gets the phone tools: QA, on a ticket marked for a phone check, in a project tested on iPhone. */
   nativeFor(ctx: ToolCtx): boolean {
     if (ctx.role !== 'qa' || ctx.ticketId == null) return false;
@@ -1044,6 +1117,20 @@ export class Team extends EventEmitter implements TeamPort {
 
   stopNative(ctx: ToolCtx): void {
     if (ctx.ticketId != null) this.ios.release(`${ctx.ticketId}-qa`);
+  }
+
+  /** What a read-only role runs with: its sandbox, its scratch folder and the guard for its tools. */
+  private readOnly(s: Session, p: Project, cwd: string) {
+    const tmpDir = path.join(this.o.home, 'tmp', String(p.id), `ro-${s.id}`);
+    fs.mkdirSync(tmpDir, { recursive: true });
+    return { sandbox: readOnlySandbox({ tmpDir, deny: [...new Set([cwd, p.path])] }), env: { TMPDIR: tmpDir }, preCheck: toolGuard() };
+  }
+
+  /** The ticket's proof folder (every round and role), created so agents can be given it to read. */
+  private proofRoot(t: Ticket): string {
+    const dir = path.dirname(evidenceDir(this.o.home, t, 'dev'));
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
   }
 
   /** Folders with a run_tests going (one at a time each). */
@@ -1112,7 +1199,30 @@ export class Team extends EventEmitter implements TeamPort {
     return this.roster(projectId).map((r) => `- ${r.name}: ${r.ticket} (${r.status})`).join('\n');
   }
 
+  /** How a session runs, with secrets out of reach whatever its role (spec: never read secrets). */
   sessionSetup(s: Session): SessionSetup {
+    const setup = this.roleSetup(s);
+    const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
+    // .env files in the project, this session's folder and the dev's worktree (a reviewer's or QA's copy is elsewhere).
+    const dirs = [...new Set([this.project(s.projectId).path, setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : [])])];
+    const own = crewroomSecrets(this.o.home);
+    const guard = setup.preCheck;
+    const fsRules = setup.sandbox?.filesystem;
+    return {
+      ...setup,
+      ...(setup.sandbox ? { sandbox: { ...setup.sandbox, filesystem: { ...fsRules,
+        denyRead: [...(fsRules?.denyRead ?? []), ...secretDenyRead(dirs, own)],
+        denyWrite: [...(fsRules?.denyWrite ?? []), ...(setup.readOnlyDirs ?? [])] } } } : {}),
+      disallowedTools: [...(setup.disallowedTools ?? []), ...secretReadRules(undefined, own)],
+      preCheck: (tool, input) => {
+        const file = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
+        if (tool !== 'Bash' && file && isSecretPath(file, undefined, own)) return `${file} holds secrets: agents never read or change it.`;
+        return guard?.(tool, input) ?? null;
+      },
+    };
+  }
+
+  private roleSetup(s: Session): SessionSetup {
     const p = this.project(s.projectId);
     const ch = this.characters().find((c) => c.name === s.character);
     if (!ch) throw new Error(`character not runnable: ${s.character}`);
@@ -1146,7 +1256,7 @@ export class Team extends EventEmitter implements TeamPort {
       const roleOf = (n: string) => this.characters().find((c) => c.name === n)?.roles.join(', ') ?? '';
       const meeting = `${m.title} (${m.kind}), hosted by ${m.host}. People: ${m.participants.map((n) => `${n} (${roleOf(n)})`).join(', ')}, and the user.`;
       return {
-        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers, ...this.readOnly(s, p, p.path),
         systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd, playbook: playbookToRead,
           chat: { work: timelineText(timeline(this.store, p.id, s.character)), runningNow: '', earlier: '' }, meeting, host: m.host === s.character }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
@@ -1160,7 +1270,7 @@ export class Team extends EventEmitter implements TeamPort {
         earlier: this.earlierChat(s),
       };
       return {
-        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers, ...this.readOnly(s, p, p.path),
         systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, playbook: playbookToRead, chat }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
       };
@@ -1173,11 +1283,11 @@ export class Team extends EventEmitter implements TeamPort {
       // The whole ticket's proof (every round and role) is readable: no question to the user per screenshot.
       const proof = ticket ? [path.dirname(evidenceDir(this.o.home, ticket, 'dev'))].filter((d) => fs.existsSync(d)) : [];
       return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt + seen, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        additionalDirectories: proof, codex: { sandboxMode: 'read-only', writable: [], crew } };
+        ...this.readOnly(s, p, s.cwd ?? p.path), additionalDirectories: proof, codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        codex: { sandboxMode: 'read-only', writable: [], crew } };
+        ...this.readOnly(s, p, p.path), codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'reviewer' && ticket?.worktree) {
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
@@ -1210,12 +1320,13 @@ export class Team extends EventEmitter implements TeamPort {
       const qaBrowser = this.browserTools(ticket, 'qa');
       const tmpDir = scratchFor(this.o.home, ticket, '-qa');
       fs.mkdirSync(tmpDir, { recursive: true });
+      const proofRoot = this.proofRoot(ticket);
       const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
       return {
         cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: this.agentCache() }),
-        additionalDirectories: [tmpDir],
-        preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
+        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: this.agentCache(), hosts: hostsFor(p.safety) }),
+        additionalDirectories: [tmpDir, proofRoot], readOnlyDirs: [proofRoot],
+        preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,
         env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...this.agentCacheEnv(), ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
         mcpServers: { ...mcpServers, ...qaBrowser?.mcpServers },
@@ -1227,6 +1338,7 @@ export class Team extends EventEmitter implements TeamPort {
       // A scratch folder outside the worktree, so quick checks never end up in the commit.
       const tmpDir = scratchDir!;
       fs.mkdirSync(tmpDir, { recursive: true });
+      const proofRoot = this.proofRoot(ticket);
       const devBrowser = p.githubRepo ? this.browserTools(ticket, 'dev') : null;
       const env: Record<string, string> = {
         PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...this.agentCacheEnv(), ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
@@ -1237,14 +1349,14 @@ export class Team extends EventEmitter implements TeamPort {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache() }),
+        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache(), hosts: hostsFor(p.safety) }),
         // On Codex: commits need the worktree's and the repo's git data; the git hooks still refuse other branches.
         // On Codex (no deny list, and the hooks trust an env var the agent controls): only what a commit on its own
         // branch writes. Never the repo's config, hooks, HEAD or the user's branches (review of 5b, C1).
         codex: { sandboxMode: 'workspace-write', crew, browser: devBrowser?.mcpServers.playwright,
           writable: [dirs.own, `${dirs.common}/objects`, `${dirs.common}/refs/heads/swarm`, `${dirs.common}/logs`, this.agentCache()] },
-        additionalDirectories: [tmpDir],
-        preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
+        additionalDirectories: [tmpDir, proofRoot], readOnlyDirs: [proofRoot],
+        preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,
         env,
         mcpServers: { ...mcpServers, ...devBrowser?.mcpServers },

@@ -1,4 +1,4 @@
-import { PACKAGE_REGISTRIES } from './registries';
+import { DEV_HOSTS, PACKAGE_REGISTRIES } from './registries';
 import type { SandboxSettings } from '@anthropic-ai/claude-agent-sdk';
 
 const GLOBAL_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
@@ -64,14 +64,14 @@ export function deniedGitCommand(command: string): string | null {
  * shared .git a commit or rebase on its own branch needs. The user's branches (every local branch outside swarm/),
  * the main checkout's HEAD and index, tags, packed refs, config and hooks are denied.
  */
-export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir: string; tmpDir: string; userBranches: string[]; noRefs?: boolean; agentCache?: string }): SandboxSettings {
+export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir: string; tmpDir: string; userBranches: string[]; noRefs?: boolean; agentCache?: string; /** Websites it may reach (default: package registries and known dev sites). */ hosts?: string[] }): SandboxSettings {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
     allowUnsandboxedCommands: false,
     // Package registries, plus Playwright's browser downloads (devs set up and run browser tests, spec §21).
     network: {
-      allowedDomains: [...PACKAGE_REGISTRIES, 'cdn.playwright.dev', 'playwright.download.prss.microsoft.com', 'playwright.azureedge.net'],
+      allowedDomains: o.hosts ?? [...PACKAGE_REGISTRIES, ...DEV_HOSTS],
       allowLocalBinding: true,
     },
     filesystem: {
@@ -111,5 +111,37 @@ export function reviewSandbox(o: { worktree: string; ownCopy: string; ownGitDir:
         `${o.gitDir}/packed-refs`, `${o.gitDir}/refs`, `${o.gitDir}/info`,
       ],
     },
+  };
+}
+
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+/**
+ * Why a file tool or shell line must not run, or null: git commands that touch others' refs (deniedGitCommand) and
+ * writes into folders the agent may only read (its ticket's proof).
+ */
+export function toolGuard(o: { readOnly?: string[] } = {}) {
+  return (tool: string, input: Record<string, unknown>): string | null => {
+    if (tool === 'Bash') return deniedGitCommand(String(input.command ?? ''));
+    const file = String(input.file_path ?? input.notebook_path ?? '');
+    if (WRITE_TOOLS.has(tool) && file && (o.readOnly ?? []).some((d) => file === d || file.startsWith(d + '/'))) {
+      return `${file} is read-only for you (the ticket's proof).`;
+    }
+    return null;
+  };
+}
+
+/**
+ * Sandbox for roles that only read (lead, designer, chats, meetings, helpers): their shell commands run without a
+ * question, can write only a scratch folder and can't reach the network. Claude Code makes the working folder
+ * writable on its own, so the project (the user's own checkout, or a ticket's worktree) is denied explicitly.
+ */
+export function readOnlySandbox(o: { tmpDir: string; deny: string[] }): SandboxSettings {
+  return {
+    enabled: true,
+    autoAllowBashIfSandboxed: true,
+    allowUnsandboxedCommands: false,
+    network: { allowedDomains: [] },
+    filesystem: { allowWrite: [o.tmpDir], denyWrite: o.deny },
   };
 }
