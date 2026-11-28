@@ -197,7 +197,7 @@ function setup(): SessionManager {
   const notifyPrefs = (): Record<string, boolean> => { try { return JSON.parse(store.getSetting('notifications') ?? '{}'); } catch { return {}; } };
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up', stuck: 'An agent looks stuck',
   };
   function notify(item: InboxItem): void {
     if (!shouldNotify(item.kind, notifyPrefs())) return; // your choice in Settings › General
