@@ -115,6 +115,10 @@ export function TicketPanel(p: {
                   <dt>How it was tested</dt><dd>{t.handin.howTested}</dd>
                   {t.handin.check && <><dt>What to check</dt><dd>{t.handin.check}</dd></>}
                   {!!t.handin.decisions?.length && <><dt>Decisions</dt><dd><ul>{t.handin.decisions.map((d, i) => <li key={i}>{d}</li>)}</ul></dd></>}
+                  {!!t.packages?.length && <><dt>New packages</dt><dd><ul>{t.packages.map((x) => (
+                    <li key={x.name} className={x.flags.length ? 'warn' : ''}>
+                      <code>{x.name}</code>{x.downloads != null ? ` · ${x.downloads.toLocaleString()} downloads a week` : ''}{x.flags.length ? ` · ⚠ ${x.flags.join(', ')}` : ''}{x.note ? ` · ${x.note}` : ''}
+                    </li>))}</ul></dd></>}
                 </dl>
               )}
             </div>
