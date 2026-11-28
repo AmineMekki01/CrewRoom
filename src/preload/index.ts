@@ -92,6 +92,8 @@ const api: SwarmApi = {
   dismiss: invoke('dismiss'),
   resume: invoke('resume'),
   ticketCosts: invoke('ticketCosts'),
+  setTesting: invoke('setTesting'),
+  nativeCheck: invoke('nativeCheck'),
   listMessages: invoke('listMessages'),
   userMessage: invoke('userMessage'),
   redirect: invoke('redirect'),

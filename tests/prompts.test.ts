@@ -2,7 +2,7 @@ import { buildSystemPrompt } from '../src/core/prompts';
 import type { Character, Project, Ticket } from '../src/shared/types';
 
 const ch = (name: string, roles = ['dev']): Character => ({ name, tool: 'claude-code', roles, personality: `${name} likes small diffs.`, file: '', unsupported: false });
-const project: Project = { id: 1, path: '/p/app', name: 'app', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: null };
+const project: Project = { id: 1, path: '/p/app', name: 'app', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: null, testing: 'web' };
 const ticket: Ticket = { origin: 'plan', needsDesign: false, designer: null, designBrief: null, touches: [], size: null, handin: null,
   id: 7, projectId: 1, title: 'Search', spec: 'Add search', acceptance: ['filters notes'], dependsOn: [], assignee: 'Amine',
   status: 'in_progress', notes: '', branch: 'swarm/7-search', worktree: '/w/7', port: 4100, createdAt: 0, updatedAt: 0,

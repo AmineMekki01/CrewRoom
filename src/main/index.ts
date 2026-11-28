@@ -1,3 +1,4 @@
+import { XCODE_STORE, checkNative, isMobileProject } from '../core/native';
 import { shouldNotify } from '../shared/notify';
 import { execFile } from 'node:child_process';
 import { isSignInPage, runSignIn, type SignInRun } from '../core/signIn';
@@ -33,7 +34,7 @@ import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
 import { localEmbedder } from '../core/embedder';
 import { haikuComplete } from '../core/noteWriter';
 import { Team } from '../core/team';
-import type { InboxItem } from '../shared/types';
+import type { InboxItem, Testing } from '../shared/types';
 import { gitState, installHooks } from '../core/git';
 import { claudeAccount } from '../core/account';
 import { spawnPty, writePty, resizePty, killPty, killAllPty } from './pty';
@@ -334,6 +335,8 @@ function setup(): SessionManager {
     dismiss: (itemId: number) => team.dismiss(itemId),
     resume: (itemId: number) => team.resume(itemId),
     ticketCosts: (projectId: number) => team.ticketCosts(projectId),
+    setTesting: (projectId: number, testing: Testing) => team.setTesting(projectId, testing),
+    nativeCheck: async (projectId: number) => ({ mobile: isMobileProject(store.getProject(projectId)!.path), ...(await checkNative()) }),
     listMessages: (projectId: number) => store.listMessages(projectId),
     startImprove: (i: { projectId: number; lead: string; helpers: string[]; question: string }) =>
       team.startImprove(i.projectId, i.lead, i.helpers, i.question).lead,
@@ -346,7 +349,7 @@ function setup(): SessionManager {
       mgr.send(sessionId, text);
     },
     retryTicket: (id: number, note?: string) => team.retryTicket(id, note),
-    openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url) || isSignInPage(url)) return shell.openExternal(url); },
+    openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url) || isSignInPage(url) || url === XCODE_STORE) return shell.openExternal(url); },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     overlaps: (projectId: number) => team.overlaps(projectId),
     listMeetings: (projectId: number) => store.listMeetings(projectId),
