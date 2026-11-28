@@ -3,13 +3,14 @@ import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
 import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from './evidence';
 import type { Team } from './team';
-import type { ConsoleError, Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
+import { LARGE_CHANGE, sizeText } from '../shared/review';
+import type { ConsoleError, CriterionCheck, Handin, Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
 
 /** What the dev reports when its work is ready for review. */
-export interface DevDone { what: string; howTested: string }
+export type DevDone = Handin;
 
 export interface VerdictFrom { sessionId: number; character: string; role: 'reviewer' | 'qa' }
 export interface Finding { severity: 'blocking' | 'should_fix' | 'nit'; file?: string; line?: number; text: string }
@@ -25,6 +26,8 @@ export interface VerdictInput {
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[];
   /** Spec §28: checks the acceptance criteria need that couldn't be run, even with run_tests, each with why. */
   unverified?: string[];
+  /** Reviewer: each acceptance criterion, met or not, with what proves it. An unmet one counts as blocking. */
+  criteria?: CriterionCheck[];
 }
 
 /** Spec §21 QA: verdict + count, one line of summary, failures with steps, passes, skipped, proof. */
@@ -42,6 +45,10 @@ export function qaBody(name: string, ok: boolean, summary: string, results: Scen
     ...(proofs.length ? ['', '**Proof**', proofMarkdown(proofs)] : []),
   ].join('\n');
 }
+
+/** Met and unverifiable criteria with their proof (unmet ones are already blocking findings). */
+const criteriaText = (c?: CriterionCheck[]) => (c?.some((x) => x.met !== false) ? `\n\n**Acceptance criteria**\n${c.filter((x) => x.met !== false).map((x) => `- ${x.met === true ? '✅' : '❔'} ${x.criterion} — ${x.proof}`).join('\n')}` : '');
+
 
 const unverifiedText = (u?: string[]) => (u?.length ? `\n\n**Couldn't verify**\n${u.map((x) => `- ${x}`).join('\n')}` : '');
 
@@ -138,12 +145,14 @@ export class Pipeline {
     const forDevErrors = errors.length ? `\nErrors in the app's console during QA:\n${consoleErrorLines(errors, from.character)}` : '';
     if (step === 'qa' && v.results) return this.qaVerdict(t, p, from, v, published, errors, errorsText, forDevErrors);
     const structured = step === 'review' && (v.summary != null || v.findings != null);
-    const findings = v.findings ?? [];
+    v = { ...v, unverified: [...(v.unverified ?? []), ...(v.criteria ?? []).filter((c) => c.met === 'unverified').map((c) => `${c.criterion}: ${c.proof}`)] };
+    const unmet = (v.criteria ?? []).filter((c) => c.met === false).map((c): Finding => ({ severity: 'blocking', text: `Not met: ${c.criterion} — ${c.proof}` }));
+    const findings = [...unmet, ...(v.findings ?? [])];
     const ok = structured ? !findings.some((f) => f.severity === 'blocking') : v.ok ?? true;
     const notes = structured ? v.summary ?? '' : v.notes ?? '';
     const postFailed = (e: unknown) => team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` });
     if (structured) {
-      const body = reviewBody(from.character, ok, notes, findings, v.questions) + unverifiedText(v.unverified) + (published.length ? `\n\n**Proof**\n${proofMarkdown(published)}` : '');
+      const body = reviewBody(from.character, ok, notes, findings, v.questions) + criteriaText(v.criteria) + unverifiedText(v.unverified) + (published.length ? `\n\n**Proof**\n${proofMarkdown(published)}` : '');
       const comments = findings.filter((f) => f.file && f.line).map((f) => ({ path: f.file!, line: f.line!, body: `**${SEVERITY[f.severity]}**: ${f.text}` }));
       // A line outside the diff makes GitHub reject the whole review (422): post the same text as a plain comment.
       await team.github.review(p.path, p.githubRepo!, t.pr!, { body, comments })
@@ -152,7 +161,7 @@ export class Pipeline {
       await team.github.comment(p.path, t.pr!, verdictComment(step, from.character, { ...v, ok, notes }) + unverifiedText(v.unverified) + errorsText).catch(postFailed);
     }
     const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published, unverified: v.unverified, ...(step === 'qa' ? { consoleErrors: errors } : {}),
-      ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}) };
+      ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}), ...(v.criteria?.length ? { criteria: v.criteria } : {}) };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
     if (!ok) {
@@ -252,6 +261,7 @@ export class Pipeline {
     const done = team.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
     team.emit('ticket', done);
     team.resolveTicketItems(t.id);
+    team.keepDecisions(t);
     void team.learnFrom(t.id);
     await this.teardown(t, p, async () => {
       const pulled = await pullFastForward(p.path, p.defaultBranch!).catch((e) => ({ updated: false, note: (e as Error).message }));
@@ -308,7 +318,7 @@ export class Pipeline {
     try {
       team.mgr.start({
         projectId: p.id, character: t.reviewer, role: 'reviewer', ticketId: t.id, cwd: wt,
-        title: `Review #${t.id} ${t.title}`, prompt: `Review PR #${t.pr} for ticket #${t.id}: ${t.title}`,
+        title: `Review #${t.id} ${t.title}`, prompt: `Review PR #${t.pr} for ticket #${t.id}: ${t.title}${sizeNote(t)}`,
       });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't start the reviewer ${t.reviewer}: ${(e as Error).message}`);
@@ -382,6 +392,14 @@ export class Pipeline {
       text: `${by} approved #${t.id} but couldn't verify: ${unverified.join('; ')}. Check it yourself before merging, or ask for it to be fixed.` });
   }
 
+  /** Whether the reviewer ran on the same tool and model as the ticket's dev (the same model tends to miss the same things). */
+  private sameModel(t: Ticket, reviewerName: string): boolean {
+    const sessions = this.team.store.listSessions(t.projectId).filter((s) => s.ticketId === t.id);
+    const dev = sessions.find((s) => s.role === 'dev');
+    const rev = [...sessions].reverse().find((s) => s.role === 'reviewer' && s.character === reviewerName);
+    return !!dev && !!rev && dev.provider === rev.provider && (dev.model ?? '') === (rev.model ?? '');
+  }
+
   private ready(t: Ticket, p: Project): Ticket {
     const { team } = this;
     const updated = team.store.updateTicket(t.id, { status: 'ready_to_merge' });
@@ -394,6 +412,9 @@ export class Pipeline {
     if (qa) parts.push(`QA by ${qa.by} ✅${scenarioText(qa.scenarios)}`);
     const unverified = [review, qa].flatMap((v) => (v?.unverified ?? []).map((u) => `${u} (${v!.by})`));
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
+    if (t.size) parts.push(t.size.added + t.size.removed > LARGE_CHANGE ? `⚠ large change: ${sizeText(t.size)}` : sizeText(t.size));
+    if (t.handin?.check?.trim()) parts.push(`check: ${t.handin.check.trim()}`);
+    if (review && this.sameModel(t, review.by)) parts.push('⚠ reviewed on the same model as the dev: another provider would catch different mistakes');
     // Older verdicts stored plain strings.
     const errs = (qa?.consoleErrors ?? []).map((e): ConsoleError => (typeof e === 'string' ? { errors: [e], after: [] } : e));
     if (errs.length) {
@@ -428,11 +449,22 @@ export class Pipeline {
   }
 }
 
+/** For the reviewer: how big the change is, and for a large one, the question whether it should have been split. */
+function sizeNote(t: Ticket): string {
+  if (!t.size) return '';
+  const n = t.size.added + t.size.removed;
+  return `\n\nThe change: ${sizeText(t.size)} (${n} changed lines, lockfiles aside).` +
+    (n > LARGE_CHANGE ? ` That's over ${LARGE_CHANGE}: say in your summary whether it should have been split, and into what.` : '');
+}
+
 /** Spec §21: What changed, How I tested, Proof, Acceptance criteria, Closes #issue. */
 function prBody(t: Ticket, done: DevDone, proofs: Proof[]): string {
   return [
     `## What changed\n${done.what.trim()}`,
+    ...(done.why?.trim() ? [`## Why\n${done.why.trim()}`] : []),
     `## How I tested\n${done.howTested.trim() || '(not described)'}`,
+    ...(done.check?.trim() ? [`## What to check\n${done.check.trim()}`] : []),
+    ...(done.decisions?.length ? [`## Decisions\n${done.decisions.map((d) => `- ${d}`).join('\n')}`] : []),
     ...(proofs.length ? [`## Proof\n${proofMarkdown(proofs)}`] : []),
     `## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}`,
     ...(t.issue ? [`Closes #${t.issue}`] : []),

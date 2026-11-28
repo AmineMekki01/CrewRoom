@@ -352,6 +352,7 @@ export function App() {
         <Board
           project={project} git={git} tickets={tickets} sessions={sessions} characters={characters} selected={ticketId} overlaps={overlaps}
           proposals={proposals} onOpenProposal={() => setView('proposal')}
+          inbox={inbox} onAnswer={(id, a) => attempt(() => swarm.answer(id, a))} onOpenSession={openSession}
           onSetupGit={setupGit}
           onNewPlan={() => setView('plan')}
           onApprove={() => attempt(() => swarm.approvePlan(project.id))}

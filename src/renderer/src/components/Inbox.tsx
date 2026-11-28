@@ -16,7 +16,7 @@ const KIND: Record<InboxItem['kind'], { label: string; icon: string; action: str
   meeting: { label: 'Meeting wrapped up', icon: 'meetings', action: 'See the outcome' },
 };
 
-function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (a: string) => void }) {
+export function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (a: string) => void }) {
   const [text, setText] = useState('');
   return (
     <div className="ibx-answer">

@@ -169,3 +169,17 @@ test('update_playbook records the change as the calling character; chats and mee
   expect(await handlers.update_playbook(ctx({ role: 'chat' }), { section: 'check', text: 'x', reason: 'r' })).toMatch(/^Error/);
   expect(await handlers.update_playbook(ctx({ role: 'meeting' }), { section: 'check', text: 'x', reason: 'r' })).toMatch(/^Error/);
 });
+
+test('a reviewer has to go through every acceptance criterion', async () => {
+  const { store, ctx, p } = setup() as any;
+  const [t] = store.createTickets(p.id, [{ key: 'a', title: 'A', spec: 's', acceptance: ['works', 'is fast'], dependsOn: [], assignee: 'Amine' }]);
+  expect(await handlers.submit_review(ctx({ role: 'reviewer', ticketId: t.id }), { summary: 'ok', findings: [] })).toMatch(/^Error: go through every acceptance criterion in criteria/);
+  expect(await handlers.submit_review(ctx({ role: 'reviewer', ticketId: t.id }), { summary: 'ok', findings: [], criteria: [{ criterion: 'works', met: true, proof: 'test' }] })).toMatch(/^Error: go through every acceptance criterion in criteria \(missing: is fast\)/);
+});
+
+test('criteria match however the reviewer writes them (checkbox, case, final period, numbering)', async () => {
+  const { store, ctx, p } = setup({ submitVerdict: async () => ({}) as any }) as any;
+  const [t] = store.createTickets(p.id, [{ key: 'a', title: 'A', spec: 's', acceptance: ['Works offline.', '`npm test` passes'], dependsOn: [], assignee: 'Amine' }]);
+  expect(await handlers.submit_review(ctx({ role: 'reviewer', ticketId: t.id }), { summary: 'ok', findings: [],
+    criteria: [{ criterion: '- [ ] works offline', met: true, proof: 'x' }, { criterion: '2. npm test passes', met: true, proof: 'y' }] })).not.toMatch(/^Error/);
+});

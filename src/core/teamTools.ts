@@ -1,7 +1,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
-import type { Character, Feature, MeetingOutcome, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../shared/types';
+import type { Character, CriterionCheck, Feature, Handin, MeetingOutcome, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../shared/types';
 import type { Finding, VerdictInput } from './pipeline';
 import { SECTIONS, type SectionId } from '../shared/playbook';
 
@@ -10,7 +10,7 @@ export interface TeamPort {
   store: Store;
   characters(): Character[];
   proposePlan(projectId: number, leadSessionId: number, drafts: TicketDraft[]): Ticket[];
-  setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, by: string, done?: { what: string; howTested: string }): Promise<Ticket>;
+  setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, by: string, done?: Handin): Promise<Ticket>;
   rosterText(projectId: number): string;
   sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message;
   readMessages(projectId: number, name: string): Message[];
@@ -65,6 +65,9 @@ export const shapes = {
     id: z.number(), status: z.enum(['in_review', 'blocked']), notes: z.string().optional().describe('For blocked: what is missing'),
     what: z.string().optional().describe('in_review: what changed, 1-3 short lines'),
     how_tested: z.string().optional().describe('in_review: how you tested it, 1-3 short lines'),
+    why: z.string().optional().describe('in_review: why it was needed, one line'),
+    check: z.string().optional().describe('in_review: what the user should look at themselves before merging, one line'),
+    decisions: z.array(z.string()).optional().describe('in_review: choices you made that others should know later, one line each'),
   },
   team_status: {},
   send_message: {
@@ -98,6 +101,8 @@ export const shapes = {
       steps: z.string().optional(), expected: z.string().optional(), actual: z.string().optional(),
     })).optional().describe('QA: every scenario of your test plan and its result (steps/expected/actual for failures)'),
     skipped: z.array(z.object({ name: z.string(), reason: z.string() })).optional().describe('QA: planned checks you did not run, and why'),
+    criteria: z.array(z.object({ criterion: z.string(), met: z.union([z.boolean(), z.literal('unverified')]).describe("'unverified' when you can't check it (e.g. something only QA's browser run shows): never false for that"), proof: z.string().describe('What shows it: a test, a command and its output, what you saw') }))
+      .optional().describe('Reviewer: every acceptance criterion of the ticket, met or not, with its proof'),
     unverified: z.array(z.string()).optional().describe('Checks the acceptance criteria need that you could not run, even with run_tests, each with why. Never count these as passed'),
     scenarios_passed: z.number().optional().describe('QA: scenarios that passed'),
     scenarios_total: z.number().optional().describe('QA: scenarios you ran'),
@@ -205,10 +210,10 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     const t = ctx.team.store.getTicket(id);
     return t && t.projectId === ctx.projectId ? ticketText(t) : `Error: no ticket #${id} in this project.`;
   },
-  async update_ticket(ctx, { id, status, notes, what, how_tested }: { id: number; status: 'in_review' | 'blocked'; notes?: string; what?: string; how_tested?: string }) {
+  async update_ticket(ctx, { id, status, notes, what, how_tested, why, check, decisions }: { id: number; status: 'in_review' | 'blocked'; notes?: string; what?: string; how_tested?: string; why?: string; check?: string; decisions?: string[] }) {
     if (ctx.ticketId !== id) return `Error: you can only update your own ticket${ctx.ticketId ? ` (#${ctx.ticketId})` : ''}.`;
     try {
-      const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested ? { what: what ?? '', howTested: how_tested ?? '' } : undefined);
+      const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested || why || check || decisions ? { what: what ?? '', howTested: how_tested ?? '', why, check, decisions } : undefined);
       return `Ticket #${t.id} is now ${t.status}.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
@@ -245,14 +250,20 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     verdict?: 'approved' | 'changes_needed'; notes?: string; scenarios_passed?: number; scenarios_total?: number;
     summary?: string; findings?: Finding[]; questions?: string[];
     scenarios?: { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }[]; skipped?: { name: string; reason: string }[];
-    unverified?: string[];
+    unverified?: string[]; criteria?: CriterionCheck[];
   }) {
     if (ctx.role !== 'reviewer' && ctx.role !== 'qa') return 'Error: only the reviewer or QA of a ticket can submit a review.';
+    const acceptance = ctx.role === 'reviewer' && ctx.ticketId != null ? ctx.team.store.getTicket(ctx.ticketId)?.acceptance ?? [] : [];
+    // Reviewers rephrase a little (a checkbox, numbering, case, a final period): compare the words only.
+    const norm = (x: string) => x.toLowerCase().replace(/^[\s\-*\d.)\[\]x]+/, '').replace(/[`*_"']/g, '').replace(/[.!;:,\s]+$/, '').replace(/\s+/g, ' ').trim();
+    const given = (a.criteria ?? []).map((c) => norm(c.criterion));
+    const missing = given.length >= acceptance.length ? [] : acceptance.filter((x) => !given.includes(norm(x)));
+    if (missing.length) return `Error: go through every acceptance criterion in criteria (missing: ${missing.join('; ')}), each met or not with its proof.`;
     const scenarios = a.scenarios_total != null ? { passed: a.scenarios_passed ?? 0, total: a.scenarios_total } : undefined;
     if (ctx.role === 'reviewer' && a.summary == null) return 'Error: give a one-line summary, and your findings (or an empty list).';
     try {
       await ctx.team.submitVerdict(ctx, ctx.role === 'reviewer'
-        ? { summary: a.summary, findings: a.findings ?? [], questions: a.questions, unverified: a.unverified }
+        ? { summary: a.summary, findings: a.findings ?? [], questions: a.questions, unverified: a.unverified, criteria: a.criteria }
         : a.scenarios
           ? { ok: a.verdict !== 'changes_needed', summary: a.summary ?? a.notes ?? '', results: a.scenarios, skipped: a.skipped, unverified: a.unverified }
           : { ok: a.verdict === 'approved', notes: a.notes ?? '', ...(scenarios ? { scenarios } : {}), unverified: a.unverified });

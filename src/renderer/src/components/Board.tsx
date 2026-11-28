@@ -1,8 +1,12 @@
-import type { Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
+import type { InboxItem, Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
+import { planInProgress } from '../planning';
+import { Answer } from './Inbox';
+import { Markdown } from './Markdown';
 import { Avatar } from './Avatar';
 import { Icon } from './Icon';
 import type { CrewStatus } from '../../../shared/crew';
 import { waitsFor } from '../../../shared/parallel';
+import { isLarge, sizeText } from '../../../shared/review';
 
 // Without GitHub, "in review" means waiting for the user's local merge.
 const LOCAL_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
@@ -57,6 +61,9 @@ export function Board(p: {
   onCharacter: (name: string) => void;
   proposals: Proposal[];
   onOpenProposal: () => void;
+  inbox: InboxItem[];
+  onAnswer: (id: number, answer: string) => void;
+  onOpenSession: (id: number) => void;
 }) {
   const planned = p.tickets.filter((t) => t.status === 'planned');
   const github = !!p.project.githubRepo;
@@ -94,6 +101,21 @@ export function Board(p: {
           <button className="primary" onClick={p.onSetupGit}>Set up git</button>
         </div>
       )}
+
+      {(() => {
+        const plan = planInProgress(p.sessions, p.tickets, p.inbox);
+        if (!plan) return null;
+        const what = plan.session.title.replace(/^Plan: /, '');
+        return (
+          <div className="callout plan">
+            <div className="grow">
+              <b>{plan.question ? `${plan.session.character} asks you something before planning “${what}”` : `${plan.session.character} is planning “${what}”…`}</b>
+              {plan.question && <><Markdown text={plan.question.text.replace(/^\S+ asks: /, '')} /><Answer item={plan.question} onAnswer={(a) => p.onAnswer(plan.question!.id, a)} /></>}
+            </div>
+            <button onClick={() => p.onOpenSession(plan.session.id)}>Open session</button>
+          </div>
+        );
+      })()}
 
       {p.proposals.map((x) => (
         <div key={x.id} className="callout plan">
@@ -142,6 +164,7 @@ export function Board(p: {
                       <Avatar name={t.assignee} />
                       <span>{t.assignee}</span>
                       <Verdicts t={t} />
+                      {t.size && t.status !== 'merged' && <span className={`note ${isLarge(t.size) ? 'warn' : ''}`} title={`${sizeText(t.size)}${isLarge(t.size) ? ': large, harder to review well' : ''}`}>+{t.size.added} −{t.size.removed}{isLarge(t.size) ? ' · large' : ''}</span>}
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
                       {t.status === 'approved' && !waitingOn.length && (() => {
                         const w = waitsFor(t, p.tickets);

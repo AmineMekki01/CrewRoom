@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
+import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { BUSY, waitsFor } from '../shared/parallel';
@@ -486,6 +486,13 @@ export class Team extends EventEmitter implements TeamPort {
     return project;
   }
 
+  /** A merged ticket's decisions (from the dev's hand-in) become project notes: the team and you can find them later. */
+  keepDecisions(t: Ticket): void {
+    for (const d of t.handin?.decisions ?? []) {
+      if (d.trim()) this.memory.addNote({ scope: 'project', projectId: t.projectId, kind: 'decision', text: d, ticketId: t.id, origin: 'agent', author: t.assignee });
+    }
+  }
+
   /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
   async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string, done?: DevDone): Promise<Ticket> {
     const t = this.ticket(ticketId);
@@ -500,6 +507,11 @@ export class Team extends EventEmitter implements TeamPort {
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
+      // Kept once the work is accepted for review (a refused hand-in leaves nothing behind).
+      const keep = async () => {
+        const size = await diffSize(t.worktree!, p.defaultBranch!).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
+        this.store.updateTicket(t.id, { size, ...(done ? { handin: done } : {}) });
+      };
       if (p.githubRepo) {
         if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
         // Spec §21: the dev proves it works, when proof is possible (an app command and a browser).
@@ -509,8 +521,10 @@ export class Team extends EventEmitter implements TeamPort {
             throw new Error('Attach proof: take at least one screenshot of the feature working with browser_take_screenshot (no filename); for UI changes also record a short video (browser_start_video / browser_stop_video).');
           }
         }
+        await keep();
         return this.pipeline.devDone(ticketId, done);
       }
+      await keep();
     }
     const updated = this.store.updateTicket(ticketId, { status, notes });
     this.emit('ticket', updated);
@@ -540,6 +554,7 @@ export class Team extends EventEmitter implements TeamPort {
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
       this.resolveTicketItems(t.id);
+      this.keepDecisions(t);
       void this.learnFrom(t.id);
       const s = this.store.sessionForTicket(t.id);
       try {
@@ -805,6 +820,7 @@ export class Team extends EventEmitter implements TeamPort {
       // The user's answers to questions are stored as their messages too.
       const userWords = this.store.listMessages(t.projectId).filter((m) => m.ticketId === t.id && m.from === USER).map((m) => m.text);
       const existing = [...this.memory.keywordNotes(`${t.title} ${t.spec}`, t.projectId, undefined, 20),
+        ...this.memory.listNotes({ projectId: t.projectId, ticketId: t.id }), // e.g. its decisions, kept at merge
         ...participants.flatMap((c) => this.memory.listNotes({ scope: 'character', character: c }).slice(0, 5))];
       const input: LearnInput = { projectId: t.projectId, ticket: t, userWords, participants, transcript,
         existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
@@ -959,8 +975,14 @@ export class Team extends EventEmitter implements TeamPort {
     const { key, cwd, port } = this.appFor(ctx);
     if (this.testing.has(key)) throw new Error('a run is already going in your folder; wait for its result.');
     this.testing.add(key);
+    // The tests need the port, so the app stops for the run; one that was running is started again after it.
+    const wasRunning = this.apps.running(key);
     try {
-      return await this.runTestsIn(ctx, key, cwd, port, script, installBrowsers);
+      const out = await this.runTestsIn(ctx, key, cwd, port, script, installBrowsers);
+      if (!wasRunning) return out;
+      const again = await this.startApp(ctx).then((url) => `Your app was stopped for the run and started again at ${url}.`,
+        (e) => `Your app was stopped for the run and didn't start again: ${(e as Error).message.split('\n')[0]} Call start_app.`);
+      return `${out}\n\n${again}`;
     } finally {
       this.testing.delete(key);
     }
@@ -1061,8 +1083,10 @@ export class Team extends EventEmitter implements TeamPort {
       const dirs = ticket?.status === 'in_design_check' ? (['dev', 'review'] as const).map((r) => evidenceDir(this.o.home, ticket, r)).filter((d) => fs.existsSync(d)) : [];
       const shots = dirs.flatMap((d) => listProof(d)).filter((x) => x.kind === 'image').map((x) => `- ${x.local}`);
       const seen = shots.length ? `\n\n## Screenshots of this round\n${shots.join('\n')}` : dirs.length || ticket?.status === 'in_design_check' ? '\n\n## Screenshots of this round\n(none: judge from the code and say what you could not see)' : '';
+      // The whole ticket's proof (every round and role) is readable: no question to the user per screenshot.
+      const proof = ticket ? [path.dirname(evidenceDir(this.o.home, ticket, 'dev'))].filter((d) => fs.existsSync(d)) : [];
       return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt + seen, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        additionalDirectories: dirs, codex: { sandboxMode: 'read-only', writable: [], crew } };
+        additionalDirectories: proof, codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
@@ -1071,6 +1095,8 @@ export class Team extends EventEmitter implements TeamPort {
     if (s.role === 'reviewer' && ticket?.worktree) {
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
       fs.mkdirSync(tmpDir, { recursive: true });
+      const proofDir = path.dirname(evidenceDir(this.o.home, ticket, 'review'));
+      fs.mkdirSync(proofDir, { recursive: true });
       const dev = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
       // A reviewer from before Stage 3.5 works in the dev's worktree: it resumes read-only (no copy of its own).
       const ownCopy = s.cwd && s.cwd !== ticket.worktree ? s.cwd : null;
@@ -1080,7 +1106,7 @@ export class Team extends EventEmitter implements TeamPort {
         cwd: ownCopy ?? ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
         sandbox: reviewSandbox({ worktree: ticket.worktree, ownCopy: ownCopy ?? tmpDir, ownGitDir: own?.own ?? tmpDir, tmpDir,
           gitDir: dev.common, devGitDir: dev.own, agentCache: this.agentCache() }),
-        additionalDirectories: [tmpDir],
+        additionalDirectories: [tmpDir, proofDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         // A branch that never exists: the hooks then refuse every ref change from this session.
         env: {
@@ -1274,7 +1300,15 @@ export class Team extends EventEmitter implements TeamPort {
     const branch = `swarm/${t.id}-${slug(t.title)}`;
     const worktree = path.join(this.o.home, 'worktrees', String(p.id), String(t.id));
     try {
-      await this.lock(p.id).run(() => createWorktree(p.path, worktree, branch, p.defaultBranch!));
+      await this.lock(p.id).run(async () => {
+        // On GitHub, start from what is merged there: the project folder's main can be behind (pulled late, or not at all).
+        let base = p.defaultBranch!;
+        if (p.githubRepo) {
+          await fetchBranch(p.path, base).then(() => { base = `origin/${base}`; },
+            (e) => console.error(`#${t.id} starts from the local ${base}: fetching it failed:`, (e as Error).message));
+        }
+        await createWorktree(p.path, worktree, branch, base);
+      });
     } catch (e) {
       this.blockTicket(t.id, `Could not create the worktree: ${(e as Error).message}`);
       return;
