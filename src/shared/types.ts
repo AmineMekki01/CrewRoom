@@ -12,7 +12,17 @@ export type SwarmEvent =
   | { kind: 'note'; text: string }
   | { kind: 'error'; text: string };
 
-export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null }
+/** How QA tests a project: the web build only, or also natively on an iPhone simulator or an Android device. */
+export type Testing = 'web' | 'ios' | 'android';
+export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null; testing: Testing }
+/** Something missing for native testing, and how to get it. */
+export interface NativeFix { what: string; how: string; command?: string; link?: string }
+/** What this Mac has for native testing (Crewroom checks it itself). */
+export interface NativeCheck {
+  maestro: string | null;
+  ios: { ready: boolean; developerDir: string | null; simulator: { name: string; udid: string } | null; missing: NativeFix[] };
+  android: { ready: boolean; device: string | null; missing: NativeFix[] };
+}
 
 export type TicketStatus =
   | 'planned' | 'approved' | 'in_design' | 'in_progress' | 'changes_needed' | 'in_review' | 'in_design_check' | 'in_qa' | 'ready_to_merge' | 'merged' | 'blocked';
@@ -300,6 +310,8 @@ export interface SwarmApi {
   dismiss(itemId: number): Promise<void>;
   resume(itemId: number): Promise<void>;
   ticketCosts(projectId: number): Promise<Record<number, TicketSpend>>;
+  setTesting(projectId: number, testing: Testing): Promise<Project>;
+  nativeCheck(projectId: number): Promise<NativeCheck & { mobile: boolean }>;
   listMessages(projectId: number): Promise<Message[]>;
   /** The user messages an agent from the team chat. */
   userMessage(i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect'; target?: { sessionId: number } }): Promise<Message>;

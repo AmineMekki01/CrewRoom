@@ -6,6 +6,7 @@ import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree,
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
+import { isMobileProject } from './native';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
 import { Memory } from './memory';
@@ -23,7 +24,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { TicketSpend } from '../shared/types';
+import type { Testing, TicketSpend } from '../shared/types';
 import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
@@ -494,6 +495,15 @@ export class Team extends EventEmitter implements TeamPort {
     this.store.deleteTicket(id);
     for (const o of this.store.listTickets(t.projectId)) this.emit('ticket', o);
     this.emit('ticketDeleted', id);
+  }
+
+  /** How QA tests the project: the web build, or also natively (phone apps only). */
+  setTesting(projectId: number, testing: Testing): Project {
+    const p = this.project(projectId);
+    if (testing !== 'web' && !isMobileProject(p.path)) throw new Error('Native testing is only for phone apps (React Native or Expo).');
+    const project = this.store.updateProject(projectId, { testing });
+    this.emit('project', project);
+    return project;
   }
 
   setMaxConcurrent(projectId: number, n: number): Project {

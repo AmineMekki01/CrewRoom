@@ -1,6 +1,6 @@
 import { usdText } from '../../../shared/spend';
 import { useEffect, useState } from 'react';
-import type { Account, Character, ModelChoice, Project, Provider, Usage } from '../../../shared/types';
+import type { Account, Character, ModelChoice, NativeCheck, NativeFix, Project, Provider, Testing, Usage } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
 import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
@@ -354,6 +354,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                     <button onClick={() => onSetMax(p.id, p.maxConcurrent + 1)} disabled={p.maxConcurrent >= 8} aria-label="More">+</button>
                   </span>
                 </div>
+                <TestingSetting project={p} />
                 <PlaybookView projectId={p.id} />
               </div>
             ))}
@@ -361,6 +362,52 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
           </>
         )}
         {section === 'accounts' && (<><h2>Accounts</h2><AccountsTab accounts={accounts} onLogin={onLogin} /></>)}
+      </div>
+    </div>
+  );
+}
+
+const TESTING: { id: Testing; label: string; hint: string }[] = [
+  { id: 'web', label: 'Web only', hint: 'The web build at phone size. Fast, works everywhere.' },
+  { id: 'ios', label: 'Web + iPhone', hint: 'Also in the iPhone Simulator, for tickets the lead marks as needing a phone check.' },
+  { id: 'android', label: 'Web + Android', hint: 'Also on an Android phone or emulator, for tickets the lead marks as needing a phone check.' },
+];
+
+/** How QA tests a phone app, and what this Mac has for it (checked by Crewroom, no tokens). Hidden for other apps. */
+function TestingSetting({ project }: { project: Project }) {
+  const [check, setCheck] = useState<(NativeCheck & { mobile: boolean }) | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => swarm.nativeCheck(project.id).then(setCheck).catch((e) => setError(message(e)));
+  useEffect(() => { void load(); }, [project.id]);
+  if (!check?.mobile) return null;
+  const ready = (t: Testing) => t === 'web' || check[t].ready;
+  const fix = (f: NativeFix) => (
+    <li key={f.what}>
+      <b>✗ {f.what}</b> <span className="note">{f.how}</span>
+      {f.command && <div className="fix-command"><code>{f.command}</code><button onClick={() => void navigator.clipboard.writeText(f.command!)}>Copy</button></div>}
+      {f.link && <button className="linkish" onClick={() => swarm.openExternal(f.link!)}>Open in the App Store</button>}
+    </li>
+  );
+  return (
+    <div className="setting-row testing">
+      <div className="grow">
+        <b>How QA tests the app</b>
+        <div className="note">{TESTING.find((t) => t.id === project.testing)!.hint}</div>
+        <div className="segmented" role="group" aria-label="How QA tests the app">
+          {TESTING.map((t) => (
+            <button key={t.id} className={project.testing === t.id ? 'on' : ''} aria-pressed={project.testing === t.id} disabled={!ready(t.id) && project.testing !== t.id}
+              title={ready(t.id) ? t.hint : 'Install what is missing below first'}
+              onClick={() => swarm.setTesting(project.id, t.id).catch((e) => setError(message(e)))}>{t.label}</button>
+          ))}
+        </div>
+        {error && <div className="callout small bad" role="alert">{error}</div>}
+        <ul className="native-check" aria-label="What this Mac has">
+          <li><b>{check.ios.ready ? '✓' : '·'} iPhone</b> <span className="note">{check.ios.ready ? `${check.ios.simulator!.name} simulator with Xcode, and Maestro` : 'Needs:'}</span></li>
+          {check.ios.missing.map(fix)}
+          <li><b>{check.android.ready ? '✓' : '·'} Android</b> <span className="note">{check.android.ready ? `device ${check.android.device}, and Maestro` : 'Needs:'}</span></li>
+          {check.android.missing.filter((f) => f.what !== 'Maestro' || check.ios.ready).map(fix)}
+        </ul>
+        <button className="linkish" onClick={() => void load()}>Check again</button>
       </div>
     </div>
   );
