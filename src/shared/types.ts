@@ -258,7 +258,7 @@ export interface SwarmApi {
   addApiKey(key: string): Promise<Account>;
   /** The login tab is done: closes it and reads the account's email, plan and usage. */
   loginDone(accountId: number, ptyId: string): Promise<void>;
-  updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string }): Promise<Account>;
+  updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string; dailyUsd?: number | null }): Promise<Account>;
   /** Asks, then stops using an account (not the terminal login). */
   removeAccount(id: number): Promise<void>;
   refreshAccounts(): Promise<void>;
@@ -358,6 +358,10 @@ export interface Account {
   retired?: boolean;
   /** Billed per use with an API key instead of a subscription login (no usage limits to poll). */
   apiKey?: boolean;
+  /** For an API-key account: at most this many $ a day (null = no limit). */
+  dailyUsd?: number | null;
+  /** For an API-key account: $ spent today, at the time it was read. */
+  spentToday?: number;
 }
 /** What one person spent on a ticket: $ at API prices (tokensOnly: the tool reports tokens, not $). */
 export interface PersonSpend { character: string; role: string; usd: number; inputTokens: number; outputTokens: number; tokensOnly: boolean }

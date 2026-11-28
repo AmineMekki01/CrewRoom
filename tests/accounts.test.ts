@@ -267,3 +267,20 @@ test('opencodeSignedIn reads `opencode auth list`: each integration once, with i
   expect(opencodeSignedIn('No authenticated integrations')).toBeNull();
   expect(opencodeSignedIn('')).toBeNull();
 });
+
+test("an API-key account with a daily $ limit stops taking new work once today's spend reaches it", () => {
+  const { accounts, db } = accountsSetup();
+  const a = accounts.addApiKey('claude-code', 'sealed', 'sk-ant-api03-abcdWXYZ');
+  db.prepare("INSERT INTO projects (id, path, name, created_at) VALUES (1, '/p', 'p', 0)").run();
+  db.prepare("INSERT INTO sessions (id, project_id, character, provider, status, title, created_at, updated_at, account_id) VALUES (1, 1, 'Nora', 'claude-code', 'idle', 'x', 0, 0, ?)").run(a.id);
+  const turn = (ts: number, costUsd: number) => db.prepare("INSERT INTO events (session_id, ts, kind, payload) VALUES (1, ?, 'turn_done', ?)").run(ts, JSON.stringify({ kind: 'turn_done', costUsd, inputTokens: 0, outputTokens: 0 }));
+  turn(Date.now() - 2 * 86400_000, 3); // two days ago: not today
+  turn(Date.now(), 4.5); // $1.50 more today
+  expect(accounts.spentToday(a.id)).toBeCloseTo(1.5);
+  expect(accounts.update(a.id, { dailyUsd: 2 }).dailyUsd).toBe(2);
+  expect(accounts.usable(a.id)).toBe(true);
+  turn(Date.now(), 5); // $2.00 today
+  expect(accounts.usable(a.id)).toBe(false);
+  expect(accounts.update(a.id, { dailyUsd: null }).dailyUsd).toBeNull();
+  expect(accounts.usable(a.id)).toBe(true);
+});

@@ -361,7 +361,7 @@ function setup(): SessionManager {
         .map((s) => ({ sessionId: s.id, title: s.title, role: s.role })),
     }),
     characterChat: (projectId: number, name: string, create = true) => (create ? team.chatFor(projectId, name) : team.chatFor(projectId, name, { create: false })),
-    listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id), notice: accounts.notice(a.id) })),
+    listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id), notice: accounts.notice(a.id), ...(a.apiKey ? { spentToday: accounts.spentToday(a.id) } : {}) })),
     listModels: async () => {
       // Each tool's own list, read once per run: Claude Code's picker (no tokens) and Codex's model cache.
       const own = accounts.list('claude-code').find((a) => a.configDir && a.email);
@@ -403,7 +403,7 @@ function setup(): SessionManager {
       await accounts.refreshInfo(accountId);
       await accounts.refresh(accountId);
     },
-    updateAccount: (id: number, patch: { cap?: number; enabled?: boolean; label?: string }) => accounts.update(id, patch),
+    updateAccount: (id: number, patch: { cap?: number; enabled?: boolean; label?: string; dailyUsd?: number | null }) => accounts.update(id, patch),
     removeAccount: async (id: number) => {
       const a = accounts.get(id);
       if (a && await confirm(`Remove ${a.label}?`, 'Agents stop using it. Its login folder stays on disk.', 'Remove')) accounts.remove(id);

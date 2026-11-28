@@ -1,3 +1,5 @@
+import type { Db } from './db';
+
 export interface Turn { ts: number; costUsd: number; inputTokens: number; outputTokens: number }
 export interface Spend { usd: number; inputTokens: number; outputTokens: number }
 
@@ -22,7 +24,7 @@ export function addTurns(turns: Turn[], since = 0): Spend {
 }
 
 /** Each session's turns, from rows of (session_id, ts, payload) for turn_done events in id order. */
-export function turnsBySession(rows: { session_id: number; ts: number; payload: string }[]): Map<number, Turn[]> {
+export function turnsBySession(rows: TurnRow[]): Map<number, Turn[]> {
   const out = new Map<number, Turn[]>();
   for (const r of rows) {
     const e = JSON.parse(r.payload);
@@ -31,4 +33,15 @@ export function turnsBySession(rows: { session_id: number; ts: number; payload: 
     out.set(r.session_id, list);
   }
   return out;
+}
+
+export type TurnRow = { session_id: number; ts: number; payload: string };
+
+/** turn_done rows of a project's sessions (or of one account's), in order. */
+export function turnRows(db: Db, o: { projectId?: number; accountId?: number; since?: number }): TurnRow[] {
+  const where = o.projectId != null ? 's.project_id = ?' : 's.account_id = ?';
+  // A session counts for `since` when it did anything after it; its earlier turns are needed to measure the first one.
+  return db.prepare(`SELECT e.session_id, e.ts, e.payload FROM events e JOIN sessions s ON s.id = e.session_id
+    WHERE ${where} AND e.kind = 'turn_done' AND e.session_id IN (SELECT session_id FROM events WHERE kind = 'turn_done' AND ts >= ?)
+    ORDER BY e.id`).all(o.projectId ?? o.accountId, o.since ?? 0) as TurnRow[];
 }
