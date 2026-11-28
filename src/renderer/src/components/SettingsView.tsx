@@ -203,10 +203,15 @@ function AccountRowView({ a, onError, signIn: s }: { a: AccountRow; onError: (m:
       </div>
       {a.notice && <div className="callout small bad" role="alert">{a.notice}</div>}
       {s && <SignInPanel a={a} s={s} />}
-      {a.apiKey ? (
+      {a.apiKey && a.provider === 'codex' ? (
+        <div className="account-foot">
+          <span className="note">Billed per use with your API key. Codex doesn't report what it costs, so there is no daily $ limit for it.</span>
+          {a.configDir != null && <button className="danger-link" onClick={() => swarm.removeAccount(a.id).catch((e) => onError(message(e)))}>Remove</button>}
+        </div>
+      ) : a.apiKey ? (
         <div className="account-foot">
           <span className="note">Billed per use. Today: {usdText(a.spentToday ?? 0)}{a.dailyUsd != null ? ` of ${usdText(a.dailyUsd)}` : ''}</span>
-          <label>Daily limit $ <input type="number" min={0} step={1} placeholder="none" defaultValue={a.dailyUsd ?? ''} key={a.dailyUsd ?? 'none'} aria-label="Daily limit in dollars"
+          <label>Daily limit $ <input type="number" min={0} step="any" placeholder="none" defaultValue={a.dailyUsd ?? ''} key={a.dailyUsd ?? 'none'} aria-label="Daily limit in dollars"
             onBlur={(e) => { const v = e.target.value.trim(); const n = v === '' ? null : Number(v); if (n !== (a.dailyUsd ?? null)) void swarm.updateAccount(a.id, { dailyUsd: n }); }} /></label>
           <span className="note">At the limit, no new work starts on this account until tomorrow; running work finishes its turn.</span>
           {a.configDir != null && <button className="danger-link" onClick={() => swarm.removeAccount(a.id).catch((e) => onError(message(e)))}>Remove</button>}

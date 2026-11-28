@@ -319,9 +319,21 @@ export class Accounts {
 
   /** $ the account's sessions spent since midnight (local time), at API prices. */
   spentToday(id: number): number {
+    // Asked before every turn: read again at most every 15 s.
+    const hit = this.spent.get(id);
+    if (hit && Date.now() - hit.at < 15_000) return hit.usd;
     const since = new Date().setHours(0, 0, 0, 0);
-    const total = [...turnsBySession(turnRows(this.db, { accountId: id, since })).values()].reduce((n, t) => n + addTurns(t, since).usd, 0);
-    return Math.round(total * 1e4) / 1e4;
+    const total = [...turnsBySession(turnRows(this.db, { accountId: id, since })).values()]
+      .reduce((n, t) => n + addTurns(t, since, (x) => x.accountId === id).usd, 0);
+    const usd = Math.round(total * 1e4) / 1e4;
+    this.spent.set(id, { at: Date.now(), usd });
+    return usd;
+  }
+  private spent = new Map<number, { at: number; usd: number }>();
+
+  /** A turn on the account ended: its spend is read again next time. */
+  spendChanged(id: number): void {
+    this.spent.delete(id);
   }
 
   /** The accounts in use (retired terminal logins left out). */
@@ -405,7 +417,8 @@ export class Accounts {
     const a = this.get(id);
     if (!a) throw new Error(`no account ${id}`);
     if (patch.dailyUsd !== undefined) {
-      const v = patch.dailyUsd == null || !(patch.dailyUsd > 0) ? null : Math.round(patch.dailyUsd * 100) / 100;
+      // 0 is a real limit (no new work on the account); empty is none.
+      const v = patch.dailyUsd == null || !(patch.dailyUsd >= 0) ? null : Math.round(patch.dailyUsd * 100) / 100;
       this.db.prepare('UPDATE accounts SET daily_usd = ? WHERE id = ?').run(v, id);
     }
     this.db.prepare('UPDATE accounts SET cap = ?, enabled = ?, label = ?, email = ?, plan = ? WHERE id = ?').run(

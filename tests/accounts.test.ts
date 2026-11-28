@@ -280,7 +280,27 @@ test("an API-key account with a daily $ limit stops taking new work once today's
   expect(accounts.update(a.id, { dailyUsd: 2 }).dailyUsd).toBe(2);
   expect(accounts.usable(a.id)).toBe(true);
   turn(Date.now(), 5); // $2.00 today
+  accounts.spendChanged(a.id); // as the session manager does when a turn ends
   expect(accounts.usable(a.id)).toBe(false);
   expect(accounts.update(a.id, { dailyUsd: null }).dailyUsd).toBeNull();
   expect(accounts.usable(a.id)).toBe(true);
+});
+
+test("a turn counts for the account that ran it, even after its session moved to another account", () => {
+  const { accounts, db } = accountsSetup();
+  const key = accounts.addApiKey('claude-code', 'sealed', 'sk-ant-api03-abcdWXYZ');
+  db.prepare("INSERT INTO projects (id, path, name, created_at) VALUES (1, '/p', 'p', 0)").run();
+  db.prepare("INSERT INTO sessions (id, project_id, character, provider, status, title, created_at, updated_at, account_id) VALUES (1, 1, 'Nora', 'claude-code', 'idle', 'x', 0, 0, ?)").run(key.id);
+  const turn = (costUsd: number, accountId: number) => db.prepare("INSERT INTO events (session_id, ts, kind, payload) VALUES (1, ?, 'turn_done', ?)").run(Date.now(), JSON.stringify({ kind: 'turn_done', costUsd, inputTokens: 0, outputTokens: 0, accountId }));
+  turn(1, key.id);
+  turn(3, 999); // after a move to a subscription account: not the key's spend
+  expect(accounts.spentToday(key.id)).toBeCloseTo(1);
+});
+
+test('a daily limit of 0 means no new work on the account; an empty box means no limit', () => {
+  const { accounts } = accountsSetup();
+  const a = accounts.addApiKey('claude-code', 'sealed', 'sk-ant-api03-abcdWXYZ');
+  expect(accounts.update(a.id, { dailyUsd: 0 }).dailyUsd).toBe(0);
+  expect(accounts.usable(a.id)).toBe(false);
+  expect(accounts.update(a.id, { dailyUsd: null }).dailyUsd).toBeNull();
 });

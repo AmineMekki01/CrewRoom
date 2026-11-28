@@ -155,6 +155,12 @@ export class Team extends EventEmitter implements TeamPort {
       this.addItem({ projectId: s.projectId, kind: 'permission', sessionIds: [s.id], ticketId: s.ticketId, requestId: r.requestId,
         text: `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}` });
     });
+    // The user wrote to a paused agent: that is their answer, so its stuck item is done.
+    mgr.on('released', (sessionId: number) => {
+      this.stuck.delete(sessionId);
+      this.stuckWatch.reset(sessionId);
+      this.resolveWhere((i) => i.kind === 'stuck' && i.sessionIds.includes(sessionId));
+    });
     mgr.on('permissionResolved', (requestId: string) => this.resolveWhere((i) => i.requestId === requestId));
   }
 
@@ -184,7 +190,11 @@ export class Team extends EventEmitter implements TeamPort {
 
   dismiss(itemId: number): void {
     const item = this.store.getInbox(itemId);
-    if (item && !item.resolvedAt) this.emit('inbox', this.store.resolveInbox(itemId));
+    if (!item || item.resolvedAt) return;
+    this.emit('inbox', this.store.resolveInbox(itemId));
+    // A dev waits for its answer before handing in: tell it there won't be one.
+    const s = item.kind === 'question' ? this.store.getSession(item.sessionIds[0]) : undefined;
+    if (s) this.mgr.deliver(s.id, USER, "I didn't answer your question: go with the option you recommended, and say so in what you hand in.", { wake: true });
   }
 
   /** Resume agents paused by the loop guard. */
@@ -924,6 +934,7 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** @internal used by the pipeline */
   blockTicket(id: number, notes: string): void {
+    this.dropStuck(id);
     const t = this.store.updateTicket(id, { status: 'blocked', notes });
     this.emit('ticket', t);
     this.alertBlocked(t);
@@ -939,6 +950,22 @@ export class Team extends EventEmitter implements TeamPort {
   /** @internal used by the pipeline */
   resolveTicketItems(ticketId: number): void {
     this.resolveWhere((i) => i.ticketId === ticketId && (i.kind === 'review' || i.kind === 'alert'));
+    this.dropStuck(ticketId);
+  }
+
+  /** The ticket moved on: an agent paused on it is no longer the user's call (it stays closed). */
+  private dropStuck(ticketId: number): void {
+    for (const i of this.store.openInbox()) {
+      if (i.kind !== 'stuck' || i.ticketId !== ticketId) continue;
+      this.emit('inbox', this.store.resolveInbox(i.id));
+      for (const id of i.sessionIds) this.forgetStuck(id);
+    }
+  }
+
+  private forgetStuck(sessionId: number): void {
+    this.stuck.delete(sessionId);
+    this.stuckWatch.reset(sessionId);
+    this.mgr.release(sessionId);
   }
 
   /** @internal used by the pipeline */
@@ -1252,7 +1279,7 @@ export class Team extends EventEmitter implements TeamPort {
       t.usd = Math.round((t.usd + spend.usd) * 1e4) / 1e4;
       t.inputTokens += spend.inputTokens;
       t.outputTokens += spend.outputTokens;
-      t.billed ||= s.provider === 'opencode' || (s.accountId != null && paid.has(s.accountId));
+      t.billed ||= s.provider === 'opencode' || list.some((x) => !x.restart && x.accountId != null && paid.has(x.accountId));
       t.tokensOnly ||= tokensOnly;
       // One line per person and role (a reviewer's rounds add up).
       const who = t.by.find((x) => x.character === s.character && x.role === s.role);
@@ -1277,7 +1304,7 @@ export class Team extends EventEmitter implements TeamPort {
     const why = this.stuckWatch.call(sessionId, s.role, name, input);
     if (!why) return;
     this.stuck.set(sessionId, why);
-    void this.mgr.stop(sessionId);
+    this.mgr.hold(sessionId); // closed, and nothing wakes it until the user decides
     const text = `${s.character} looks stuck on #${s.ticketId}: ${why}. The work so far is kept.`;
     this.emit('alert', { projectId: s.projectId, text, sessionIds: [sessionId] });
     this.addItem({ projectId: s.projectId, kind: 'stuck', sessionIds: [sessionId], ticketId: s.ticketId, text, options: ['Continue', 'Stop'] });
@@ -1287,17 +1314,20 @@ export class Team extends EventEmitter implements TeamPort {
   private unstick(item: InboxItem, answer: string): void {
     const id = item.sessionIds[0];
     const s = this.store.getSession(id);
-    const why = this.stuck.get(id) ?? 'it looked stuck';
+    const why = this.stuck.get(id) ?? /stuck on #\d+: (.*)\. The work so far is kept\./.exec(item.text)?.[1] ?? 'looked stuck';
+    const t = item.ticketId != null ? this.store.getTicket(item.ticketId) : undefined;
+    // Only while the agent is still on that ticket's work (not merged, abandoned or handed on since).
+    const current = !!s && !!t && s.ticketId === t.id && t.status !== 'merged' && t.status !== 'blocked';
+    if (!current) { this.forgetStuck(id); return; }
     this.stuck.delete(id);
     this.stuckWatch.reset(id);
-    if (!s) return;
-    if (answer === 'Stop') {
-      this.mgr.close(id);
-      if (s.ticketId != null) this.blockTicket(s.ticketId, `Stopped by you: ${s.character} looked stuck (${why}).`);
+    if (/^stop[.!]?$/i.test(answer.trim())) {
+      this.mgr.release(id);
+      this.blockTicket(t.id, `Stopped by you: ${s.character} looked stuck (${why}).`);
       return;
     }
-    const note = answer === 'Continue' ? '' : ` The user says: ${answer}`;
-    this.mgr.send(id, `You were paused because you ${why}. Step back: what is blocking you? Try a different approach, or ask the user (ask_human) if you need a decision.${note}`);
+    const note = answer.trim() === 'Continue' ? '' : ` The user says: ${answer.trim()}`;
+    this.mgr.release(id, `You were paused because you ${why}. Step back: what is blocking you? Try a different approach, or ask the user (ask_human) if you need a decision.${note}`);
   }
 
   private watch(se: StoredEvent): void {

@@ -38,7 +38,7 @@ describe('the stuck guard', () => {
     const { c, a, amine, item } = await stuck();
     expect(item).toMatchObject({ ticketId: a.id, options: ['Continue', 'Stop'] });
     expect(item.text).toMatch(/^Amine looks stuck on #\d+: ran the same step 5 times in a row \(Bash: npm test\)\. The work so far is kept\./);
-    expect(amine.interrupt).toHaveBeenCalled();
+    expect(amine.close).toHaveBeenCalled();
     // A second trip while paused files nothing new.
     for (let i = 0; i < REPEAT_LIMIT; i++) amine.opts.onEvent({ kind: 'tool_call', toolUseId: `u${i}`, name: 'Bash', input: { command: 'npm test' } });
     expect(c.store.openInbox(c.projectId).filter((i) => i.kind === 'stuck')).toHaveLength(1);
@@ -58,4 +58,57 @@ describe('the stuck guard', () => {
     expect(c.store.getTicket(a.id)).toMatchObject({ status: 'blocked', notes: expect.stringMatching(/^Stopped by you: Amine looked stuck \(ran the same step/) });
     expect(amine.close).toHaveBeenCalled();
   });
+});
+
+describe('stuck guard (review fixes)', () => {
+  const stuck = async () => {
+    const c = await crew();
+    const { a, amine } = await c.twoDevs();
+    for (let i = 0; i < REPEAT_LIMIT; i++) amine.opts.onEvent({ kind: 'tool_call', toolUseId: `t${i}`, name: 'Bash', input: { command: 'npm test' } });
+    await new Promise((r) => setTimeout(r, 0));
+    const item = c.store.openInbox(c.projectId).find((i) => i.kind === 'stuck')!;
+    return { c, a, amine, item };
+  };
+  const sent = (c: any) => c.opened.flatMap((o: any) => o.send.mock.calls.flat()).join('\n');
+
+  test("a teammate's message doesn't wake a paused agent: it gets it after Continue", async () => {
+    const { c, a, item } = await stuck();
+    c.team.sendMessage(c.projectId, 'Nora', 'Amine', 'try the other port', a.id);
+    expect(sent(c)).not.toMatch(/try the other port/);
+    c.team.answer(item.id, 'Continue');
+    expect(sent(c)).toMatch(/try the other port/);
+    expect(sent(c)).toMatch(/You were paused because/);
+  });
+
+  test('a stuck item goes away when its ticket changes, and a late Continue does nothing', async () => {
+    const { c, a, item } = await stuck();
+    c.team.blockTicket(a.id, 'blocked by hand');
+    expect(c.store.getInbox(item.id)!.resolvedAt).not.toBeNull();
+    const before = sent(c);
+    c.team.answer(item.id, 'Continue');
+    expect(sent(c)).toBe(before);
+  });
+
+  test('typed "stop" stops, whatever its case', async () => {
+    const { c, a, item } = await stuck();
+    c.team.answer(item.id, ' stop. ');
+    expect(c.store.getTicket(a.id)!.status).toBe('blocked');
+  });
+
+  test('a commit through any tool that runs commands, or with git -C, starts the count again', () => {
+    const w = new StuckWatch();
+    for (let i = 1; i < CALL_LIMIT; i++) w.call(1, 'dev', 'Read', { file_path: `f${i}` });
+    expect(w.call(1, 'dev', 'execute', { command: 'git -C /wt commit -qm x' })).toBeNull();
+    for (let i = 1; i < CALL_LIMIT; i++) expect(w.call(1, 'dev', 'Read', { file_path: `g${i}` })).toBeNull();
+  });
+});
+
+test("dismissing a dev's question wakes it to go with its own recommendation", async () => {
+  const c = await crew();
+  const { a, amine } = await c.twoDevs();
+  const dev = c.store.listSessions(c.projectId).find((s: any) => s.ticketId === a.id && s.role === 'dev')!;
+  const q = c.team.askHuman(c.projectId, dev.id, 'Amine', 'Web or native?', ['web', 'native']);
+  c.team.dismiss(q);
+  expect(c.opened.flatMap((o: any) => o.send.mock.calls.flat()).join('\n')).toMatch(/didn't answer your question.*the option you recommended/s);
+  void amine;
 });

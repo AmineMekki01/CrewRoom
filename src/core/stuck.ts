@@ -3,7 +3,8 @@ export const REPEAT_LIMIT = 5;
 /** This many tool calls without a commit (a dev) or on one ticket (others) looks like work going nowhere. */
 export const CALL_LIMIT = 150;
 
-const COMMIT = /\bgit\s+(-\S+\s+)*commit\b/;
+// `git commit`, also with options before it (git -C dir commit); from any tool that runs commands.
+const COMMIT = /\bgit\s+(-\S+(\s+[^-\s]\S*)?\s+)*commit\b/;
 
 /** What a call did, short: "Bash: npm test", "Read: App.js". */
 function describe(name: string, input: Record<string, unknown>): string {
@@ -22,7 +23,7 @@ export class StuckWatch {
     const key = `${name} ${JSON.stringify(input)}`;
     st.repeat = key === st.last ? st.repeat + 1 : 1;
     st.last = key;
-    st.calls = role === 'dev' && name === 'Bash' && COMMIT.test(String(input.command ?? '')) ? 0 : st.calls + 1;
+    st.calls = role === 'dev' && COMMIT.test(String(input.command ?? '')) ? 0 : st.calls + 1;
     this.s.set(sessionId, st);
     if (st.repeat >= REPEAT_LIMIT) return `ran the same step ${st.repeat} times in a row (${describe(name, input)})`;
     if (st.calls >= CALL_LIMIT) return `made ${st.calls} tool calls ${role === 'dev' ? 'without a commit' : 'on this ticket'}`;
