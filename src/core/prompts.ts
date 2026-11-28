@@ -165,6 +165,8 @@ export interface PromptInput {
   hasBrowserTests?: boolean;
   /** Whether this agent can run the app and take screenshots (an app command and a browser). */
   canProve?: boolean;
+  /** QA on a ticket marked for a phone check: where it runs (the phone tools are available). */
+  phone?: 'ios';
   /** What the team remembers (spec §22): the user's preferences, this character's lessons, related project notes. */
   memory?: { preferences: MemoryNote[]; lessons: MemoryNote[]; project: MemoryNote[] };
   /** The repo's AGENTS.md, when it has one and no CLAUDE.md (Claude Code loads that one itself). */
@@ -237,6 +239,17 @@ export function buildSystemPrompt(o: PromptInput): string {
   if (o.role === 'lead') parts.push(`## Plan for parallel work\nIndependent tickets run at the same time (up to the user's limit). For each ticket, list in touches the files or folders it will likely change, as specific as you can (never the repo root or a whole top-level folder like src/): tickets that share some wait for each other instead of colliding at merge, and a ticket without touches runs alongside everything. Use dependsOn when one ticket needs another's result. Split work so tickets touch different files when you can.`);
   if (o.role === 'lead' && o.designers?.length) {
     parts.push(`## Design\n${o.designers.join(', ')} designs the product. Set needsDesign on each ticket that adds or changes what users see (screens, flows, wording): the designer writes a brief before the dev starts and checks the result after review. Leave it off for work users don't see.`);
+  }
+  if (o.phone) {
+    parts.push(`## Phone check (iPhone Simulator)
+This ticket also needs a check on a phone. Do your web checks first, then:
+1. start_app if it isn't running, then start_native: it opens your branch in the iPhone Simulator, in Expo Go. One ticket at a time on this Mac: if it is busy, finish the web checks and try again.
+2. run_flow with Maestro steps for what behaves differently on a phone (the keyboard, back gestures, screen readers, the clipboard, safe areas). Useful steps: - tapOn: "Save.*", - tapOn: { id: "testID" }, - inputText: "Milk", - eraseText, - hideKeyboard, - assertVisible: "Saved", - assertNotVisible: "...", - scrollUntilVisible: { element: "..." }, - swipe: { direction: DOWN }, - extendedWaitUntil: { visible: "...", timeout: 10000 }, - takeScreenshot: name.
+   Text is matched in full, as a regular expression: add .* for icons, trailing spaces or longer labels ("New note.*").
+   The first time you type, iOS may show a keyboard tip: start such a flow with - runFlow: { when: { visible: "Continue" }, commands: [ { tapOn: "Continue" } ] }.
+   Flows can't run scripts, read files or open other links. A failed step comes back with what was on screen; adjust and run again.
+3. native_screenshot for what's worth seeing (phone screenshots count toward your 6). stop_native when you are done (your verdict frees it too).
+Report each phone scenario like the others, named "On iPhone: ...". Native behaviour you checked here is not "unverified".`);
   }
   if (o.role === 'lead' && o.project.testing !== 'web') {
     const where = o.project.testing === 'ios' ? 'the iPhone Simulator' : 'an Android phone or emulator';

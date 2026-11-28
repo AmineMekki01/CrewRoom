@@ -36,6 +36,12 @@ export interface TeamPort {
   tellTicket(ctx: ToolCtx, ticketId: number, text: string): void;
   /** The project playbook: a new version of one section, by the calling character. */
   updatePlaybook(ctx: ToolCtx, section: string, text: string, reason: string): void;
+  /** Phone checks (QA on a ticket marked for one): the iPhone Simulator. */
+  nativeFor(ctx: ToolCtx): boolean;
+  startNative(ctx: ToolCtx): Promise<string>;
+  runFlow(ctx: ToolCtx, flow: string): Promise<string>;
+  nativeScreenshot(ctx: ToolCtx, name?: string): Promise<string>;
+  stopNative(ctx: ToolCtx): void;
 }
 
 /** Who is calling: fixed per session, so an agent can't act as someone else. */
@@ -119,6 +125,12 @@ export const shapes = {
   start_app: {},
   stop_app: {},
   app_logs: {},
+  start_native: {},
+  run_flow: {
+    flow: z.string().describe('Maestro steps in YAML, one "- step" per line (no appId header: Crewroom adds it), e.g. - tapOn: "New note.*" / - inputText: "Milk" / - assertVisible: "Saved"'),
+  },
+  native_screenshot: { name: z.string().optional().describe('A short name, e.g. "discard prompt"') },
+  stop_native: {},
   remember: {
     text: z.string().max(300).describe('One fact, one or two short lines (under 300 characters), specific (files, values, commands)'),
     kind: z.enum(['work', 'fix', 'decision', 'convention', 'lesson']),
@@ -168,6 +180,10 @@ export const describe: Record<keyof typeof shapes, string> = {
   start_app: 'Start the app from your folder on your own port and get its URL (open it with the browser tools).',
   stop_app: 'Stop your app.',
   app_logs: 'The last lines of your app\'s output (errors, build problems).',
+  start_native: 'Phone check: open your running app (start_app first) in the iPhone Simulator, in Expo Go. One ticket at a time on this Mac.',
+  run_flow: 'Phone check: run Maestro steps on the app in the simulator (tap, type, assert, screenshot). Returns each step\'s result.',
+  native_screenshot: 'Phone check: save the phone\'s screen to the ticket\'s proof.',
+  stop_native: 'Phone check: free the simulator when you are done (also done after your verdict).',
   remember: 'Save a memory note for future work: a fact about this project, or a lesson for yourself. Use replaces to correct a wrong or outdated note.',
   recall: 'Search the team\'s memory notes and past history (by keyword and meaning).',
   get_history: 'Read the full history behind a recall hit: a session\'s events from_event..to_event.',
@@ -178,6 +194,13 @@ export const describe: Record<keyof typeof shapes, string> = {
 };
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
+
+const PHONE_TOOLS: string[] = ['start_native', 'run_flow', 'native_screenshot', 'stop_native'];
+
+/** The tools a session sees: the phone ones only where a phone check applies. */
+export function toolNamesFor(ctx: ToolCtx): (keyof typeof shapes)[] {
+  return TOOL_NAMES.filter((n) => !PHONE_TOOLS.includes(n) || ctx.team.nativeFor(ctx));
+}
 
 const ticketLine = (t: Ticket) => `#${t.id} [${t.status}] ${t.title} — ${t.assignee}${t.dependsOn.length ? ` (needs ${t.dependsOn.map((d) => `#${d}`).join(', ')})` : ''}`;
 const ticketText = (t: Ticket) =>
@@ -287,6 +310,19 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }
+  },
+  async start_native(ctx) {
+    try { return await ctx.team.startNative(ctx); } catch (e) { return `Error: ${(e as Error).message}`; }
+  },
+  async run_flow(ctx, i: { flow: string }) {
+    try { return await ctx.team.runFlow(ctx, i.flow); } catch (e) { return `Error: ${(e as Error).message}`; }
+  },
+  async native_screenshot(ctx, i: { name?: string }) {
+    try { return await ctx.team.nativeScreenshot(ctx, i.name); } catch (e) { return `Error: ${(e as Error).message}`; }
+  },
+  async stop_native(ctx) {
+    ctx.team.stopNative(ctx);
+    return 'Stopped: the simulator is free for the next ticket.';
   },
   async start_app(ctx) {
     if (ctx.role !== 'dev' && ctx.role !== 'qa' && ctx.role !== 'reviewer') return 'Error: only devs, reviewers and QA run the app.';

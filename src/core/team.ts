@@ -7,6 +7,7 @@ import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
+import { IosRunner } from './simulator';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
 import { Memory } from './memory';
@@ -80,6 +81,7 @@ export class Team extends EventEmitter implements TeamPort {
   private lastSaid = new Map<number, string>();
   /** Reviewer app runs, as "<ticket>:<round>" (spec §21: the reviewer runs it; a restart asks for a new run). */
   readonly reviewerRan = new Set<string>();
+  readonly ios: IosRunner;
   /** Tool-call counts per session, and the sessions paused as stuck (with why). */
   private stuckWatch = new StuckWatch();
   private stuck = new Map<number, string>();
@@ -103,8 +105,9 @@ export class Team extends EventEmitter implements TeamPort {
   /** How the crew works on each project, kept by the crew. */
   readonly playbook: Playbook;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number; /** The iPhone Simulator for QA's phone checks. */ ios?: IosRunner }) {
     super();
+    this.ios = o.ios ?? new IosRunner({ home: o.home });
     this.github = o.github ?? ghCli();
     this.apps = o.apps ?? new AppRunner();
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
@@ -501,6 +504,7 @@ export class Team extends EventEmitter implements TeamPort {
   setTesting(projectId: number, testing: Testing): Project {
     const p = this.project(projectId);
     if (testing !== 'web' && !isMobileProject(p.path)) throw new Error('Native testing is only for phone apps (React Native or Expo).');
+    if (testing === 'android') throw new Error('Android phone checks are not yet available: use Web only or Web + iPhone for now.');
     const project = this.store.updateProject(projectId, { testing });
     this.emit('project', project);
     return project;
@@ -1008,6 +1012,40 @@ export class Team extends EventEmitter implements TeamPort {
     return url;
   }
 
+  /** Whether the caller gets the phone tools: QA, on a ticket marked for a phone check, in a project tested on iPhone. */
+  nativeFor(ctx: ToolCtx): boolean {
+    if (ctx.role !== 'qa' || ctx.ticketId == null) return false;
+    const t = this.store.getTicket(ctx.ticketId);
+    return !!t?.needsNative && this.project(t.projectId).testing === 'ios';
+  }
+
+  private phone(ctx: ToolCtx) {
+    if (!this.nativeFor(ctx)) throw new Error('phone checks are only for QA on a ticket marked for one, in a project tested on iPhone.');
+    const { key, cwd, port } = this.appFor(ctx);
+    return { key, cwd, port, proofDir: evidenceDir(this.o.home, this.store.getTicket(ctx.ticketId!)!, 'qa') };
+  }
+
+  /** Opens QA's running app (start_app) in the iPhone Simulator. */
+  async startNative(ctx: ToolCtx): Promise<string> {
+    const a = this.phone(ctx);
+    if (!this.apps.running(a.key)) throw new Error('start your app first (start_app): the phone loads it from your server.');
+    return this.ios.open(a.key, { port: a.port, projectDir: a.cwd, proofDir: a.proofDir });
+  }
+
+  runFlow(ctx: ToolCtx, flow: string): Promise<string> {
+    const a = this.phone(ctx);
+    return this.ios.flow(a.key, flow, a.proofDir);
+  }
+
+  nativeScreenshot(ctx: ToolCtx, name?: string): Promise<string> {
+    const a = this.phone(ctx);
+    return this.ios.screenshot(a.key, a.proofDir, name);
+  }
+
+  stopNative(ctx: ToolCtx): void {
+    if (ctx.ticketId != null) this.ios.release(`${ctx.ticketId}-qa`);
+  }
+
   /** Folders with a run_tests going (one at a time each). */
   private testing = new Set<string>();
 
@@ -1097,7 +1135,8 @@ export class Team extends EventEmitter implements TeamPort {
     const playbook = this.playbook.promptText(p.id, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain');
     const playbookToRead = this.playbook.promptText(p.id, 'read');
     const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, playbook, designers });
+    const phone = s.role === 'qa' && ticket?.needsNative && p.testing === 'ios' ? ('ios' as const) : undefined;
+    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, playbook, designers, phone });
     const mcpServers = { crew: crewServer(ctx) };
     // Codex reaches the same crew tools over the local MCP server (spec §24).
     const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;

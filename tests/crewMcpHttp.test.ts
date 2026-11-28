@@ -13,7 +13,7 @@ async function setup() {
   const store = new Store(openDb(':memory:'));
   const p = store.addProject('/tmp/mcp-proj');
   store.createTickets(p.id, [{ key: 'a', title: 'Version line', spec: 's', acceptance: ['works'], dependsOn: [], assignee: 'Lina' }]);
-  const team = { store } as unknown as TeamPort;
+  const team = { store, nativeFor: () => false } as unknown as TeamPort;
   const ctx: ToolCtx = { team, sessionId: 1, character: 'Lina', role: 'dev', projectId: p.id, ticketId: null };
   server = new CrewMcpHttp();
   await server.start();

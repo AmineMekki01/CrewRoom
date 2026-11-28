@@ -61,6 +61,7 @@ test("a project's testing choice is saved; native testing is only for phone apps
   fs.writeFileSync(path.join(c.proj, 'package.json'), JSON.stringify({ dependencies: { expo: '^51.0.0' } }));
   expect(c.team.setTesting(c.projectId, 'ios').testing).toBe('ios');
   expect(c.team.setTesting(c.projectId, 'web').testing).toBe('web');
+  expect(() => c.team.setTesting(c.projectId, 'android')).toThrow(/Android .*not yet/);
 });
 
 test('the lead marks tickets that need a phone check only when the project tests natively', async () => {
@@ -80,4 +81,17 @@ test("a ticket keeps the lead's phone-check mark, and the user can switch it off
   const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('a'), needsNative: true }]);
   expect(c.store.getTicket(t.id)!.needsNative).toBe(true);
   expect(c.team.editTicket(t.id, { needsNative: false }).needsNative).toBe(false);
+});
+
+test('QA gets the phone guide only on a ticket with a phone check', async () => {
+  const { buildSystemPrompt } = await import('../src/core/prompts');
+  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: 'x', testing: 'ios' as const };
+  const ch = { name: 'Kai', roles: ['qa'], tool: 'codex', personality: 'Kai.' } as any;
+  const ticket = { id: 9, title: 't', spec: 's', acceptance: ['a'], branch: 'b', port: 4100 } as any;
+  expect(buildSystemPrompt({ character: ch, role: 'qa', project, ticket, devs: [], roster: [] })).not.toMatch(/start_native/);
+  const p = buildSystemPrompt({ character: ch, role: 'qa', project, ticket, devs: [], roster: [], phone: 'ios' });
+  expect(p).toMatch(/## Phone check/);
+  expect(p).toMatch(/start_native/);
+  expect(p).toMatch(/\.\*/); // text is matched in full: the .* tip
+  expect(p).toMatch(/On iPhone:/);
 });

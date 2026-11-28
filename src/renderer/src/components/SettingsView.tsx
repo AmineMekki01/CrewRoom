@@ -370,7 +370,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
 const TESTING: { id: Testing; label: string; hint: string }[] = [
   { id: 'web', label: 'Web only', hint: 'The web build at phone size. Fast, works everywhere.' },
   { id: 'ios', label: 'Web + iPhone', hint: 'Also in the iPhone Simulator, for tickets the lead marks as needing a phone check.' },
-  { id: 'android', label: 'Web + Android', hint: 'Also on an Android phone or emulator, for tickets the lead marks as needing a phone check.' },
+  { id: 'android', label: 'Web + Android (soon)', hint: 'Android phone checks are coming next.' },
 ];
 
 /** How QA tests a phone app, and what this Mac has for it (checked by Crewroom, no tokens). Hidden for other apps. */
@@ -380,7 +380,7 @@ function TestingSetting({ project }: { project: Project }) {
   const load = () => swarm.nativeCheck(project.id).then(setCheck).catch((e) => setError(message(e)));
   useEffect(() => { void load(); }, [project.id]);
   if (!check?.mobile) return null;
-  const ready = (t: Testing) => t === 'web' || check[t].ready;
+  const ready = (t: Testing) => t === 'web' || (t === 'ios' && check.ios.ready);
   const fix = (f: NativeFix) => (
     <li key={f.what}>
       <b>✗ {f.what}</b> <span className="note">{f.how}</span>

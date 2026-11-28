@@ -127,6 +127,7 @@ export class Pipeline {
     const expected = step === 'review' ? 'in_review' : 'in_qa';
     if (t.status !== expected) throw new Error(`#${t.id} isn't waiting for ${step === 'review' ? 'a review' : 'QA'} right now.`);
     const p = team.store.getProject(t.projectId)!;
+    if (step === 'qa') team.ios.release(`${t.id}-qa`); // the verdict is in: the simulator is free for the next ticket
     const workdir = step === 'qa' ? qaWorktree(this.o.home, t) : reviewWorktree(this.o.home, t);
     if (fs.existsSync(workdir)) await sweepProof(workdir, evidenceDir(this.o.home, t, step));
     await shortenVideos(evidenceDir(this.o.home, t, step));
@@ -283,6 +284,7 @@ export class Pipeline {
     // The designer may have two sessions on the ticket (brief, then check).
     for (const s of team.store.listSessions(t.projectId)) if (s.ticketId === t.id && s.role === 'designer') team.mgr.close(s.id);
     for (const app of ['dev', 'qa', 'review']) team.apps.stop(`${t.id}-${app}`);
+    team.ios.release(`${t.id}-qa`);
     await team.lock(p.id).run(async () => {
       try {
         if (t.worktree && t.branch) await removeWorktree(p.path, t.worktree, t.branch);
