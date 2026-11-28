@@ -1263,6 +1263,9 @@ export class Team extends EventEmitter implements TeamPort {
         who.tokensOnly ||= tokensOnly;
       } else t.by.push({ character: s.character, role: s.role, ...spend, tokensOnly });
     }
+    // In the order the work happens: design, build, review, QA.
+    const order = ['designer', 'dev', 'reviewer', 'qa'];
+    for (const t of Object.values(out)) t.by.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
     return out;
   }
 
