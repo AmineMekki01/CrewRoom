@@ -5,7 +5,7 @@ export type SwarmEvent =
   | { kind: 'assistant_text'; text: string }
   | { kind: 'tool_call'; toolUseId: string; name: string; input: unknown }
   | { kind: 'tool_result'; toolUseId: string; isError: boolean; text: string }
-  | { kind: 'turn_done'; isError: boolean; costUsd: number; inputTokens: number; outputTokens: number; errorText?: string; stopped?: boolean }
+  | { kind: 'turn_done'; isError: boolean; costUsd: number; inputTokens: number; outputTokens: number; errorText?: string; stopped?: boolean; accountId?: number | null }
   | { kind: 'rate_limit'; status: 'allowed' | 'allowed_warning' | 'rejected'; limitType?: string; utilization?: number; resetsAt?: number }
   | { kind: 'permission'; requestId: string; toolName: string; input: unknown; decision?: 'allow' | 'deny' }
   | { kind: 'message_in'; from: string; text: string }
@@ -157,7 +157,7 @@ export interface CharacterError { file: string; message: string }
 /** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
 export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
 
-export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook' | 'meeting';
+export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook' | 'meeting' | 'stuck';
 
 /** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
 export interface InboxItem {
@@ -258,7 +258,7 @@ export interface SwarmApi {
   addApiKey(key: string): Promise<Account>;
   /** The login tab is done: closes it and reads the account's email, plan and usage. */
   loginDone(accountId: number, ptyId: string): Promise<void>;
-  updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string }): Promise<Account>;
+  updateAccount(id: number, patch: { cap?: number; enabled?: boolean; label?: string; dailyUsd?: number | null }): Promise<Account>;
   /** Asks, then stops using an account (not the terminal login). */
   removeAccount(id: number): Promise<void>;
   refreshAccounts(): Promise<void>;
@@ -299,6 +299,7 @@ export interface SwarmApi {
   answer(itemId: number, answer: string): Promise<void>;
   dismiss(itemId: number): Promise<void>;
   resume(itemId: number): Promise<void>;
+  ticketCosts(projectId: number): Promise<Record<number, TicketSpend>>;
   listMessages(projectId: number): Promise<Message[]>;
   /** The user messages an agent from the team chat. */
   userMessage(i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect'; target?: { sessionId: number } }): Promise<Message>;
@@ -357,7 +358,15 @@ export interface Account {
   retired?: boolean;
   /** Billed per use with an API key instead of a subscription login (no usage limits to poll). */
   apiKey?: boolean;
+  /** For an API-key account: at most this many $ a day (null = no limit). */
+  dailyUsd?: number | null;
+  /** For an API-key account: $ spent today, at the time it was read. */
+  spentToday?: number;
 }
+/** What one person spent on a ticket: $ at API prices (tokensOnly: the tool reports tokens, not $). */
+export interface PersonSpend { character: string; role: string; usd: number; inputTokens: number; outputTokens: number; tokensOnly: boolean }
+/** A ticket's spend. billed: some of it ran on a pay-per-use account; otherwise a subscription covered it. */
+export interface TicketSpend { usd: number; inputTokens: number; outputTokens: number; billed: boolean; tokensOnly: boolean; by: PersonSpend[] }
 /** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
 export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }
 

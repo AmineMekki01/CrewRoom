@@ -5,6 +5,8 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
+import { StuckWatch } from './stuck';
+import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
@@ -21,6 +23,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
+import type { TicketSpend } from '../shared/types';
 import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
@@ -76,6 +79,9 @@ export class Team extends EventEmitter implements TeamPort {
   private lastSaid = new Map<number, string>();
   /** Reviewer app runs, as "<ticket>:<round>" (spec §21: the reviewer runs it; a restart asks for a new run). */
   readonly reviewerRan = new Set<string>();
+  /** Tool-call counts per session, and the sessions paused as stuck (with why). */
+  private stuckWatch = new StuckWatch();
+  private stuck = new Map<number, string>();
   // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
   private runs = new Map<number, {
     question: string; lead: string; helpers: string[]; sessionIds: number[];
@@ -149,6 +155,12 @@ export class Team extends EventEmitter implements TeamPort {
       this.addItem({ projectId: s.projectId, kind: 'permission', sessionIds: [s.id], ticketId: s.ticketId, requestId: r.requestId,
         text: `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}` });
     });
+    // The user wrote to a paused agent: that is their answer, so its stuck item is done.
+    mgr.on('released', (sessionId: number) => {
+      this.stuck.delete(sessionId);
+      this.stuckWatch.reset(sessionId);
+      this.resolveWhere((i) => i.kind === 'stuck' && i.sessionIds.includes(sessionId));
+    });
     mgr.on('permissionResolved', (requestId: string) => this.resolveWhere((i) => i.requestId === requestId));
   }
 
@@ -168,6 +180,7 @@ export class Team extends EventEmitter implements TeamPort {
     const item = this.store.getInbox(itemId);
     if (!item || item.resolvedAt) return;
     this.emit('inbox', this.store.resolveInbox(itemId, answer));
+    if (item.kind === 'stuck') return this.unstick(item, answer);
     const s = this.store.getSession(item.sessionIds[0]);
     if (!s) return;
     const question = item.text.replace(/^\w+ asks: /, '');
@@ -177,7 +190,11 @@ export class Team extends EventEmitter implements TeamPort {
 
   dismiss(itemId: number): void {
     const item = this.store.getInbox(itemId);
-    if (item && !item.resolvedAt) this.emit('inbox', this.store.resolveInbox(itemId));
+    if (!item || item.resolvedAt) return;
+    this.emit('inbox', this.store.resolveInbox(itemId));
+    // A dev waits for its answer before handing in: tell it there won't be one.
+    const s = item.kind === 'question' ? this.store.getSession(item.sessionIds[0]) : undefined;
+    if (s) this.mgr.deliver(s.id, USER, "I didn't answer your question: go with the option you recommended, and say so in what you hand in.", { wake: true });
   }
 
   /** Resume agents paused by the loop guard. */
@@ -498,6 +515,10 @@ export class Team extends EventEmitter implements TeamPort {
     const t = this.ticket(ticketId);
     if (t.status === status) return t; // repeated call: nothing new to tell the user
     if (status === 'in_review') {
+      // A question the dev asked can change what it builds: review starts on the answered version, not before.
+      const asked = this.store.openInbox(t.projectId).find((i) => i.kind === 'question' && i.ticketId === t.id &&
+        i.sessionIds.some((id) => this.store.getSession(id)?.role === 'dev'));
+      if (asked) throw new Error("you're waiting for the user's answer to your question: finish what doesn't depend on it, then end your turn. The answer wakes you; hand in after it.");
       const p = this.project(t.projectId);
       if (!t.worktree || !p.defaultBranch) throw new Error('this ticket has no worktree');
       // Screenshots saved with a file name land in the worktree: move them to the proof folder before checking it's clean.
@@ -913,6 +934,7 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** @internal used by the pipeline */
   blockTicket(id: number, notes: string): void {
+    this.dropStuck(id);
     const t = this.store.updateTicket(id, { status: 'blocked', notes });
     this.emit('ticket', t);
     this.alertBlocked(t);
@@ -928,6 +950,22 @@ export class Team extends EventEmitter implements TeamPort {
   /** @internal used by the pipeline */
   resolveTicketItems(ticketId: number): void {
     this.resolveWhere((i) => i.ticketId === ticketId && (i.kind === 'review' || i.kind === 'alert'));
+    this.dropStuck(ticketId);
+  }
+
+  /** The ticket moved on: an agent paused on it is no longer the user's call (it stays closed). */
+  private dropStuck(ticketId: number): void {
+    for (const i of this.store.openInbox()) {
+      if (i.kind !== 'stuck' || i.ticketId !== ticketId) continue;
+      this.emit('inbox', this.store.resolveInbox(i.id));
+      for (const id of i.sessionIds) this.forgetStuck(id);
+    }
+  }
+
+  private forgetStuck(sessionId: number): void {
+    this.stuck.delete(sessionId);
+    this.stuckWatch.reset(sessionId);
+    this.mgr.release(sessionId);
   }
 
   /** @internal used by the pipeline */
@@ -1227,8 +1265,74 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
+  /** What each ticket of a project cost so far, by ticket id: everyone's sessions on it, at API prices. */
+  ticketCosts(projectId: number): Record<number, TicketSpend> {
+    const turns = turnsBySession(this.store.turnRows({ projectId }));
+    const paid = new Set((this.store.db.prepare('SELECT id FROM accounts WHERE api_key IS NOT NULL').all() as { id: number }[]).map((r) => r.id));
+    const out: Record<number, TicketSpend> = {};
+    for (const s of this.store.listSessions(projectId)) {
+      const list = turns.get(s.id);
+      if (s.ticketId == null || !list) continue;
+      const spend = addTurns(list);
+      const tokensOnly = s.provider === 'codex';
+      const t = (out[s.ticketId] ??= { usd: 0, inputTokens: 0, outputTokens: 0, billed: false, tokensOnly: false, by: [] });
+      t.usd = Math.round((t.usd + spend.usd) * 1e4) / 1e4;
+      t.inputTokens += spend.inputTokens;
+      t.outputTokens += spend.outputTokens;
+      t.billed ||= s.provider === 'opencode' || list.some((x) => !x.restart && x.accountId != null && paid.has(x.accountId));
+      t.tokensOnly ||= tokensOnly;
+      // One line per person and role (a reviewer's rounds add up).
+      const who = t.by.find((x) => x.character === s.character && x.role === s.role);
+      if (who) {
+        who.usd = Math.round((who.usd + spend.usd) * 1e4) / 1e4;
+        who.inputTokens += spend.inputTokens;
+        who.outputTokens += spend.outputTokens;
+        who.tokensOnly ||= tokensOnly;
+      } else t.by.push({ character: s.character, role: s.role, ...spend, tokensOnly });
+    }
+    // In the order the work happens: design, build, review, QA.
+    const order = ['designer', 'dev', 'reviewer', 'qa'];
+    for (const t of Object.values(out)) t.by.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
+    return out;
+  }
+
+  /** Spec (Phase 2): an agent on a ticket that repeats itself or goes nowhere is paused, and the user decides. */
+  private checkStuck(sessionId: number, name: string, input: Record<string, unknown>): void {
+    if (this.stuck.has(sessionId)) return;
+    const s = this.store.getSession(sessionId);
+    if (!s || s.ticketId == null || !['dev', 'reviewer', 'qa', 'designer'].includes(s.role)) return;
+    const why = this.stuckWatch.call(sessionId, s.role, name, input);
+    if (!why) return;
+    this.stuck.set(sessionId, why);
+    this.mgr.hold(sessionId); // closed, and nothing wakes it until the user decides
+    const text = `${s.character} looks stuck on #${s.ticketId}: ${why}. The work so far is kept.`;
+    this.emit('alert', { projectId: s.projectId, text, sessionIds: [sessionId] });
+    this.addItem({ projectId: s.projectId, kind: 'stuck', sessionIds: [sessionId], ticketId: s.ticketId, text, options: ['Continue', 'Stop'] });
+  }
+
+  /** The user's call on a stuck agent: Stop blocks its ticket; anything else lets it go on (with their words, if any). */
+  private unstick(item: InboxItem, answer: string): void {
+    const id = item.sessionIds[0];
+    const s = this.store.getSession(id);
+    const why = this.stuck.get(id) ?? /stuck on #\d+: (.*)\. The work so far is kept\./.exec(item.text)?.[1] ?? 'looked stuck';
+    const t = item.ticketId != null ? this.store.getTicket(item.ticketId) : undefined;
+    // Only while the agent is still on that ticket's work (not merged, abandoned or handed on since).
+    const current = !!s && !!t && s.ticketId === t.id && t.status !== 'merged' && t.status !== 'blocked';
+    if (!current) { this.forgetStuck(id); return; }
+    this.stuck.delete(id);
+    this.stuckWatch.reset(id);
+    if (/^stop[.!]?$/i.test(answer.trim())) {
+      this.mgr.release(id);
+      this.blockTicket(t.id, `Stopped by you: ${s.character} looked stuck (${why}).`);
+      return;
+    }
+    const note = answer.trim() === 'Continue' ? '' : ` The user says: ${answer.trim()}`;
+    this.mgr.release(id, `You were paused because you ${why}. Step back: what is blocking you? Try a different approach, or ask the user (ask_human) if you need a decision.${note}`);
+  }
+
   private watch(se: StoredEvent): void {
     const e = se.event;
+    if (e.kind === 'tool_call') this.checkStuck(se.sessionId, e.name, (e.input ?? {}) as Record<string, unknown>);
     if (e.kind === 'assistant_text') this.lastSaid.set(se.sessionId, e.text);
     const waiting = this.awaitingReply.get(se.sessionId);
     if (waiting && (e.kind === 'error' || (e.kind === 'turn_done' && e.isError) || Date.now() - waiting.at > 30 * 60_000)) {
@@ -1255,7 +1359,8 @@ export class Team extends EventEmitter implements TeamPort {
         this.chatTimers.set(s.id, setTimeout(() => { this.chatTimers.delete(s.id); void this.learnFromChat(s.id); }, this.chatQuietMs));
       }
       if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
-      if ((s?.role === 'reviewer' || s?.role === 'qa' || s?.role === 'designer') && s.ticketId != null) this.checkVerdictGiven(s);
+      // A stopped turn was ended on purpose (the verdict is in and the session closed, or you stopped it): not a miss.
+      if ((s?.role === 'reviewer' || s?.role === 'qa' || s?.role === 'designer') && s.ticketId != null && !e.stopped) this.checkVerdictGiven(s);
       return;
     }
     const isWork = e.kind === 'tool_call' && WORK_TOOLS.has(e.name);

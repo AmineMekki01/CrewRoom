@@ -96,7 +96,11 @@ export const migrations: string[] = [
      PRIMARY KEY (note_id, session_id, how));
    CREATE INDEX note_uses_by_note ON note_uses(note_id);`,
   `ALTER TABLE tickets ADD COLUMN size TEXT;
-   ALTER TABLE tickets ADD COLUMN handin TEXT;`
+   ALTER TABLE tickets ADD COLUMN handin TEXT;`,
+  // Phase 2: an optional $ limit per day for pay-per-use accounts.
+  `ALTER TABLE accounts ADD COLUMN daily_usd REAL;`,
+  // Costs read turns by kind and time.
+  `CREATE INDEX events_by_kind_ts ON events(kind, ts);`,
 ];
 
 export function openDb(file: string): Db {

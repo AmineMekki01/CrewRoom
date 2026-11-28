@@ -105,6 +105,8 @@ export class SessionManager extends EventEmitter {
   private live = new Map<number, Live>();
   /** Messages for sessions waiting on an account with room, in order (spec §23). */
   private parked = new Map<number, string[]>();
+  /** Sessions held for the user (paused as stuck): closed, with what was sent to them kept until release. */
+  private paused = new Map<number, string[]>();
   /** The last text sent to each session, resent after a limit error moved it. */
   private lastSent = new Map<number, string>();
   /** A short history to send first when a moved session couldn't keep its transcript. */
@@ -232,8 +234,27 @@ export class SessionManager extends EventEmitter {
     if (this.takenOver.has(sessionId)) throw new Error('You took over this session in the terminal. Hand back first.');
     this.stopping.delete(sessionId);
     this.record(sessionId, { kind: 'user_text', text });
+    // The user writing to a held session lets it go with their words.
+    if (this.paused.has(sessionId)) { this.release(sessionId, text); this.emit('released', sessionId); return; }
     if (this.parked.has(sessionId)) { this.parked.get(sessionId)!.push(text); return; }
     this.dispatch(sessionId, text);
+  }
+
+  /** Stops a session and holds it: nothing wakes it (teammates, the pipeline) until release. */
+  hold(sessionId: number): void {
+    if (this.paused.has(sessionId)) return;
+    this.close(sessionId);
+    this.paused.set(sessionId, []);
+  }
+
+  /** Lets a held session go: it gets what was sent to it meanwhile, then `text` (none: it stays closed). */
+  release(sessionId: number, text?: string): void {
+    const queued = this.paused.get(sessionId);
+    if (!queued) return;
+    this.paused.delete(sessionId);
+    if (text == null) return;
+    const all = [...queued, text];
+    this.dispatch(sessionId, all.join('\n\n'));
   }
 
   /**
@@ -247,6 +268,7 @@ export class SessionManager extends EventEmitter {
     if (!live && !opts.wake) return;
     this.stopping.delete(sessionId);
     const msg = `Message from ${from}: ${text}`;
+    if (this.paused.has(sessionId)) { this.paused.get(sessionId)!.push(msg); return; }
     if (this.parked.has(sessionId)) { this.parked.get(sessionId)!.push(msg); return; }
     this.dispatch(sessionId, msg);
   }
@@ -255,8 +277,15 @@ export class SessionManager extends EventEmitter {
   close(sessionId: number): void {
     this.unparkSession(sessionId);
     for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
-    this.live.get(sessionId)?.close();
+    const live = this.live.get(sessionId);
     this.live.delete(sessionId);
+    if (live && this.store.getSession(sessionId)?.status === 'running') {
+      // Mid-turn (a reviewer closed right after its verdict): stop the turn first, so the tool reports what it cost.
+      this.stopping.add(sessionId);
+      void Promise.race([live.interrupt(), new Promise((r) => setTimeout(r, 5000))])
+        .catch((e) => console.error(`stopping session ${sessionId} before closing:`, e))
+        .finally(() => live.close());
+    } else live?.close();
     if (this.store.getSession(sessionId)?.status !== 'error') this.setStatus(sessionId, 'idle');
   }
 
@@ -571,6 +600,11 @@ export class SessionManager extends EventEmitter {
     if (e.kind === 'rate_limit') {
       const accountId = this.store.getSession(sessionId)?.accountId;
       if (accountId != null) this.opts.accounts?.observe(accountId, e);
+    }
+    // Each turn is charged to the account that ran it (sessions move between accounts).
+    if (e.kind === 'turn_done') {
+      e = { ...e, accountId: this.store.getSession(sessionId)?.accountId ?? null };
+      if (e.accountId != null) this.opts.accounts?.spendChanged(e.accountId);
     }
     // Claude reports a turn the user stopped as an error; record it as a clean stop instead.
     if (e.kind === 'turn_done' && e.isError && this.stopping.has(sessionId)) {
