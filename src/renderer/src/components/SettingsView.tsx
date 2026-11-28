@@ -1,3 +1,4 @@
+import { usdText } from '../../../shared/spend';
 import { useEffect, useState } from 'react';
 import type { Account, Character, ModelChoice, Project, Provider, Usage } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
@@ -202,13 +203,21 @@ function AccountRowView({ a, onError, signIn: s }: { a: AccountRow; onError: (m:
       </div>
       {a.notice && <div className="callout small bad" role="alert">{a.notice}</div>}
       {s && <SignInPanel a={a} s={s} />}
-      {a.provider === 'opencode' || a.apiKey ? <p className="note">{a.apiKey ? 'Billed per use with your API key: no usage limits to watch.' : 'OpenCode reports what each turn costs, not usage limits: no cap.'}</p> : (
+      {a.apiKey ? (
+        <div className="account-foot">
+          <span className="note">Billed per use. Today: {usdText(a.spentToday ?? 0)}{a.dailyUsd != null ? ` of ${usdText(a.dailyUsd)}` : ''}</span>
+          <label>Daily limit $ <input type="number" min={0} step={1} placeholder="none" defaultValue={a.dailyUsd ?? ''} key={a.dailyUsd ?? 'none'} aria-label="Daily limit in dollars"
+            onBlur={(e) => { const v = e.target.value.trim(); const n = v === '' ? null : Number(v); if (n !== (a.dailyUsd ?? null)) void swarm.updateAccount(a.id, { dailyUsd: n }); }} /></label>
+          <span className="note">At the limit, no new work starts on this account until tomorrow; running work finishes its turn.</span>
+          {a.configDir != null && <button className="danger-link" onClick={() => swarm.removeAccount(a.id).catch((e) => onError(message(e)))}>Remove</button>}
+        </div>
+      ) : a.provider === 'opencode' ? <p className="note">OpenCode reports what each turn costs, not usage limits: no cap.</p> : (
         <>
           <Bar label="5-hour" pct={a.usage?.fiveHour ?? null} cap={a.cap} />
           <Bar label={a.provider === 'codex' ? 'Longer' : 'Weekly'} pct={a.usage?.weekly ?? null} cap={a.cap} />
         </>
       )}
-      {a.provider !== 'opencode' && <div className="account-foot">
+      {a.provider !== 'opencode' && !a.apiKey && <div className="account-foot">
         <label>Cap <input type="number" min={10} max={100} step={5} defaultValue={a.cap} key={a.cap}
           onBlur={(e) => { const n = Number(e.target.value); if (n && n !== a.cap) void swarm.updateAccount(a.id, { cap: n }); }} /> %</label>
         <span className="note">{resets}</span>
