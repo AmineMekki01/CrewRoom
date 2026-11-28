@@ -6,6 +6,7 @@ import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree,
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
+import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
@@ -22,6 +23,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
+import type { TicketSpend } from '../shared/types';
 import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
@@ -1236,6 +1238,34 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
+  /** What each ticket of a project cost so far, by ticket id: everyone's sessions on it, at API prices. */
+  ticketCosts(projectId: number): Record<number, TicketSpend> {
+    const turns = turnsBySession(this.store.turnRows({ projectId }));
+    const paid = new Set((this.store.db.prepare('SELECT id FROM accounts WHERE api_key IS NOT NULL').all() as { id: number }[]).map((r) => r.id));
+    const out: Record<number, TicketSpend> = {};
+    for (const s of this.store.listSessions(projectId)) {
+      const list = turns.get(s.id);
+      if (s.ticketId == null || !list) continue;
+      const spend = addTurns(list);
+      const tokensOnly = s.provider === 'codex';
+      const t = (out[s.ticketId] ??= { usd: 0, inputTokens: 0, outputTokens: 0, billed: false, tokensOnly: false, by: [] });
+      t.usd = Math.round((t.usd + spend.usd) * 1e4) / 1e4;
+      t.inputTokens += spend.inputTokens;
+      t.outputTokens += spend.outputTokens;
+      t.billed ||= s.provider === 'opencode' || (s.accountId != null && paid.has(s.accountId));
+      t.tokensOnly ||= tokensOnly;
+      // One line per person and role (a reviewer's rounds add up).
+      const who = t.by.find((x) => x.character === s.character && x.role === s.role);
+      if (who) {
+        who.usd = Math.round((who.usd + spend.usd) * 1e4) / 1e4;
+        who.inputTokens += spend.inputTokens;
+        who.outputTokens += spend.outputTokens;
+        who.tokensOnly ||= tokensOnly;
+      } else t.by.push({ character: s.character, role: s.role, ...spend, tokensOnly });
+    }
+    return out;
+  }
+
   /** Spec (Phase 2): an agent on a ticket that repeats itself or goes nowhere is paused, and the user decides. */
   private checkStuck(sessionId: number, name: string, input: Record<string, unknown>): void {
     if (this.stuck.has(sessionId)) return;

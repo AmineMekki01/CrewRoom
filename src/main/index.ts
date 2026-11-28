@@ -333,6 +333,7 @@ function setup(): SessionManager {
     answer: (itemId: number, answer: string) => team.answer(itemId, answer),
     dismiss: (itemId: number) => team.dismiss(itemId),
     resume: (itemId: number) => team.resume(itemId),
+    ticketCosts: (projectId: number) => team.ticketCosts(projectId),
     listMessages: (projectId: number) => store.listMessages(projectId),
     startImprove: (i: { projectId: number; lead: string; helpers: string[]; question: string }) =>
       team.startImprove(i.projectId, i.lead, i.helpers, i.question).lead,

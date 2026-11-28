@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { isLarge, sizeText } from '../../../shared/review';
-import type { Character, Session, Ticket } from '../../../shared/types';
+import type { Character, Session, Ticket, TicketSpend } from '../../../shared/types';
+import { spendBy, spendLine } from '../../../shared/spend';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
@@ -12,6 +13,8 @@ type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' |
 export function TicketPanel(p: {
   ticket: Ticket;
   session?: Session;
+  /** What the ticket cost so far. */
+  spend?: TicketSpend;
   characters: Character[];
   onSave: (patch: Patch) => void;
   onDelete: () => void;
@@ -106,6 +109,12 @@ export function TicketPanel(p: {
                   {!!t.handin.decisions?.length && <><dt>Decisions</dt><dd><ul>{t.handin.decisions.map((d, i) => <li key={i}>{d}</li>)}</ul></dd></>}
                 </dl>
               )}
+            </div>
+          )}
+          {p.spend && (
+            <div className="spend">
+              <h3>Cost so far <span className="note">· {spendLine(p.spend)}</span></h3>
+              <p className="note">{spendBy(p.spend).join(' · ')}</p>
             </div>
           )}
           <Markdown text={t.spec} />

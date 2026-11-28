@@ -213,6 +213,15 @@ export class Store {
     return { id: Number(lastInsertRowid), sessionId, ts, event };
   }
 
+  /** turn_done rows of a project's sessions (or of one account's), in order: what was spent (see cost.ts). */
+  turnRows(o: { projectId?: number; accountId?: number; since?: number }): { session_id: number; ts: number; payload: string }[] {
+    const where = o.projectId != null ? 's.project_id = ?' : 's.account_id = ?';
+    // A session counts for `since` when it did anything after it; its earlier turns are needed to measure the first one.
+    return this.db.prepare(`SELECT e.session_id, e.ts, e.payload FROM events e JOIN sessions s ON s.id = e.session_id
+      WHERE ${where} AND e.kind = 'turn_done' AND e.session_id IN (SELECT session_id FROM events WHERE kind = 'turn_done' AND ts >= ?)
+      ORDER BY e.id`).all(o.projectId ?? o.accountId, o.since ?? 0) as { session_id: number; ts: number; payload: string }[];
+  }
+
   listEvents(sessionId: number): StoredEvent[] {
     return (this.db.prepare('SELECT * FROM events WHERE session_id = ? ORDER BY id').all(sessionId) as Row[]).map((r) => ({
       id: r.id,
