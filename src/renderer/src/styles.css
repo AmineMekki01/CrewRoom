@@ -644,3 +644,10 @@ button.cm-tag:hover { color: var(--accent); border-color: var(--accent); }
 .note.warn { color: var(--warn); }
 .criteria { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Settings › Projects › How QA tests the app */
+.setting-row.testing .segmented { margin: 8px 0 4px; }
+.native-check { list-style: none; padding: 0; margin: 10px 0 4px; display: grid; gap: 6px; }
+.native-check li { overflow-wrap: anywhere; }
+.fix-command { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.fix-command code { flex: 1; min-width: 0; padding: 4px 8px; border-radius: 6px; background: var(--surface-2, rgba(127,127,127,.12)); font-size: 12px; overflow-wrap: anywhere; }

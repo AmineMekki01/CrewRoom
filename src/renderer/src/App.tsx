@@ -380,7 +380,7 @@ export function App() {
             onRetry={(note) => attempt(() => swarm.retryTicket(ticket.id, note))}
             onAbandon={async () => { if (await attempt(() => swarm.abandonTicket(ticket.id))) setTicketId(null); }}
             onOpenSession={openSession}
-            githubRepo={project.githubRepo}
+            githubRepo={project.githubRepo} testing={project.testing}
             onCheckGitHub={() => attempt(() => swarm.pollGitHub(project.id))}
             onClose={() => setTicketId(null)}
           />

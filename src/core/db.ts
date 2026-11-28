@@ -101,6 +101,10 @@ export const migrations: string[] = [
   `ALTER TABLE accounts ADD COLUMN daily_usd REAL;`,
   // Costs read turns by kind and time.
   `CREATE INDEX events_by_kind_ts ON events(kind, ts);`,
+  // How QA tests the project: web, or also natively (ios / android).
+  `ALTER TABLE projects ADD COLUMN testing TEXT NOT NULL DEFAULT 'web';`,
+  // The lead marks tickets that need a check on a real phone (simulator or device).
+  `ALTER TABLE tickets ADD COLUMN needs_native INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDb(file: string): Db {

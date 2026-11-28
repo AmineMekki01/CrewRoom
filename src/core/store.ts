@@ -7,19 +7,19 @@ type Row = Record<string, any>;
 
 const toProject = (r: Row): Project => ({
   id: r.id, path: r.path, name: r.name, createdAt: r.created_at, defaultBranch: r.default_branch, maxConcurrent: r.max_concurrent,
-  githubRepo: r.github_repo, devCommand: r.dev_command,
+  githubRepo: r.github_repo, devCommand: r.dev_command, testing: r.testing ?? 'web',
 });
 const toTicket = (r: Row): Ticket => ({
   id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
   worktree: r.worktree, port: r.port, issue: r.issue, pr: r.pr, reviewer: r.reviewer, qa: r.qa, failures: r.failures,
-  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', needsDesign: !!r.needs_design, designer: r.designer ?? null, designBrief: r.design_brief ?? null, touches: JSON.parse(r.touches ?? '[]'), size: r.size ? JSON.parse(r.size) : null, handin: r.handin ? JSON.parse(r.handin) : null, createdAt: r.created_at, updatedAt: r.updated_at,
+  verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', needsDesign: !!r.needs_design, needsNative: !!r.needs_native, designer: r.designer ?? null, designBrief: r.design_brief ?? null, touches: JSON.parse(r.touches ?? '[]'), size: r.size ? JSON.parse(r.size) : null, handin: r.handin ? JSON.parse(r.handin) : null, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 const ticketColumns = {
   title: 'title', spec: 'spec', acceptance: 'acceptance', assignee: 'assignee', status: 'status', notes: 'notes',
   branch: 'branch', worktree: 'worktree', port: 'port', dependsOn: 'depends_on',
   issue: 'issue', pr: 'pr', reviewer: 'reviewer', qa: 'qa', failures: 'failures', verdicts: 'verdicts', round: 'round', appRound: 'app_round',
-  needsDesign: 'needs_design', designer: 'designer', designBrief: 'design_brief', touches: 'touches', size: 'size', handin: 'handin',
+  needsDesign: 'needs_design', needsNative: 'needs_native', designer: 'designer', designBrief: 'design_brief', touches: 'touches', size: 'size', handin: 'handin',
 } as const;
 type TicketPatch = Partial<Pick<Ticket, keyof typeof ticketColumns>>;
 const toMeeting = (r: Row): Meeting => ({
@@ -39,7 +39,7 @@ const toProposal = (r: Row): Proposal => ({
   id: r.id, projectId: r.project_id, question: r.question, lead: r.lead, features: JSON.parse(r.features),
   picked: r.picked ? JSON.parse(r.picked) : null, status: r.status, createdAt: r.created_at,
 });
-const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent', githubRepo: 'github_repo', devCommand: 'dev_command' } as const;
+const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent', githubRepo: 'github_repo', devCommand: 'dev_command', testing: 'testing' } as const;
 const toSession = (r: Row): Session => ({
   id: r.id,
   projectId: r.project_id,
@@ -100,7 +100,7 @@ export class Store {
     return (this.db.prepare('SELECT * FROM projects ORDER BY name').all() as Row[]).map(toProject);
   }
 
-  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand'>>): Project {
+  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand' | 'testing'>>): Project {
     for (const [k, v] of Object.entries(patch)) {
       this.db.prepare(`UPDATE projects SET ${projectColumns[k as keyof typeof projectColumns]} = ? WHERE id = ?`).run(v, id);
     }
@@ -115,10 +115,10 @@ export class Store {
       for (const d of drafts) {
         const { lastInsertRowid } = this.db
           .prepare(
-            `INSERT INTO tickets (project_id, title, spec, acceptance, depends_on, assignee, status, origin, needs_design, touches, created_at, updated_at)
-             VALUES (?, ?, ?, ?, '[]', ?, 'planned', ?, ?, ?, ?, ?)`,
+            `INSERT INTO tickets (project_id, title, spec, acceptance, depends_on, assignee, status, origin, needs_design, needs_native, touches, created_at, updated_at)
+             VALUES (?, ?, ?, ?, '[]', ?, 'planned', ?, ?, ?, ?, ?, ?)`,
           )
-          .run(projectId, d.title, d.spec, JSON.stringify(d.acceptance), d.assignee, origin, d.needsDesign ? 1 : 0, JSON.stringify(d.touches ?? []), now, now);
+          .run(projectId, d.title, d.spec, JSON.stringify(d.acceptance), d.assignee, origin, d.needsDesign ? 1 : 0, d.needsNative ? 1 : 0, JSON.stringify(d.touches ?? []), now, now);
         ids.set(d.key, Number(lastInsertRowid));
       }
       for (const d of drafts) {

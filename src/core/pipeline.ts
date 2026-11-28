@@ -127,6 +127,7 @@ export class Pipeline {
     const expected = step === 'review' ? 'in_review' : 'in_qa';
     if (t.status !== expected) throw new Error(`#${t.id} isn't waiting for ${step === 'review' ? 'a review' : 'QA'} right now.`);
     const p = team.store.getProject(t.projectId)!;
+    if (step === 'qa') team.ios.release(`${t.id}-qa`); // the verdict is in: the simulator is free for the next ticket
     const workdir = step === 'qa' ? qaWorktree(this.o.home, t) : reviewWorktree(this.o.home, t);
     if (fs.existsSync(workdir)) await sweepProof(workdir, evidenceDir(this.o.home, t, step));
     await shortenVideos(evidenceDir(this.o.home, t, step));
@@ -170,7 +171,6 @@ export class Pipeline {
     }
     if (step !== 'review') return this.ready(updated, p);
     const next = await this.afterReview(updated, p);
-    this.unverifiedAlert(t, from.character, v.unverified); // the ready line repeats it, since ready clears the ticket's items
     return next;
   }
 
@@ -284,6 +284,7 @@ export class Pipeline {
     // The designer may have two sessions on the ticket (brief, then check).
     for (const s of team.store.listSessions(t.projectId)) if (s.ticketId === t.id && s.role === 'designer') team.mgr.close(s.id);
     for (const app of ['dev', 'qa', 'review']) team.apps.stop(`${t.id}-${app}`);
+    team.ios.release(`${t.id}-qa`);
     await team.lock(p.id).run(async () => {
       try {
         if (t.worktree && t.branch) await removeWorktree(p.path, t.worktree, t.branch);
@@ -383,13 +384,6 @@ export class Pipeline {
       team.blockTicket(t.id, `Couldn't start QA ${t.qa}: ${(e as Error).message}`);
     }
     return team.store.getTicket(t.id)!;
-  }
-
-  /** An approval that leaves required checks unrun: the user decides whether that's enough. */
-  private unverifiedAlert(t: Ticket, by: string, unverified?: string[]): void {
-    if (!unverified?.length) return;
-    this.team.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id,
-      text: `${by} approved #${t.id} but couldn't verify: ${unverified.join('; ')}. Check it yourself before merging, or ask for it to be fixed.` });
   }
 
   /** Whether the reviewer ran on the same tool and model as the ticket's dev (the same model tends to miss the same things). */
