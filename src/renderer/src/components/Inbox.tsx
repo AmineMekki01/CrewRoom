@@ -15,6 +15,7 @@ const KIND: Record<InboxItem['kind'], { label: string; icon: string; action: str
   playbook: { label: 'Playbook changed', icon: 'list', action: 'See the playbook' },
   meeting: { label: 'Meeting wrapped up', icon: 'meetings', action: 'See the outcome' },
   stuck: { label: 'Looks stuck', icon: 'alert', action: 'Open session' },
+  resumed: { label: 'Picked back up', icon: 'activity', action: 'Pause all' },
 };
 
 export function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (a: string) => void }) {
@@ -37,6 +38,7 @@ export function Inbox(p: {
   onDismiss: (id: number) => void;
   onResume: (id: number) => void;
   onAlways: (requestId: string) => void;
+  onPauseResumed: (itemId: number) => void;
   onPermission: (requestId: string, d: 'allow' | 'deny') => void;
   onOpen: (item: InboxItem) => void;
 }) {
@@ -93,7 +95,7 @@ export function Inbox(p: {
             <p className="ibx-text">{i.text}</p>
             <div className="ibx-meta">
               <span className="ibx-time">{ago(i.createdAt)}</span>
-              <button className="ibx-link" onClick={() => p.onOpen(i)}>{KIND[i.kind].action}</button>
+              <button className="ibx-link" onClick={() => (i.kind === 'resumed' ? p.onPauseResumed(i.id) : p.onOpen(i))}>{KIND[i.kind].action}</button>
             </div>
           </div>
           <button className="icon-button small" onClick={() => p.onDismiss(i.id)} aria-label="Clear this update" title="Clear"><Icon name="close" size={14} /></button>

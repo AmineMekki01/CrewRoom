@@ -179,7 +179,7 @@ export interface CharacterError { file: string; message: string }
 /** A message between agents, or between an agent and the user ('you'). to = a character name, 'all' or 'you'. */
 export interface Message { id: number; projectId: number; ticketId: number | null; from: string; to: string; text: string; at: number; readAt: number | null }
 
-export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook' | 'meeting' | 'stuck';
+export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook' | 'meeting' | 'stuck' | 'resumed';
 
 /** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
 export interface InboxItem {
@@ -221,6 +221,9 @@ export interface SwarmApi {
   stop(sessionId: number): Promise<void>;
   resolvePermission(requestId: string, decision: 'allow' | 'deny'): Promise<void>;
   allowAlways(requestId: string): Promise<void>;
+  pauseResumed(itemId: number): Promise<void>;
+  resumeOnOpen(): Promise<boolean>;
+  setResumeOnOpen(on: boolean): Promise<void>;
   listRules(projectId: number): Promise<PermissionRule[]>;
   removeRule(id: number): Promise<void>;
   setSafety(projectId: number, safety: Safety): Promise<Project>;

@@ -346,8 +346,15 @@ export class SessionManager extends EventEmitter {
     return [...this.pending.values()].map((p) => p.request);
   }
 
-  recoverOnStartup(): void {
+  /** After a restart nothing runs: every session becomes idle. Returns the ones that were working, to pick back up. */
+  recoverOnStartup(): number[] {
+    const interrupted = this.store.interruptedSessions();
     this.store.markRunningAsIdle();
+    return interrupted;
+  }
+
+  isParked(sessionId: number): boolean {
+    return this.parked.has(sessionId);
   }
 
   removeProject(projectId: number): void {
