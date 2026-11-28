@@ -5,7 +5,7 @@ export const NOTIFY_GROUPS: { id: string; label: string; hint: string; kinds: In
   { id: 'asks', label: 'A character asks you something', hint: 'Questions and permission requests: their work waits for you.', kinds: ['question', 'permission'], on: true },
   { id: 'merge', label: 'Work is ready to merge', hint: 'Review and QA passed.', kinds: ['review'], on: true },
   { id: 'plans', label: 'A plan or ideas are ready', hint: 'Tickets or features waiting for your approval.', kinds: ['plan', 'proposal'], on: true },
-  { id: 'problems', label: 'Something needs a look', hint: 'Blocked tickets, accounts at their cap, agents stuck.', kinds: ['alert'], on: true },
+  { id: 'problems', label: 'Something needs a look', hint: 'Blocked tickets, accounts at their cap, agents stuck.', kinds: ['alert', 'stuck'], on: true },
   { id: 'meetings', label: 'A meeting wrapped up on its own', hint: 'After 3 hours with no messages.', kinds: ['meeting'], on: false },
 ];
 

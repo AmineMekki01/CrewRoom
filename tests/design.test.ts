@@ -64,6 +64,13 @@ describe('design brief before the build', () => {
     c.opened.at(-1)!.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
     expect(c.team.inbox(c.projectId)).toEqual([expect.objectContaining({ kind: 'alert', ticketId: t.id, text: expect.stringContaining('Maya stopped without a design brief') })]);
   });
+
+  test("a turn that was stopped (Crewroom closing the session after the verdict, or you) isn't flagged", async () => {
+    const c = await crew({ designer: true });
+    await planUi(c);
+    c.opened.at(-1)!.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1, stopped: true });
+    expect(c.team.inbox(c.projectId).filter((i: any) => /stopped without/.test(i.text))).toEqual([]);
+  });
 });
 
 describe('design check after review', () => {

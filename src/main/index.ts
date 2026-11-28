@@ -197,7 +197,7 @@ function setup(): SessionManager {
   const notifyPrefs = (): Record<string, boolean> => { try { return JSON.parse(store.getSetting('notifications') ?? '{}'); } catch { return {}; } };
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up', stuck: 'An agent looks stuck',
   };
   function notify(item: InboxItem): void {
     if (!shouldNotify(item.kind, notifyPrefs())) return; // your choice in Settings › General
@@ -333,6 +333,7 @@ function setup(): SessionManager {
     answer: (itemId: number, answer: string) => team.answer(itemId, answer),
     dismiss: (itemId: number) => team.dismiss(itemId),
     resume: (itemId: number) => team.resume(itemId),
+    ticketCosts: (projectId: number) => team.ticketCosts(projectId),
     listMessages: (projectId: number) => store.listMessages(projectId),
     startImprove: (i: { projectId: number; lead: string; helpers: string[]; question: string }) =>
       team.startImprove(i.projectId, i.lead, i.helpers, i.question).lead,
@@ -360,7 +361,7 @@ function setup(): SessionManager {
         .map((s) => ({ sessionId: s.id, title: s.title, role: s.role })),
     }),
     characterChat: (projectId: number, name: string, create = true) => (create ? team.chatFor(projectId, name) : team.chatFor(projectId, name, { create: false })),
-    listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id), notice: accounts.notice(a.id) })),
+    listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id), notice: accounts.notice(a.id), ...(a.apiKey ? { spentToday: accounts.spentToday(a.id) } : {}) })),
     listModels: async () => {
       // Each tool's own list, read once per run: Claude Code's picker (no tokens) and Codex's model cache.
       const own = accounts.list('claude-code').find((a) => a.configDir && a.email);
@@ -402,7 +403,7 @@ function setup(): SessionManager {
       await accounts.refreshInfo(accountId);
       await accounts.refresh(accountId);
     },
-    updateAccount: (id: number, patch: { cap?: number; enabled?: boolean; label?: string }) => accounts.update(id, patch),
+    updateAccount: (id: number, patch: { cap?: number; enabled?: boolean; label?: string; dailyUsd?: number | null }) => accounts.update(id, patch),
     removeAccount: async (id: number) => {
       const a = accounts.get(id);
       if (a && await confirm(`Remove ${a.label}?`, 'Agents stop using it. Its login folder stays on disk.', 'Remove')) accounts.remove(id);

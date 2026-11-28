@@ -14,6 +14,7 @@ const KIND: Record<InboxItem['kind'], { label: string; icon: string; action: str
   memory: { label: 'Learned', icon: 'memory', action: 'See what they learned' },
   playbook: { label: 'Playbook changed', icon: 'list', action: 'See the playbook' },
   meeting: { label: 'Meeting wrapped up', icon: 'meetings', action: 'See the outcome' },
+  stuck: { label: 'Looks stuck', icon: 'alert', action: 'Open session' },
 };
 
 export function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (a: string) => void }) {
@@ -22,7 +23,7 @@ export function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (a: stri
     <div className="ibx-answer">
       {item.options && <div className="ibx-options">{item.options.map((o) => <button key={o} onClick={() => onAnswer(o)}>{o}</button>)}</div>}
       <form className="ibx-reply" onSubmit={(e) => { e.preventDefault(); if (text.trim()) onAnswer(text.trim()); }}>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder={item.options ? 'Or write your own answer' : 'Your answer'} aria-label="Answer" />
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder={item.kind === 'stuck' ? 'Or tell them what to try instead' : item.options ? 'Or write your own answer' : 'Your answer'} aria-label="Answer" />
         <button type="submit" className="primary" disabled={!text.trim()}>Send</button>
       </form>
     </div>
@@ -63,7 +64,7 @@ export function Inbox(p: {
                 <span className="ibx-time">{ago(i.createdAt)}</span>
               </div>
               <p className="ibx-text">{i.text}</p>
-              {i.kind === 'question' && <Answer item={i} onAnswer={(a) => p.onAnswer(i.id, a)} />}
+              {(i.kind === 'question' || i.kind === 'stuck') && <Answer item={i} onAnswer={(a) => p.onAnswer(i.id, a)} />}
               <div className="ibx-actions">
                 {i.kind === 'permission' && i.requestId && <>
                   <button className="primary" onClick={() => p.onPermission(i.requestId!, 'allow')}>Allow</button>

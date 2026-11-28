@@ -1,3 +1,4 @@
+import { addTurns, turnRows, turnsBySession } from './cost';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -103,9 +104,9 @@ export async function sdkInfo(configDir: string | null): Promise<{ email: string
   }
 }
 
-interface Row { id: number; provider: Provider; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number; retired?: number; api_key?: string | null }
+interface Row { id: number; provider: Provider; label: string; config_dir: string | null; cap: number; enabled: number; email: string | null; plan: string | null; created_at: number; retired?: number; api_key?: string | null; daily_usd?: number | null }
 const toAccount = (r: Row): Account => ({
-  id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at, retired: !!r.retired, apiKey: !!r.api_key,
+  id: r.id, provider: r.provider ?? 'claude-code', label: r.label, configDir: r.config_dir, cap: r.cap, enabled: !!r.enabled, email: r.email, plan: r.plan, createdAt: r.created_at, retired: !!r.retired, apiKey: !!r.api_key, dailyUsd: r.daily_usd ?? null,
 });
 const NAME: Record<Provider, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode' };
 const clampCap = (n: number) => Math.min(100, Math.max(10, Math.round(n)));
@@ -151,6 +152,8 @@ export class Accounts {
     }
     if (this.wake) clearTimeout(this.wake);
     const next = [...this.usages.values()].map((x) => x.resetsAt).filter((t): t is number => !!t && t > Date.now());
+    // A daily $ limit frees its account at midnight.
+    if (this.list().some((a) => a.apiKey && a.dailyUsd != null)) next.push(new Date().setHours(24, 0, 0, 0));
     // A limit that resets frees the account even when the usage call is down (spec §23).
     if (next.length) this.wake = setTimeout(() => this.notify(), Math.min(Math.min(...next) - Date.now() + 1000, 2 ** 31 - 1));
   }
@@ -310,7 +313,27 @@ export class Accounts {
 
   overCap(id: number): boolean {
     const a = this.get(id);
+    if (a?.apiKey && a.dailyUsd != null && this.spentToday(id) >= a.dailyUsd) return true; // its $ for today is used up
     return !a || 100 - this.room(id) >= a.cap;
+  }
+
+  /** $ the account's sessions spent since midnight (local time), at API prices. */
+  spentToday(id: number): number {
+    // Asked before every turn: read again at most every 15 s.
+    const hit = this.spent.get(id);
+    if (hit && Date.now() - hit.at < 15_000) return hit.usd;
+    const since = new Date().setHours(0, 0, 0, 0);
+    const total = [...turnsBySession(turnRows(this.db, { accountId: id, since })).values()]
+      .reduce((n, t) => n + addTurns(t, since, (x) => x.accountId === id).usd, 0);
+    const usd = Math.round(total * 1e4) / 1e4;
+    this.spent.set(id, { at: Date.now(), usd });
+    return usd;
+  }
+  private spent = new Map<number, { at: number; usd: number }>();
+
+  /** A turn on the account ended: its spend is read again next time. */
+  spendChanged(id: number): void {
+    this.spent.delete(id);
   }
 
   /** The accounts in use (retired terminal logins left out). */
@@ -390,9 +413,14 @@ export class Accounts {
     return this.get(id)!;
   }
 
-  update(id: number, patch: { cap?: number; enabled?: boolean; label?: string; email?: string | null; plan?: string | null }): Account {
+  update(id: number, patch: { cap?: number; enabled?: boolean; label?: string; email?: string | null; plan?: string | null; dailyUsd?: number | null }): Account {
     const a = this.get(id);
     if (!a) throw new Error(`no account ${id}`);
+    if (patch.dailyUsd !== undefined) {
+      // 0 is a real limit (no new work on the account); empty is none.
+      const v = patch.dailyUsd == null || !(patch.dailyUsd >= 0) ? null : Math.round(patch.dailyUsd * 100) / 100;
+      this.db.prepare('UPDATE accounts SET daily_usd = ? WHERE id = ?').run(v, id);
+    }
     this.db.prepare('UPDATE accounts SET cap = ?, enabled = ?, label = ?, email = ?, plan = ? WHERE id = ?').run(
       patch.cap != null ? clampCap(patch.cap) : a.cap, (patch.enabled ?? a.enabled) ? 1 : 0, patch.label?.trim() || a.label,
       patch.email !== undefined ? patch.email : a.email, patch.plan !== undefined ? patch.plan : a.plan, id);

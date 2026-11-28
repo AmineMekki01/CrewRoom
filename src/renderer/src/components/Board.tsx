@@ -7,6 +7,8 @@ import { Icon } from './Icon';
 import type { CrewStatus } from '../../../shared/crew';
 import { waitsFor } from '../../../shared/parallel';
 import { isLarge, sizeText } from '../../../shared/review';
+import { spendLine, spendShort } from '../../../shared/spend';
+import type { TicketSpend } from '../../../shared/types';
 
 // Without GitHub, "in review" means waiting for the user's local merge.
 const LOCAL_COLUMNS: { title: string; statuses: TicketStatus[] }[] = [
@@ -49,6 +51,8 @@ export function Board(p: {
   sessions: Session[];
   characters: Character[];
   selected: number | null;
+  /** What each ticket cost so far, by id. */
+  costs?: Record<number, TicketSpend>;
   /** Open tickets changing the same files (spec §25). */
   overlaps?: { ticketId: number; with: number; files: string[] }[];
   onSetupGit: () => void;
@@ -165,6 +169,7 @@ export function Board(p: {
                       <span>{t.assignee}</span>
                       <Verdicts t={t} />
                       {t.size && t.status !== 'merged' && <span className={`note ${isLarge(t.size) ? 'warn' : ''}`} title={`${sizeText(t.size)}${isLarge(t.size) ? ': large, harder to review well' : ''}`}>+{t.size.added} −{t.size.removed}{isLarge(t.size) ? ' · large' : ''}</span>}
+                      {p.costs?.[t.id] && (p.costs[t.id].usd > 0 || p.costs[t.id].outputTokens > 0) && <span className="note" title={spendLine(p.costs[t.id])}>{spendShort(p.costs[t.id])}</span>}
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
                       {t.status === 'approved' && !waitingOn.length && (() => {
                         const w = waitsFor(t, p.tickets);

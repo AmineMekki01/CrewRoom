@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { Db } from './db';
+import { turnRows, type TurnRow } from './cost';
 import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../shared/types';
 
 type Row = Record<string, any>;
@@ -211,6 +212,11 @@ export class Store {
       .run(sessionId, ts, event.kind, JSON.stringify(event));
     this.touch(sessionId);
     return { id: Number(lastInsertRowid), sessionId, ts, event };
+  }
+
+  /** turn_done rows of a project's sessions (or of one account's), in order: what was spent (see cost.ts). */
+  turnRows(o: { projectId?: number; accountId?: number; since?: number }): TurnRow[] {
+    return turnRows(this.db, o);
   }
 
   listEvents(sessionId: number): StoredEvent[] {

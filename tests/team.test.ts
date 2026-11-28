@@ -776,3 +776,13 @@ describe('chat polish', () => {
     expect(p).toContain('not internal session numbers');
   });
 });
+
+test("a dev can't hand in while its own question to the user is open; once answered or dismissed it can", async () => {
+  const c = await crew();
+  const { a } = await c.twoDevs();
+  const dev = c.store.listSessions(c.projectId).find((s) => s.ticketId === a.id && s.role === 'dev')!;
+  const q = c.team.askHuman(c.projectId, dev.id, 'Amine', 'Native clipboard or web API?', ['web', 'native']);
+  await expect(c.team.setTicketStatus(a.id, 'in_review', '', 'Amine')).rejects.toThrow(/waiting for the user's answer/);
+  c.team.answer(q, 'web');
+  await expect(c.team.setTicketStatus(a.id, 'in_review', '', 'Amine')).rejects.toThrow(/commit your work first/);
+});
