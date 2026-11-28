@@ -90,6 +90,8 @@ export interface Ticket {
   origin: 'plan' | 'chat' | 'meeting';
   /** Spec §27: changes what users see, so the designer writes a brief before the build and checks it after review. */
   needsDesign: boolean;
+  /** Checked on a phone too (simulator or device), when the project tests natively. */
+  needsNative: boolean;
   designer: string | null;
   designBrief: string | null;
   /** Files or folders the lead expects it to change (tickets sharing some don't run at the same time). */
@@ -107,7 +109,7 @@ export interface CriterionCheck { criterion: string; met: boolean | 'unverified'
 
 /** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
 export interface TicketDraft {
-  key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean;
+  key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean; needsNative?: boolean;
   /** Files or folders it will likely change: tickets that share some don't run at the same time. */
   touches?: string[];
 }
@@ -220,7 +222,7 @@ export interface SwarmApi {
   listTickets(projectId: number): Promise<Ticket[]>;
   approvePlan(projectId: number): Promise<Ticket[]>;
   discardPlan(projectId: number): Promise<void>;
-  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign'>>): Promise<Ticket>;
+  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative'>>): Promise<Ticket>;
   deleteTicket(id: number): Promise<void>;
   setMaxConcurrent(projectId: number, n: number): Promise<Project>;
   /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */

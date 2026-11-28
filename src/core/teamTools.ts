@@ -53,6 +53,7 @@ const draftShape = z.object({
   dependsOn: z.array(z.string()).describe('Keys of tickets that must be merged first'),
   assignee: z.string().describe('Name of the dev to build it'),
   needsDesign: z.boolean().optional().describe('True when it adds or changes what users see (screens, flows, wording): the designer writes a brief first and checks the result'),
+  needsNative: z.boolean().optional().describe('Only when the project tests natively: true when the change behaves differently on a phone than in a browser, so QA also checks it on one'),
   touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
 });
 
