@@ -7,6 +7,7 @@ import { deniedGitCommand, devSandbox, readOnlySandbox, reviewSandbox, toolGuard
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
+import { covers, ruleFor, type RuleDraft } from './rules';
 import { IosRunner } from './simulator';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
@@ -25,7 +26,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { Testing, TicketSpend } from '../shared/types';
+import type { PermissionRule, Testing, TicketSpend } from '../shared/types';
 import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
@@ -155,9 +156,14 @@ export class Team extends EventEmitter implements TeamPort {
       const s = this.store.getSession(r.sessionId);
       if (!s) return;
       const i = (r.input ?? {}) as Record<string, unknown>;
-      const what = String(i.command ?? i.file_path ?? i.url ?? '').split('\n')[0].slice(0, 160);
-      this.addItem({ projectId: s.projectId, kind: 'permission', sessionIds: [s.id], ticketId: s.ticketId, requestId: r.requestId,
-        text: `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}` });
+      const rule = ruleFor(r.toolName, i);
+      // Covered by one of the user's "Always" answers: allowed without asking (the decision is in the session's log).
+      if (rule && this.store.listRules(s.projectId).some((x) => covers(x, rule))) { this.mgr.resolvePermission(r.requestId, 'allow'); return; }
+      if (rule) this.askedRules.set(r.requestId, { projectId: s.projectId, rule });
+      const what = String(i.command ?? i.file_path ?? i.path ?? i.url ?? '').split('\n')[0].slice(0, 160);
+      const text = rule?.kind === 'host' ? `${s.character} wants to reach ${rule.value}` : `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}`;
+      this.addItem({ projectId: s.projectId, kind: 'permission', sessionIds: [s.id], ticketId: s.ticketId, requestId: r.requestId, text,
+        options: rule ? [`Always allow: ${rule.label}`] : undefined });
     });
     // The user wrote to a paused agent: that is their answer, so its stuck item is done.
     mgr.on('released', (sessionId: number) => {
@@ -165,7 +171,7 @@ export class Team extends EventEmitter implements TeamPort {
       this.stuckWatch.reset(sessionId);
       this.resolveWhere((i) => i.kind === 'stuck' && i.sessionIds.includes(sessionId));
     });
-    mgr.on('permissionResolved', (requestId: string) => this.resolveWhere((i) => i.requestId === requestId));
+    mgr.on('permissionResolved', (requestId: string) => { this.askedRules.delete(requestId); this.resolveWhere((i) => i.requestId === requestId); });
   }
 
   /** Open inbox items for a project, newest first. */
@@ -199,6 +205,29 @@ export class Team extends EventEmitter implements TeamPort {
     // A dev waits for its answer before handing in: tell it there won't be one.
     const s = item.kind === 'question' ? this.store.getSession(item.sessionIds[0]) : undefined;
     if (s) this.mgr.deliver(s.id, USER, "I didn't answer your question: go with the option you recommended, and say so in what you hand in.", { wake: true });
+  }
+
+  /** Requests waiting for the user that an "Always" answer could cover, by request id. */
+  private askedRules = new Map<string, { projectId: number; rule: RuleDraft }>();
+
+  /** "Always for this project": allow this request, keep the rule, and allow the waiting requests it covers. */
+  allowAlways(requestId: string): void {
+    const asked = this.askedRules.get(requestId);
+    if (!asked) { this.mgr.resolvePermission(requestId, 'allow'); return; }
+    this.store.addRule(asked.projectId, asked.rule.kind, asked.rule.value);
+    for (const [rid, x] of [...this.askedRules]) {
+      if (x.projectId !== asked.projectId || !covers(asked.rule, x.rule)) continue;
+      this.askedRules.delete(rid);
+      this.mgr.resolvePermission(rid, 'allow');
+    }
+  }
+
+  rules(projectId: number): PermissionRule[] {
+    return this.store.listRules(projectId);
+  }
+
+  removeRule(id: number): void {
+    this.store.removeRule(id);
   }
 
   /** Resume agents paused by the loop guard. */

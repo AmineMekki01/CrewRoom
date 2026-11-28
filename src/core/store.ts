@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { Db } from './db';
 import { turnRows, type TurnRow } from './cost';
-import type { Feature, InboxItem, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../shared/types';
+import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../shared/types';
 
 type Row = Record<string, any>;
 
@@ -81,6 +81,7 @@ export class Store {
   removeProject(id: number): void {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM chunks WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM permission_rules WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM meeting_messages WHERE meeting_id IN (SELECT id FROM meetings WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM meetings WHERE project_id = ?').run(id);
       this.db.prepare("DELETE FROM memory_notes WHERE project_id = ? AND scope = 'project'").run(id);
@@ -212,6 +213,19 @@ export class Store {
       .run(sessionId, ts, event.kind, JSON.stringify(event));
     this.touch(sessionId);
     return { id: Number(lastInsertRowid), sessionId, ts, event };
+  }
+
+  addRule(projectId: number, kind: PermissionRule['kind'], value: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO permission_rules (project_id, kind, value, created_at) VALUES (?, ?, ?, ?)').run(projectId, kind, value, Date.now());
+  }
+
+  listRules(projectId: number): PermissionRule[] {
+    return (this.db.prepare('SELECT * FROM permission_rules WHERE project_id = ? ORDER BY id').all(projectId) as Row[])
+      .map((r) => ({ id: r.id, projectId: r.project_id, kind: r.kind, value: r.value, createdAt: r.created_at }));
+  }
+
+  removeRule(id: number): void {
+    this.db.prepare('DELETE FROM permission_rules WHERE id = ?').run(id);
   }
 
   /** turn_done rows of a project's sessions (or of one account's), in order: what was spent (see cost.ts). */

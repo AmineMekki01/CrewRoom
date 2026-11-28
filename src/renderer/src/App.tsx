@@ -396,6 +396,7 @@ export function App() {
       onDismiss={(id) => attempt(() => swarm.dismiss(id))}
       onResume={(id) => attempt(() => swarm.resume(id))}
       onPermission={(rid, d) => attempt(() => swarm.resolvePermission(rid, d))}
+      onAlways={(rid) => attempt(() => swarm.allowAlways(rid))}
       onOpen={(i) => {
         setPanel(null);
         const o = openTargetFor(i);
