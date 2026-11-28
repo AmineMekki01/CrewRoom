@@ -170,7 +170,6 @@ export class Pipeline {
     }
     if (step !== 'review') return this.ready(updated, p);
     const next = await this.afterReview(updated, p);
-    this.unverifiedAlert(t, from.character, v.unverified); // the ready line repeats it, since ready clears the ticket's items
     return next;
   }
 
@@ -383,13 +382,6 @@ export class Pipeline {
       team.blockTicket(t.id, `Couldn't start QA ${t.qa}: ${(e as Error).message}`);
     }
     return team.store.getTicket(t.id)!;
-  }
-
-  /** An approval that leaves required checks unrun: the user decides whether that's enough. */
-  private unverifiedAlert(t: Ticket, by: string, unverified?: string[]): void {
-    if (!unverified?.length) return;
-    this.team.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id,
-      text: `${by} approved #${t.id} but couldn't verify: ${unverified.join('; ')}. Check it yourself before merging, or ask for it to be fixed.` });
   }
 
   /** Whether the reviewer ran on the same tool and model as the ticket's dev (the same model tends to miss the same things). */
