@@ -3,7 +3,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
-import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
+import { deniedGitCommand, devSandbox, reviewSandbox, toolGuard } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
@@ -1046,6 +1046,13 @@ export class Team extends EventEmitter implements TeamPort {
     if (ctx.ticketId != null) this.ios.release(`${ctx.ticketId}-qa`);
   }
 
+  /** The ticket's proof folder (every round and role), created so agents can be given it to read. */
+  private proofRoot(t: Ticket): string {
+    const dir = path.dirname(evidenceDir(this.o.home, t, 'dev'));
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
   /** Folders with a run_tests going (one at a time each). */
   private testing = new Set<string>();
 
@@ -1210,12 +1217,13 @@ export class Team extends EventEmitter implements TeamPort {
       const qaBrowser = this.browserTools(ticket, 'qa');
       const tmpDir = scratchFor(this.o.home, ticket, '-qa');
       fs.mkdirSync(tmpDir, { recursive: true });
+      const proofRoot = this.proofRoot(ticket);
       const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
       return {
         cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
         sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: this.agentCache() }),
-        additionalDirectories: [tmpDir],
-        preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
+        additionalDirectories: [tmpDir, proofRoot],
+        preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,
         env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...this.agentCacheEnv(), ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
         mcpServers: { ...mcpServers, ...qaBrowser?.mcpServers },
@@ -1227,6 +1235,7 @@ export class Team extends EventEmitter implements TeamPort {
       // A scratch folder outside the worktree, so quick checks never end up in the commit.
       const tmpDir = scratchDir!;
       fs.mkdirSync(tmpDir, { recursive: true });
+      const proofRoot = this.proofRoot(ticket);
       const devBrowser = p.githubRepo ? this.browserTools(ticket, 'dev') : null;
       const env: Record<string, string> = {
         PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...this.agentCacheEnv(), ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
@@ -1243,8 +1252,8 @@ export class Team extends EventEmitter implements TeamPort {
         // branch writes. Never the repo's config, hooks, HEAD or the user's branches (review of 5b, C1).
         codex: { sandboxMode: 'workspace-write', crew, browser: devBrowser?.mcpServers.playwright,
           writable: [dirs.own, `${dirs.common}/objects`, `${dirs.common}/refs/heads/swarm`, `${dirs.common}/logs`, this.agentCache()] },
-        additionalDirectories: [tmpDir],
-        preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
+        additionalDirectories: [tmpDir, proofRoot],
+        preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,
         env,
         mcpServers: { ...mcpServers, ...devBrowser?.mcpServers },
