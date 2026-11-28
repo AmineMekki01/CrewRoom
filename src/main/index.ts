@@ -34,7 +34,7 @@ import { Accounts, sdkInfo, sdkUsage } from '../core/accounts';
 import { localEmbedder } from '../core/embedder';
 import { haikuComplete } from '../core/noteWriter';
 import { Team } from '../core/team';
-import type { InboxItem, Testing } from '../shared/types';
+import type { InboxItem, Safety, Testing } from '../shared/types';
 import { gitState, installHooks } from '../core/git';
 import { claudeAccount } from '../core/account';
 import { spawnPty, writePty, resizePty, killPty, killAllPty } from './pty';
@@ -304,6 +304,8 @@ function setup(): SessionManager {
     allowAlways: (requestId: string) => team.allowAlways(requestId),
     listRules: (projectId: number) => team.rules(projectId),
     removeRule: (id: number) => team.removeRule(id),
+    setSafety: (projectId: number, safety: Safety) => team.setSafety(projectId, safety),
+    recentDecisions: (projectId: number) => team.recentDecisions(projectId),
     projectGit: (projectId: number) => gitState(store.getProject(projectId)!.path),
     setupProject: async (projectId: number) => {
       const p = store.getProject(projectId)!;

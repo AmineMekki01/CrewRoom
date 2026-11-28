@@ -1,6 +1,6 @@
 import { usdText } from '../../../shared/spend';
 import { useEffect, useState } from 'react';
-import type { Account, Character, ModelChoice, NativeCheck, NativeFix, Project, Provider, Testing, Usage } from '../../../shared/types';
+import type { Account, Character, Decision, ModelChoice, NativeCheck, NativeFix, PermissionRule, Project, Provider, Safety, Testing, Usage } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
 import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
@@ -354,6 +354,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                     <button onClick={() => onSetMax(p.id, p.maxConcurrent + 1)} disabled={p.maxConcurrent >= 8} aria-label="More">+</button>
                   </span>
                 </div>
+                <SafetySetting project={p} />
                 <TestingSetting project={p} />
                 <PlaybookView projectId={p.id} />
               </div>
@@ -362,6 +363,70 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
           </>
         )}
         {section === 'accounts' && (<><h2>Accounts</h2><AccountsTab accounts={accounts} onLogin={onLogin} /></>)}
+      </div>
+    </div>
+  );
+}
+
+const SAFETY: { id: Safety; label: string; hint: string }[] = [
+  { id: 'careful', label: 'Careful', hint: 'Agents reach package registries only and ask before any other website. Every new package is listed on Ready to merge.' },
+  { id: 'balanced', label: 'Balanced', hint: 'Package registries and known dev sites (Expo, Playwright) are fine; other websites ask. Odd packages are flagged on Ready to merge.' },
+  { id: 'handsoff', label: 'Hands-off', hint: 'Any website is fine and packages are only listed on the ticket. Secrets and files outside the project stay off limits.' },
+];
+
+/** How much agents ask, what they can and can't do, the user's rules and the last decisions (spec: contain, don't ask). */
+function SafetySetting({ project }: { project: Project }) {
+  const [rules, setRules] = useState<PermissionRule[]>([]);
+  const [decisions, setDecisions] = useState<Decision[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => Promise.all([swarm.listRules(project.id), swarm.recentDecisions(project.id)]).then(([r, d]) => { setRules(r); setDecisions(d); }).catch((e) => setError(message(e)));
+  useEffect(() => { void load(); }, [project.id]);
+  const level = SAFETY.find((s) => s.id === project.safety) ?? SAFETY[1];
+  return (
+    <div className="setting-row safety">
+      <div className="grow">
+        <b>How much should agents ask?</b>
+        <div className="note">{level.hint}</div>
+        <div className="segmented" role="group" aria-label="How much should agents ask?">
+          {SAFETY.map((s) => (
+            <button key={s.id} className={project.safety === s.id ? 'on' : ''} aria-pressed={project.safety === s.id} title={s.hint}
+              onClick={() => swarm.setSafety(project.id, s.id).then(() => setError(null), (e) => setError(message(e)))}>{s.label}</button>
+          ))}
+        </div>
+        {error && <div className="callout small bad" role="alert">{error}</div>}
+        <details className="safety-details">
+          <summary>What agents can do</summary>
+          <ul className="safety-list">
+            <li>✓ Read the project, and change it only in their own copy of the branch</li>
+            <li>✓ Run its tests and the app; read their own ticket's screenshots</li>
+            <li>✓ Reach {project.safety === 'careful' ? 'package registries (npm, PyPI…)' : project.safety === 'handsoff' ? 'any website' : 'package registries and known dev sites (Expo, Playwright)'}{project.safety === 'handsoff' ? '' : ', plus your rules below; anything else asks you'}</li>
+            <li>✗ Never read your secrets: .env files (not .env.example), ~/.ssh, ~/.aws, cloud and package tokens</li>
+            <li>✗ Never write or delete outside their folders, push, merge or change git settings (Crewroom pushes after its checks)</li>
+            <li>✓ Crewroom checks every hand-in for keys and tokens before anything is pushed, and new packages on npm</li>
+            <li className="note">Claude characters are held to this by macOS's sandbox. Codex and OpenCode characters can only write in their own folder, but their sandbox can't stop them reading files like ~/.ssh or .env: if that matters, keep them on projects without secrets, or move those characters to Claude.</li>
+          </ul>
+        </details>
+        <details className="safety-details">
+          <summary>Your rules ({rules.length})</summary>
+          {rules.length ? (
+            <ul className="safety-list">
+              {rules.map((r) => (
+                <li key={r.id}>
+                  {r.kind === 'host' ? `Reach ${r.value}` : `Read files in ${r.value.replace(/^\/Users\/[^/]+/, '~')}`} <span className="note">· added {new Date(r.createdAt).toLocaleDateString()}</span>{' '}
+                  <button className="danger-link" onClick={() => swarm.removeRule(r.id).then(load, (e) => setError(message(e)))}>Remove</button>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="note">None yet. Answer “Always allow” on a permission card to add one.</p>}
+        </details>
+        <details className="safety-details" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open) void load(); }}>
+          <summary>Recent decisions</summary>
+          {decisions.length ? (
+            <ul className="safety-list">
+              {decisions.map((d, i) => <li key={i}><b>{d.character}</b> {d.what} <span className="note">· {d.decision} · {new Date(d.at).toLocaleString()}</span></li>)}
+            </ul>
+          ) : <p className="note">Nothing asked yet.</p>}
+        </details>
       </div>
     </div>
   );

@@ -25,6 +25,8 @@ const api: SwarmApi = {
   allowAlways: invoke('allowAlways'),
   listRules: invoke('listRules'),
   removeRule: invoke('removeRule'),
+  setSafety: invoke('setSafety'),
+  recentDecisions: invoke('recentDecisions'),
   onEvent: on('event'),
   onSession: on('session'),
   onPermission: on('permission'),

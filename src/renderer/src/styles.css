@@ -651,3 +651,10 @@ button.cm-tag:hover { color: var(--accent); border-color: var(--accent); }
 .native-check li { overflow-wrap: anywhere; }
 .fix-command { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
 .fix-command code { flex: 1; min-width: 0; padding: 4px 8px; border-radius: 6px; background: var(--surface-2, rgba(127,127,127,.12)); font-size: 12px; overflow-wrap: anywhere; }
+
+/* Settings › Projects › Safety */
+.setting-row.safety .segmented { margin: 8px 0 4px; }
+.safety-details { margin-top: 8px; }
+.safety-details summary { cursor: pointer; font-weight: 600; }
+.safety-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.handin li.warn { color: var(--warn, #b26a00); }

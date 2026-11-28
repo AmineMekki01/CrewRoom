@@ -107,3 +107,50 @@ describe('step 2: secrets are never read', () => {
     expect(c.opened.at(-1)!.opts.disallowedTools).toEqual(expect.arrayContaining(['Read(**/.env)']));
   });
 });
+
+describe('step 3: how much agents ask, per project', () => {
+  test('Careful: package registries only; Balanced (default): also known dev sites; Hands-off: any website, never secrets', async () => {
+    const c = await crew();
+    expect(c.store.getProject(c.projectId)!.safety).toBe('balanced');
+    let { amine } = await c.twoDevs();
+    expect(amine.opts.sandbox!.network!.allowedDomains).toEqual(expect.arrayContaining(['registry.npmjs.org', 'api.expo.dev']));
+    const c2 = await crew();
+    c2.team.setSafety(c2.projectId, 'careful');
+    ({ amine } = await c2.twoDevs());
+    expect(amine.opts.sandbox!.network!.allowedDomains).toContain('registry.npmjs.org');
+    expect(amine.opts.sandbox!.network!.allowedDomains).not.toContain('api.expo.dev');
+    expect(amine.opts.sandbox!.filesystem!.denyRead).toEqual(expect.arrayContaining(['~/.ssh']));
+  });
+
+  test('Hands-off answers website requests itself; secrets stay blocked whatever the level', async () => {
+    const c = await crew();
+    c.team.setSafety(c.projectId, 'handsoff');
+    const { a, amine } = await c.twoDevs();
+    const dev = c.store.listSessions(c.projectId).find((s: any) => s.ticketId === a.id && s.role === 'dev')!;
+    const resolved: string[] = [];
+    c.mgr.resolvePermission = (rid: string, d: string) => { resolved.push(`${rid}:${d}`); };
+    c.mgr.emit('permission', { requestId: 'r1', sessionId: dev.id, toolName: 'SandboxNetworkAccess', input: { host: 'docs.example.org' } });
+    expect(resolved).toEqual(['r1:allow']);
+    expect(c.store.openInbox(c.projectId).some((i: any) => i.requestId === 'r1')).toBe(false);
+    expect(amine.opts.sandbox!.filesystem!.denyRead).toEqual(expect.arrayContaining(['~/.ssh', '~/.aws']));
+  });
+
+  test('Careful lists every new package on Ready to merge, not only the odd ones', async () => {
+    const { packagesNote } = await import('../src/shared/review');
+    const pk = [{ name: 'expo-image', flags: [] as string[] }, { name: 'reqeust', flags: ['name close to request'] }];
+    expect(packagesNote(pk, 'balanced')).toBe('⚠ new packages to check: reqeust (name close to request)');
+    expect(packagesNote(pk, 'careful')).toBe('⚠ new packages to check: expo-image; reqeust (name close to request)');
+    expect(packagesNote(pk, 'handsoff')).toBeNull();
+  });
+
+  test('recent decisions: what was allowed or denied, by whom', async () => {
+    const c = await crew();
+    const { a } = await c.twoDevs();
+    const dev = c.store.listSessions(c.projectId).find((s: any) => s.ticketId === a.id && s.role === 'dev')!;
+    c.store.appendEvent(dev.id, { kind: 'permission', requestId: 'x', toolName: 'SandboxNetworkAccess', input: { host: 'a.dev' }, decision: 'allow', by: 'rule' } as any);
+    c.store.appendEvent(dev.id, { kind: 'permission', requestId: 'y', toolName: 'Bash', input: { command: 'rm -rf build' }, decision: 'deny' } as any);
+    expect(c.team.recentDecisions(c.projectId).map((d: any) => [d.character, d.what, d.decision])).toEqual([
+      ['Amine', 'Bash: rm -rf build', 'denied by you'], ['Amine', 'reach a.dev', 'allowed by your rule'],
+    ]);
+  });
+});

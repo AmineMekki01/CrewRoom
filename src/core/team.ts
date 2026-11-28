@@ -30,7 +30,11 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { PackageCheck, PermissionRule, Testing, TicketSpend } from '../shared/types';
+import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend } from '../shared/types';
+import { DEV_HOSTS, PACKAGE_REGISTRIES } from './registries';
+
+/** Websites devs and QA reach without asking, by the project's level (Hands-off answers the rest itself). */
+const hostsFor = (safety: Safety) => (safety === 'careful' ? PACKAGE_REGISTRIES : [...PACKAGE_REGISTRIES, ...DEV_HOSTS]);
 import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
@@ -162,7 +166,9 @@ export class Team extends EventEmitter implements TeamPort {
       const i = (r.input ?? {}) as Record<string, unknown>;
       const rule = ruleFor(r.toolName, i);
       // Covered by one of the user's "Always" answers: allowed without asking (the decision is in the session's log).
-      if (rule && this.store.listRules(s.projectId).some((x) => covers(x, rule))) { this.mgr.resolvePermission(r.requestId, 'allow'); return; }
+      if (rule && this.store.listRules(s.projectId).some((x) => covers(x, rule))) { this.mgr.resolvePermission(r.requestId, 'allow', 'rule'); return; }
+      // Hands-off: any website is fine (secrets and files outside the project stay blocked by the sandbox).
+      if (rule?.kind === 'host' && this.project(s.projectId).safety === 'handsoff') { this.mgr.resolvePermission(r.requestId, 'allow', 'level'); return; }
       if (rule) this.askedRules.set(r.requestId, { projectId: s.projectId, rule });
       const what = String(i.command ?? i.file_path ?? i.path ?? i.url ?? '').split('\n')[0].slice(0, 160);
       const text = rule?.kind === 'host' ? `${s.character} wants to reach ${rule.value}` : `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}`;
@@ -224,6 +230,23 @@ export class Team extends EventEmitter implements TeamPort {
       this.askedRules.delete(rid);
       this.mgr.resolvePermission(rid, 'allow');
     }
+  }
+
+  setSafety(projectId: number, safety: Safety): Project {
+    const project = this.store.updateProject(projectId, { safety });
+    this.emit('project', project);
+    return project;
+  }
+
+  /** The last answers to permission requests: what, who, and whether you, a rule or the level decided. */
+  recentDecisions(projectId: number, limit = 20): Decision[] {
+    return this.store.permissionAnswers(projectId, limit).map((r) => {
+      const e = JSON.parse(r.payload) as { toolName: string; input: Record<string, unknown>; decision: 'allow' | 'deny'; by?: 'rule' | 'level' };
+      const i = e.input ?? {};
+      const what = ruleFor(e.toolName, i)?.label ?? `${e.toolName}: ${String(i.command ?? i.file_path ?? i.path ?? i.url ?? '').split('\n')[0].slice(0, 120)}`;
+      const decision = e.decision === 'deny' ? 'denied by you' : e.by === 'rule' ? 'allowed by your rule' : e.by === 'level' ? 'allowed (Hands-off)' : 'allowed by you';
+      return { at: r.at, character: r.character, what, decision };
+    });
   }
 
   rules(projectId: number): PermissionRule[] {
@@ -609,7 +632,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.resolveTicketItems(ticketId);
     if (status === 'blocked') this.alertBlocked(updated);
     else this.addItem({ projectId: t.projectId, kind: 'review', sessionIds: s ? [s.id] : [], ticketId,
-      text: [`#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.`, packagesNote(updated.packages)].filter(Boolean).join(' · ') });
+      text: [`#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.`, packagesNote(updated.packages, this.project(t.projectId).safety)].filter(Boolean).join(' · ') });
     void this.tick(t.projectId);
     return updated;
   }
@@ -1295,7 +1318,7 @@ export class Team extends EventEmitter implements TeamPort {
       const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
       return {
         cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: this.agentCache() }),
+        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: this.agentCache(), hosts: hostsFor(p.safety) }),
         additionalDirectories: [tmpDir, proofRoot],
         preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,
@@ -1320,7 +1343,7 @@ export class Team extends EventEmitter implements TeamPort {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache() }),
+        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache(), hosts: hostsFor(p.safety) }),
         // On Codex: commits need the worktree's and the repo's git data; the git hooks still refuse other branches.
         // On Codex (no deny list, and the hooks trust an env var the agent controls): only what a commit on its own
         // branch writes. Never the repo's config, hooks, HEAD or the user's branches (review of 5b, C1).
