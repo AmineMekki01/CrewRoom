@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isLarge, sizeText } from '../../../shared/review';
 import type { Character, Session, Ticket } from '../../../shared/types';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
@@ -93,6 +94,20 @@ export function TicketPanel(p: {
             <div key={x.folder} className="proof-row"><span className="note">Dev proof, round {x.folder.replace(/^r(\d+)-dev$/, '$1')}</span><ProofStrip proofs={x.proofs} /></div>
           ))}
           {t.notes && <div className={`callout small ${t.status === 'blocked' ? 'bad' : ''}`}><Markdown text={t.notes} /></div>}
+          {(t.handin || t.size) && (
+            <div className="handin">
+              <h3>What {t.assignee} handed in{t.size && <span className={`note ${isLarge(t.size) ? 'warn' : ''}`}> · {sizeText(t.size)}{isLarge(t.size) ? ' · large change' : ''}</span>}</h3>
+              {t.handin && (
+                <dl>
+                  <dt>What changed</dt><dd>{t.handin.what}</dd>
+                  {t.handin.why && <><dt>Why</dt><dd>{t.handin.why}</dd></>}
+                  <dt>How it was tested</dt><dd>{t.handin.howTested}</dd>
+                  {t.handin.check && <><dt>What to check</dt><dd>{t.handin.check}</dd></>}
+                  {!!t.handin.decisions?.length && <><dt>Decisions</dt><dd><ul>{t.handin.decisions.map((d, i) => <li key={i}>{d}</li>)}</ul></dd></>}
+                </dl>
+              )}
+            </div>
+          )}
           <Markdown text={t.spec} />
           {t.designBrief && (<><h3>Design brief · {t.designer}</h3><Markdown text={t.designBrief} /></>)}
           <h3>Acceptance criteria</h3>
@@ -124,6 +139,11 @@ function VerdictDetail({ v }: { v: Verdict }) {
   return (
     <div className="verdict-detail">
       {(v.summary ?? v.notes) && <Markdown text={v.summary ?? v.notes} />}
+      {!!v.criteria?.length && (
+        <ul className="criteria">{v.criteria.map((c, i) => (
+          <li key={i}><span aria-hidden>{c.met === true ? '✅' : c.met === false ? '❌' : '❔'}</span><span className="sr-only">{c.met === true ? 'Met: ' : c.met === false ? 'Not met: ' : "Couldn't check: "}</span> {c.criterion} <span className="note">{c.proof}</span></li>
+        ))}</ul>
+      )}
       {!!v.findings?.length && (
         <ul className="findings">
           {v.findings.map((f, i) => (

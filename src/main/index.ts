@@ -205,7 +205,16 @@ function setup(): SessionManager {
     const n = new Notification({ title: TITLES[item.kind], body: item.text });
     shown.add(n);
     // macOS refuses when notifications are off for the app: Settings says so (no error otherwise).
-    n.on('failed', () => { notifyBlocked = true; shown.delete(n); });
+    n.on('failed', () => {
+      notifyBlocked = true;
+      shown.delete(n);
+      // The dev build can't get notification permission: show the banner through macOS's own notification command.
+      // Text goes in as arguments, never into the script. Clicking it doesn't open Crewroom; the Dock badge leads there.
+      if (process.platform === 'darwin') {
+        execFile('osascript', ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run',
+          `Crewroom: ${TITLES[item.kind]}`, item.text.slice(0, 300)], (e) => { if (e) console.error('notification fallback failed:', e.message); });
+      }
+    });
     n.on('show', () => { notifyBlocked = false; });
     n.on('click', () => {
       if (win) {
