@@ -301,6 +301,9 @@ function setup(): SessionManager {
     send: (sessionId: number, text: string) => mgr.send(sessionId, text),
     stop: (sessionId: number) => mgr.stop(sessionId),
     resolvePermission: (requestId: string, d: 'allow' | 'deny') => mgr.resolvePermission(requestId, d),
+    allowAlways: (requestId: string) => team.allowAlways(requestId),
+    listRules: (projectId: number) => team.rules(projectId),
+    removeRule: (id: number) => team.removeRule(id),
     projectGit: (projectId: number) => gitState(store.getProject(projectId)!.path),
     setupProject: async (projectId: number) => {
       const p = store.getProject(projectId)!;

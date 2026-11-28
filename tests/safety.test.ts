@@ -35,3 +35,49 @@ test("Expo's servers are allowed for devs (npx expo install), with the package r
   const { amine } = await c.twoDevs();
   expect(amine.opts.sandbox!.network!.allowedDomains).toEqual(expect.arrayContaining(['registry.npmjs.org', 'api.expo.dev', 'exp.host']));
 });
+
+describe('step 1: "Always for this project"', () => {
+  const ask = (c: any, sessionId: number, requestId: string, toolName: string, input: Record<string, unknown>) =>
+    c.mgr.emit('permission', { requestId, sessionId, toolName, input });
+
+  test('a website request says where, and "Always" makes a rule that also answers the same requests waiting now', async () => {
+    const c = await crew();
+    const { a } = await c.twoDevs();
+    const dev = c.store.listSessions(c.projectId).find((s: any) => s.ticketId === a.id && s.role === 'dev')!;
+    const resolved: [string, string][] = [];
+    c.mgr.resolvePermission = (rid: string, d: string) => { resolved.push([rid, d]); };
+    ask(c, dev.id, 'r1', 'SandboxNetworkAccess', { host: 'registry.yarnpkg.com' });
+    ask(c, dev.id, 'r2', 'SandboxNetworkAccess', { host: 'registry.yarnpkg.com' });
+    const item = c.store.openInbox(c.projectId).find((i: any) => i.requestId === 'r1')!;
+    expect(item.text).toBe('Amine wants to reach registry.yarnpkg.com');
+    expect(item.options).toEqual(['Always allow: reach registry.yarnpkg.com']);
+    c.team.allowAlways('r1');
+    expect(resolved).toEqual([['r1', 'allow'], ['r2', 'allow']]);
+    expect(c.team.rules(c.projectId)).toEqual([expect.objectContaining({ kind: 'host', value: 'registry.yarnpkg.com' })]);
+    // Next time: allowed on its own, nothing in the Inbox.
+    ask(c, dev.id, 'r3', 'SandboxNetworkAccess', { host: 'registry.yarnpkg.com' });
+    expect(resolved.at(-1)).toEqual(['r3', 'allow']);
+    expect(c.store.openInbox(c.projectId).some((i: any) => i.requestId === 'r3')).toBe(false);
+  });
+
+  test('a read outside the project can be allowed for its folder; shell commands never become rules', async () => {
+    const c = await crew();
+    const { a } = await c.twoDevs();
+    const dev = c.store.listSessions(c.projectId).find((s: any) => s.ticketId === a.id && s.role === 'dev')!;
+    c.mgr.resolvePermission = () => undefined;
+    ask(c, dev.id, 'r1', 'Read', { file_path: '/Users/me/designs/logo.png' });
+    expect(c.store.openInbox(c.projectId).find((i: any) => i.requestId === 'r1')!.options).toEqual(['Always allow: read files in /Users/me/designs']);
+    ask(c, dev.id, 'r2', 'Bash', { command: 'rm -rf build' });
+    expect(c.store.openInbox(c.projectId).find((i: any) => i.requestId === 'r2')!.options).toBeNull();
+    c.team.allowAlways('r1');
+    c.team.removeRule(c.team.rules(c.projectId)[0].id);
+    expect(c.team.rules(c.projectId)).toEqual([]);
+  });
+
+  test('a rule never covers secrets', async () => {
+    const { ruleFor } = await import('../src/core/rules');
+    expect(ruleFor('Read', { file_path: path.join(require('node:os').homedir(), '.ssh/id_ed25519') })).toBeNull();
+    expect(ruleFor('Read', { file_path: '/Volumes/backup/home/.aws/credentials' })).toBeNull();
+    expect(ruleFor('Read', { file_path: '/Users/me/app/.env' })).toBeNull();
+  });
+});

@@ -105,6 +105,9 @@ export const migrations: string[] = [
   `ALTER TABLE projects ADD COLUMN testing TEXT NOT NULL DEFAULT 'web';`,
   // The lead marks tickets that need a check on a real phone (simulator or device).
   `ALTER TABLE tickets ADD COLUMN needs_native INTEGER NOT NULL DEFAULT 0;`,
+  // "Always for this project" answers: a website to reach or a folder to read, per project.
+  `CREATE TABLE permission_rules (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL, value TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (project_id, kind, value));`,
 ];
 
 export function openDb(file: string): Db {

@@ -15,6 +15,8 @@ export type SwarmEvent =
 /** How QA tests a project: the web build only, or also natively on an iPhone simulator or an Android device. */
 export type Testing = 'web' | 'ios' | 'android';
 export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null; testing: Testing }
+/** An "Always for this project" answer: a website agents may reach, or a folder they may read. */
+export interface PermissionRule { id: number; projectId: number; kind: 'host' | 'read'; value: string; createdAt: number }
 /** Something missing for native testing, and how to get it. */
 export interface NativeFix { what: string; how: string; command?: string; link?: string }
 /** What this Mac has for native testing (Crewroom checks it itself). */
@@ -210,6 +212,9 @@ export interface SwarmApi {
   send(sessionId: number, text: string): Promise<void>;
   stop(sessionId: number): Promise<void>;
   resolvePermission(requestId: string, decision: 'allow' | 'deny'): Promise<void>;
+  allowAlways(requestId: string): Promise<void>;
+  listRules(projectId: number): Promise<PermissionRule[]>;
+  removeRule(id: number): Promise<void>;
   onEvent(cb: (e: StoredEvent) => void): Unsubscribe;
   onSession(cb: (s: Session) => void): Unsubscribe;
   onPermission(cb: (r: PermissionRequest) => void): Unsubscribe;
