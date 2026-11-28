@@ -17,3 +17,15 @@ describe('step 1: no prompts for what is safe', () => {
     expect(amine.opts.preCheck!('Read', { file_path: shot })).toBeNull();
   });
 });
+
+describe('step 1: read-only work runs without asking', () => {
+  test("the lead's and the designer's shell commands run in a read-only sandbox: no prompt, no writes, no network", async () => {
+    const c = await crew({ designer: true });
+    c.team.startPlan(c.projectId, 'Lea', 'Archive view');
+    const lead = c.opened.at(-1)!.opts;
+    expect(lead.sandbox).toMatchObject({ enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, network: { allowedDomains: [] } });
+    // Claude Code makes the working folder writable on its own: the user's checkout is denied explicitly.
+    expect(lead.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([c.proj]));
+    expect(lead.sandbox!.filesystem!.allowWrite).toEqual([lead.env!.TMPDIR]);
+  });
+});

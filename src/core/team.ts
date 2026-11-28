@@ -3,7 +3,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
-import { deniedGitCommand, devSandbox, reviewSandbox, toolGuard } from './guard';
+import { deniedGitCommand, devSandbox, readOnlySandbox, reviewSandbox, toolGuard } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
@@ -1046,6 +1046,13 @@ export class Team extends EventEmitter implements TeamPort {
     if (ctx.ticketId != null) this.ios.release(`${ctx.ticketId}-qa`);
   }
 
+  /** What a read-only role runs with: its sandbox, its scratch folder and the guard for its tools. */
+  private readOnly(s: Session, p: Project, cwd: string) {
+    const tmpDir = path.join(this.o.home, 'tmp', String(p.id), `ro-${s.id}`);
+    fs.mkdirSync(tmpDir, { recursive: true });
+    return { sandbox: readOnlySandbox({ tmpDir, deny: [...new Set([cwd, p.path])] }), env: { TMPDIR: tmpDir }, preCheck: toolGuard() };
+  }
+
   /** The ticket's proof folder (every round and role), created so agents can be given it to read. */
   private proofRoot(t: Ticket): string {
     const dir = path.dirname(evidenceDir(this.o.home, t, 'dev'));
@@ -1153,7 +1160,7 @@ export class Team extends EventEmitter implements TeamPort {
       const roleOf = (n: string) => this.characters().find((c) => c.name === n)?.roles.join(', ') ?? '';
       const meeting = `${m.title} (${m.kind}), hosted by ${m.host}. People: ${m.participants.map((n) => `${n} (${roleOf(n)})`).join(', ')}, and the user.`;
       return {
-        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers, ...this.readOnly(s, p, p.path),
         systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd, playbook: playbookToRead,
           chat: { work: timelineText(timeline(this.store, p.id, s.character)), runningNow: '', earlier: '' }, meeting, host: m.host === s.character }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
@@ -1167,7 +1174,7 @@ export class Team extends EventEmitter implements TeamPort {
         earlier: this.earlierChat(s),
       };
       return {
-        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
+        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers, ...this.readOnly(s, p, p.path),
         systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, playbook: playbookToRead, chat }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
       };
@@ -1180,11 +1187,11 @@ export class Team extends EventEmitter implements TeamPort {
       // The whole ticket's proof (every round and role) is readable: no question to the user per screenshot.
       const proof = ticket ? [path.dirname(evidenceDir(this.o.home, ticket, 'dev'))].filter((d) => fs.existsSync(d)) : [];
       return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt + seen, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        additionalDirectories: proof, codex: { sandboxMode: 'read-only', writable: [], crew } };
+        ...this.readOnly(s, p, s.cwd ?? p.path), additionalDirectories: proof, codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
       return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        codex: { sandboxMode: 'read-only', writable: [], crew } };
+        ...this.readOnly(s, p, p.path), codex: { sandboxMode: 'read-only', writable: [], crew } };
     }
     if (s.role === 'reviewer' && ticket?.worktree) {
       const tmpDir = scratchFor(this.o.home, ticket, '-review');
