@@ -415,6 +415,6 @@ async function run(name: keyof typeof shapes, ctx: ToolCtx, args: unknown) {
 export function crewServer(ctx: ToolCtx) {
   return createSdkMcpServer({
     name: 'crew',
-    tools: TOOL_NAMES.map((name) => tool(name, describe[name], shapes[name], (args) => run(name, ctx, args))),
+    tools: toolNamesFor(ctx).map((name) => tool(name, describe[name], shapes[name], (args) => run(name, ctx, args))),
   });
 }

@@ -27,7 +27,8 @@ const MAESTRO: NativeFix = { what: 'Maestro', how: 'Drives the app in the simula
 const realMachine: Machine = {
   exists: (p) => fs.existsSync(p),
   run: (cmd, args, env) => new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: 20_000, env: { ...process.env, ...env } }, (e, out) => (e ? reject(e) : resolve(String(out))));
+    // Opened from the Dock, the app's PATH misses Homebrew's folders, where maestro and adb usually are.
+    execFile(cmd, args, { timeout: 20_000, env: { ...process.env, PATH: `${process.env.PATH ?? ''}:/opt/homebrew/bin:/usr/local/bin`, ...env } }, (e, out) => (e ? reject(e) : resolve(String(out))));
   }),
 };
 
