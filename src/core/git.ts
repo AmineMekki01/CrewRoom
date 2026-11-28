@@ -238,6 +238,15 @@ const GENERATED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnp
  * How big a branch's change is since it left `base`, generated files left out. The remote's base when there is one:
  * the local one can be behind (a dev that rebased onto origin/main would otherwise count everything merged since).
  */
+/**
+ * What each commit of the change adds (origin/<base> when there is one), as -U0 diffs: every commit is pushed, so a key
+ * added in one and removed in the next is still found.
+ */
+export async function addedDiff(wt: string, base: string): Promise<string> {
+  const remote = await git(wt, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${base}`]).then(() => true, () => false);
+  return git(wt, ['log', '-p', '--no-merges', '-U0', '--no-color', '--no-renames', '--format=', `${remote ? `origin/${base}` : base}..HEAD`]);
+}
+
 export async function diffSize(wt: string, base: string): Promise<{ files: number; added: number; removed: number }> {
   const remote = await git(wt, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${base}`]).then(() => true, () => false);
   const out = await git(wt, ['diff', '--numstat', '--no-renames', `${remote ? `origin/${base}` : base}...HEAD`]);

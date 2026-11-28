@@ -60,6 +60,16 @@ export class ClaudeSession {
           : { behavior: 'deny', message: 'Denied by user' };
       },
     };
+    // canUseTool only runs when Claude would ask; tools it allows on its own (reads in its folders, edits in acceptEdits)
+    // skip it. The same checks as a PreToolUse hook run on every tool call.
+    if (o.preCheck) {
+      const check = o.preCheck;
+      options.hooks = { PreToolUse: [{ hooks: [async (input) => {
+        const i = input as { tool_name?: string; tool_input?: unknown };
+        const reason = i.tool_name ? check(i.tool_name, (i.tool_input ?? {}) as Record<string, unknown>) : null;
+        return reason ? { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: reason } } : {};
+      }] }] };
+    }
     if (o.mcpServers) options.mcpServers = o.mcpServers;
     const allowed = [...(o.allowedTools ?? []), ...(o.mcpServers?.crew ? ['mcp__crew'] : [])];
     if (allowed.length) options.allowedTools = allowed;

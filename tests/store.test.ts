@@ -63,7 +63,7 @@ test('reopening a file db keeps data and user_version', () => {
   new Store(db1).addProject('/tmp/keep');
   db1.close();
   const db2 = openDb(file);
-  expect(db2.pragma('user_version', { simple: true })).toBe(25);
+  expect(db2.pragma('user_version', { simple: true })).toBe(28);
   expect(new Store(db2).listProjects()[0].path).toBe('/tmp/keep');
 });
 

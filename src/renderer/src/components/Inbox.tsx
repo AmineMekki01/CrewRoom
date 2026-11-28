@@ -36,6 +36,7 @@ export function Inbox(p: {
   onAnswer: (id: number, answer: string) => void;
   onDismiss: (id: number) => void;
   onResume: (id: number) => void;
+  onAlways: (requestId: string) => void;
   onPermission: (requestId: string, d: 'allow' | 'deny') => void;
   onOpen: (item: InboxItem) => void;
 }) {
@@ -68,6 +69,7 @@ export function Inbox(p: {
               <div className="ibx-actions">
                 {i.kind === 'permission' && i.requestId && <>
                   <button className="primary" onClick={() => p.onPermission(i.requestId!, 'allow')}>Allow</button>
+                  {i.options?.[0] && <button title="Allowed on its own next time, for this project (Settings › Projects › Safety lists your rules)" onClick={() => p.onAlways(i.requestId!)}>{i.options[0]}</button>}
                   <button onClick={() => p.onPermission(i.requestId!, 'deny')}>Deny</button>
                 </>}
                 {i.kind === 'alert' && i.sessionIds.length > 1 && <button className="primary" onClick={() => p.onResume(i.id)}>Resume both</button>}

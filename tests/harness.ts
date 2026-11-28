@@ -54,6 +54,7 @@ const WHO: Record<string, string> = { 'Lea plans': 'Lea', 'Amine builds': 'Amine
 export async function crew(o: {
   github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null; codexCharacter?: boolean;
   ios?: import('../src/core/simulator').IosRunner;
+  npm?: import('../src/core/deps').FetchJson;
   /** Adds Maya, a designer. */
   designer?: boolean;
   /** Adds Ola, a dev and lead on OpenCode. */
@@ -136,7 +137,7 @@ export async function crew(o: {
   const github = o.github ?? fakeGitHub();
   const apps = new AppRunner();
   // Ports away from a Crewroom the user may be running (its tickets use 4100+).
-  team = new Team(store, mgr, { portBase: 24100, home, charactersDir: chars, github: github.gh, apps, complete, crewMcp, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser, ios: o.ios });
+  team = new Team(store, mgr, { portBase: 24100, home, charactersDir: chars, github: github.gh, apps, complete, crewMcp, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser, ios: o.ios, npm: o.npm ?? (async () => null) });
   const project = store.addProject(proj);
   await team.setupProject(project.id);
   const projectId = project.id;
