@@ -5,6 +5,7 @@ import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, reviewSandbox } from './guard';
 import { Playbook, SECTIONS } from './playbook';
+import { StuckWatch } from './stuck';
 import { BUSY, waitsFor } from '../shared/parallel';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
@@ -76,6 +77,9 @@ export class Team extends EventEmitter implements TeamPort {
   private lastSaid = new Map<number, string>();
   /** Reviewer app runs, as "<ticket>:<round>" (spec §21: the reviewer runs it; a restart asks for a new run). */
   readonly reviewerRan = new Set<string>();
+  /** Tool-call counts per session, and the sessions paused as stuck (with why). */
+  private stuckWatch = new StuckWatch();
+  private stuck = new Map<number, string>();
   // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
   private runs = new Map<number, {
     question: string; lead: string; helpers: string[]; sessionIds: number[];
@@ -168,6 +172,7 @@ export class Team extends EventEmitter implements TeamPort {
     const item = this.store.getInbox(itemId);
     if (!item || item.resolvedAt) return;
     this.emit('inbox', this.store.resolveInbox(itemId, answer));
+    if (item.kind === 'stuck') return this.unstick(item, answer);
     const s = this.store.getSession(item.sessionIds[0]);
     if (!s) return;
     const question = item.text.replace(/^\w+ asks: /, '');
@@ -1231,8 +1236,40 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
+  /** Spec (Phase 2): an agent on a ticket that repeats itself or goes nowhere is paused, and the user decides. */
+  private checkStuck(sessionId: number, name: string, input: Record<string, unknown>): void {
+    if (this.stuck.has(sessionId)) return;
+    const s = this.store.getSession(sessionId);
+    if (!s || s.ticketId == null || !['dev', 'reviewer', 'qa', 'designer'].includes(s.role)) return;
+    const why = this.stuckWatch.call(sessionId, s.role, name, input);
+    if (!why) return;
+    this.stuck.set(sessionId, why);
+    void this.mgr.stop(sessionId);
+    const text = `${s.character} looks stuck on #${s.ticketId}: ${why}. The work so far is kept.`;
+    this.emit('alert', { projectId: s.projectId, text, sessionIds: [sessionId] });
+    this.addItem({ projectId: s.projectId, kind: 'stuck', sessionIds: [sessionId], ticketId: s.ticketId, text, options: ['Continue', 'Stop'] });
+  }
+
+  /** The user's call on a stuck agent: Stop blocks its ticket; anything else lets it go on (with their words, if any). */
+  private unstick(item: InboxItem, answer: string): void {
+    const id = item.sessionIds[0];
+    const s = this.store.getSession(id);
+    const why = this.stuck.get(id) ?? 'it looked stuck';
+    this.stuck.delete(id);
+    this.stuckWatch.reset(id);
+    if (!s) return;
+    if (answer === 'Stop') {
+      this.mgr.close(id);
+      if (s.ticketId != null) this.blockTicket(s.ticketId, `Stopped by you: ${s.character} looked stuck (${why}).`);
+      return;
+    }
+    const note = answer === 'Continue' ? '' : ` The user says: ${answer}`;
+    this.mgr.send(id, `You were paused because you ${why}. Step back: what is blocking you? Try a different approach, or ask the user (ask_human) if you need a decision.${note}`);
+  }
+
   private watch(se: StoredEvent): void {
     const e = se.event;
+    if (e.kind === 'tool_call') this.checkStuck(se.sessionId, e.name, (e.input ?? {}) as Record<string, unknown>);
     if (e.kind === 'assistant_text') this.lastSaid.set(se.sessionId, e.text);
     const waiting = this.awaitingReply.get(se.sessionId);
     if (waiting && (e.kind === 'error' || (e.kind === 'turn_done' && e.isError) || Date.now() - waiting.at > 30 * 60_000)) {
