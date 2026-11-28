@@ -12,3 +12,6 @@ export const PACKAGE_REGISTRIES = [
   'rubygems.org', 'index.rubygems.org',
   'pkg.julialang.org',
 ];
+
+/** Dev services tools reach while installing or building (Expo resolves package versions with its API). */
+export const DEV_HOSTS = ['api.expo.dev', 'exp.host', 'u.expo.dev', 'cdn.playwright.dev', 'playwright.download.prss.microsoft.com', 'playwright.azureedge.net'];
