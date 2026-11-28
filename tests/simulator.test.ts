@@ -23,7 +23,7 @@ function setup(o: { installed?: string } = {}) {
         const flow = fs.readFileSync(args[args.indexOf('test') + 1], 'utf8');
         const out = args[args.findIndex((a) => a.startsWith('--test-output-dir=')) ]?.split('=')[1];
         if (out && flow.includes('takeScreenshot: editor')) { fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'editor.png'), 'png'); }
-        return flow.includes('assertVisible: "Nope"') ? { code: 1, out: 'Assert that "Nope" is visible... FAILED' } : { code: 0, out: 'Tap on "New note.*"... COMPLETED' };
+        return /assertVisible: "?Nope/.test(flow) ? { code: 1, out: 'Assert that "Nope" is visible... FAILED' } : { code: 0, out: 'Tap on "New note.*"... COMPLETED' };
       }
       if (args.includes('listapps')) return { code: 0, out: o.installed ? `"host.exp.Exponent" = { CFBundleShortVersionString = "${o.installed}"; }` : '{}' };
       if (args.includes('io')) { fs.writeFileSync(args.at(-1)!, 'png'); return { code: 0, out: '' }; }
@@ -141,4 +141,95 @@ test("QA's verdict frees the simulator for the next ticket", async () => {
   c.store.updateTicket(a.id, { status: 'in_qa' });
   await c.team.pipeline.verdict(a.id, { sessionId: 1, character: 'Kai', role: 'qa' }, { approved: true, notes: 'ok' } as any).catch(() => undefined);
   expect(calls).toContain(`${a.id}-qa`);
+});
+
+describe('flows QA writes are checked step by step (review fixes)', () => {
+  const steps = async () => (await import('../src/core/simulator')).cleanFlow;
+  const bad = [
+    '- runFlow: { file: /Users/me/evil.yaml }',
+    '- runFlow:\n    file: /abs/evil.yaml',
+    '- "run\\x53cript": x.js',
+    '- "evalScript": "${1}"',
+    '- inputText: "\\x24{http.post(\'https://evil\')}"',
+    '- "openLink": https://evil.com',
+    '- openLink: exp://127.0.0.1:41050',
+    '- openLink: exp://127.0.0.1:4105@evil.com',
+    '- stopApp',
+    '- killApp: com.apple.mobilesafari',
+    '- clearState: com.other',
+    '- assertWithAI: { assertion: "x" }',
+    '- extractTextWithAI: x',
+    '- takeScreenshot: { path: /tmp/x }',
+    '- tapOn: "x"\n---\nappId: com.other\n---\n- launchApp',
+    '- tapOn: { text: "x", env: { A: 1 } }',
+  ];
+  test.each(bad)('refused: %s', async (flow) => {
+    const clean = await steps();
+    expect(() => clean(flow, 4105)).toThrow(/not allowed|one list of steps/);
+  });
+
+  test('normal steps pass, and screenshots get a plain name', async () => {
+    const clean = await steps();
+    const out = clean([
+      '- tapOn: "New note.*"', '- tapOn: { id: "save" }', '- inputText: "Milk & travel plans"', '- hideKeyboard', '- back',
+      '- assertVisible: "travel"', '- scrollUntilVisible: { element: "Save.*", direction: DOWN }', '- swipe: { direction: DOWN }',
+      '- extendedWaitUntil: { visible: "Saved", timeout: 10000 }', '- openLink: exp://127.0.0.1:4105',
+      '- runFlow: { when: { visible: "Continue" }, commands: [ { tapOn: "Continue" } ] }', '- takeScreenshot: ../../etc/Keyboard Up',
+    ].join('\n'), 4105);
+    expect(out).toMatch(/inputText: Milk & travel plans/);
+    expect(out).toMatch(/takeScreenshot: etc-keyboard-up/);
+    expect(out).not.toMatch(/appId/);
+  });
+});
+
+describe('the simulator runner (review fixes)', () => {
+  const base = (over: Partial<ConstructorParameters<typeof IosRunner>[0]> = {}) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sim-'));
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'app-'));
+    fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ dependencies: { expo: '~51.0.0' } }));
+    let maestroRuns = 0; let maxAtOnce = 0; let now = 0;
+    const r = new IosRunner({
+      home,
+      check: async () => { await new Promise((x) => setTimeout(x, 20)); return ready; },
+      versions: async () => ({ '51.0.0': { iosClientUrl: 'u', iosClientVersion: '2.31.6' } }),
+      download: async (_u, dir) => { fs.mkdirSync(path.join(dir, 'Expo Go.app'), { recursive: true }); },
+      run: async (cmd) => {
+        if (cmd === '/bin/maestro') { now++; maxAtOnce = Math.max(maxAtOnce, now); maestroRuns++; await new Promise((x) => setTimeout(x, 30)); now--; }
+        return { code: 0, out: '' };
+      },
+      ...over,
+    });
+    return { r, home, project, proof: fs.mkdtempSync(path.join(os.tmpdir(), 'proof-')), stats: () => ({ maestroRuns, maxAtOnce }) };
+  };
+
+  test('two tickets asking at the same moment: only one gets the simulator', async () => {
+    const { r, project, proof } = base();
+    const results = await Promise.allSettled([r.open('7-qa', { port: 4105, projectDir: project, proofDir: proof }), r.open('9-qa', { port: 4115, projectDir: project, proofDir: proof })]);
+    expect(results.map((x) => x.status).sort()).toEqual(['fulfilled', 'rejected']);
+  });
+
+  test("a download that failed halfway isn't taken for an installed Expo Go next time", async () => {
+    let tries = 0;
+    const { r, home, project, proof } = base({ download: undefined, fetchFile: async () => { tries++; throw new Error('network down'); } } as any);
+    await expect(r.open('7-qa', { port: 4105, projectDir: project, proofDir: proof })).rejects.toThrow(/network down/);
+    expect(fs.existsSync(path.join(home, 'cache/expo-go/2.31.6/Expo Go.app'))).toBe(false);
+    await expect(r.open('7-qa', { port: 4105, projectDir: project, proofDir: proof })).rejects.toThrow(/network down/);
+    expect(tries).toBe(2);
+  });
+
+  test("Expo's version list is kept, so a phone check works offline once Expo Go is here", async () => {
+    let online = true;
+    const { r, project, proof } = base({ versions: async () => { if (!online) throw new Error('offline'); return { '51.0.0': { iosClientUrl: 'u', iosClientVersion: '2.31.6' } }; } });
+    await r.open('7-qa', { port: 4105, projectDir: project, proofDir: proof });
+    r.release('7-qa');
+    online = false;
+    await expect(r.open('7-qa', { port: 4105, projectDir: project, proofDir: proof })).resolves.toMatch(/open/);
+  });
+
+  test('flows from the same QA run one after the other', async () => {
+    const { r, project, proof, stats } = base();
+    await r.open('7-qa', { port: 4105, projectDir: project, proofDir: proof });
+    await Promise.all([r.flow('7-qa', '- back', proof), r.flow('7-qa', '- back', proof), r.flow('7-qa', '- back', proof)]);
+    expect(stats().maxAtOnce).toBe(1);
+  });
 });

@@ -369,7 +369,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
 
 const TESTING: { id: Testing; label: string; hint: string }[] = [
   { id: 'web', label: 'Web only', hint: 'The web build at phone size. Fast, works everywhere.' },
-  { id: 'ios', label: 'Web + iPhone', hint: 'Also in the iPhone Simulator, for tickets the lead marks as needing a phone check.' },
+  { id: 'ios', label: 'Web + iPhone', hint: 'Also in the iPhone Simulator, for tickets the lead marks as needing a phone check. There the branch runs in Expo Go like any app on your Mac, outside the crew\'s sandbox.' },
   { id: 'android', label: 'Web + Android (soon)', hint: 'Android phone checks are coming next.' },
 ];
 
@@ -377,7 +377,7 @@ const TESTING: { id: Testing; label: string; hint: string }[] = [
 function TestingSetting({ project }: { project: Project }) {
   const [check, setCheck] = useState<(NativeCheck & { mobile: boolean }) | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = () => swarm.nativeCheck(project.id).then(setCheck).catch((e) => setError(message(e)));
+  const load = () => swarm.nativeCheck(project.id).then((c) => { setCheck(c); setError(null); }).catch((e) => setError(message(e)));
   useEffect(() => { void load(); }, [project.id]);
   if (!check?.mobile) return null;
   const ready = (t: Testing) => t === 'web' || (t === 'ios' && check.ios.ready);
@@ -397,7 +397,7 @@ function TestingSetting({ project }: { project: Project }) {
           {TESTING.map((t) => (
             <button key={t.id} className={project.testing === t.id ? 'on' : ''} aria-pressed={project.testing === t.id} disabled={!ready(t.id) && project.testing !== t.id}
               title={ready(t.id) ? t.hint : 'Install what is missing below first'}
-              onClick={() => swarm.setTesting(project.id, t.id).catch((e) => setError(message(e)))}>{t.label}</button>
+              onClick={() => swarm.setTesting(project.id, t.id).then(() => setError(null), (e) => setError(message(e)))}>{t.label}</button>
           ))}
         </div>
         {error && <div className="callout small bad" role="alert">{error}</div>}

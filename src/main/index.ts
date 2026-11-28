@@ -151,6 +151,7 @@ function setup(): SessionManager {
     quitting = true;
     e.preventDefault();
     team.apps.stopAll();
+    team.ios.shutdownNow();
     crewMcp.stop();
     void Promise.race([team.learnFromChats(), new Promise((r) => setTimeout(r, 8000))]).finally(() => app.quit());
   });
