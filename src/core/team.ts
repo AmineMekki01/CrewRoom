@@ -1359,7 +1359,8 @@ export class Team extends EventEmitter implements TeamPort {
         this.chatTimers.set(s.id, setTimeout(() => { this.chatTimers.delete(s.id); void this.learnFromChat(s.id); }, this.chatQuietMs));
       }
       if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
-      if ((s?.role === 'reviewer' || s?.role === 'qa' || s?.role === 'designer') && s.ticketId != null) this.checkVerdictGiven(s);
+      // A stopped turn was ended on purpose (the verdict is in and the session closed, or you stopped it): not a miss.
+      if ((s?.role === 'reviewer' || s?.role === 'qa' || s?.role === 'designer') && s.ticketId != null && !e.stopped) this.checkVerdictGiven(s);
       return;
     }
     const isWork = e.kind === 'tool_call' && WORK_TOOLS.has(e.name);
