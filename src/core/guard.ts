@@ -130,3 +130,18 @@ export function toolGuard(o: { readOnly?: string[] } = {}) {
     return null;
   };
 }
+
+/**
+ * Sandbox for roles that only read (lead, designer, chats, meetings, helpers): their shell commands run without a
+ * question, can write only a scratch folder and can't reach the network. Claude Code makes the working folder
+ * writable on its own, so the project (the user's own checkout, or a ticket's worktree) is denied explicitly.
+ */
+export function readOnlySandbox(o: { tmpDir: string; deny: string[] }): SandboxSettings {
+  return {
+    enabled: true,
+    autoAllowBashIfSandboxed: true,
+    allowUnsandboxedCommands: false,
+    network: { allowedDomains: [] },
+    filesystem: { allowWrite: [o.tmpDir], denyWrite: o.deny },
+  };
+}
