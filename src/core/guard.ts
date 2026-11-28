@@ -1,4 +1,4 @@
-import { PACKAGE_REGISTRIES } from './registries';
+import { DEV_HOSTS, PACKAGE_REGISTRIES } from './registries';
 import type { SandboxSettings } from '@anthropic-ai/claude-agent-sdk';
 
 const GLOBAL_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
@@ -71,7 +71,7 @@ export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir
     allowUnsandboxedCommands: false,
     // Package registries, plus Playwright's browser downloads (devs set up and run browser tests, spec §21).
     network: {
-      allowedDomains: [...PACKAGE_REGISTRIES, 'cdn.playwright.dev', 'playwright.download.prss.microsoft.com', 'playwright.azureedge.net'],
+      allowedDomains: [...PACKAGE_REGISTRIES, ...DEV_HOSTS],
       allowLocalBinding: true,
     },
     filesystem: {

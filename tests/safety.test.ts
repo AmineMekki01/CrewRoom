@@ -29,3 +29,9 @@ describe('step 1: read-only work runs without asking', () => {
     expect(lead.sandbox!.filesystem!.allowWrite).toEqual([lead.env!.TMPDIR]);
   });
 });
+
+test("Expo's servers are allowed for devs (npx expo install), with the package registries", async () => {
+  const c = await crew();
+  const { amine } = await c.twoDevs();
+  expect(amine.opts.sandbox!.network!.allowedDomains).toEqual(expect.arrayContaining(['registry.npmjs.org', 'api.expo.dev', 'exp.host']));
+});
