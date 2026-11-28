@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { isLarge, sizeText } from '../../../shared/review';
-import type { Character, Session, Ticket, TicketSpend } from '../../../shared/types';
+import type { Character, Session, Testing, Ticket, TicketSpend } from '../../../shared/types';
 import { spendBy, spendLine } from '../../../shared/spend';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
 import { Markdown } from './Markdown';
 
-type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign'>>;
+type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative'>>;
 
 /** One ticket: read it, edit it while planned, merge it when ready, jump to its session. */
 export function TicketPanel(p: {
@@ -23,17 +23,19 @@ export function TicketPanel(p: {
   onAbandon: () => void;
   onOpenSession: (id: number) => void;
   githubRepo: string | null;
+  /** How the project is tested: a phone check can be asked for when it isn't web only. */
+  testing?: Testing;
   onCheckGitHub: () => void;
   onClose: () => void;
 }) {
   const t = p.ticket;
-  const [draft, setDraft] = useState({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign });
-  useEffect(() => setDraft({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign }), [t]);
+  const [draft, setDraft] = useState({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign, needsNative: t.needsNative });
+  useEffect(() => setDraft({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign, needsNative: t.needsNative }), [t]);
   const devs = p.characters.filter((c) => c.roles.includes('dev') && !c.unsupported);
   const [retryNote, setRetryNote] = useState('');
   const [proof, setProof] = useState<{ folder: string; proofs: ProofLink[] }[]>([]);
   useEffect(() => { swarm.ticketProof(t.id).then(setProof); }, [t.id, t.status, t.verdicts.length]);
-  const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee || draft.needsDesign !== t.needsDesign;
+  const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee || draft.needsDesign !== t.needsDesign || draft.needsNative !== t.needsNative;
 
   return (
     <aside className="ticket-panel">
@@ -63,9 +65,15 @@ export function TicketPanel(p: {
               <span>Needs design <span className="note">(changes what users see: the designer writes a brief first and checks the result)</span></span>
             </label>
           )}
+          {p.testing && p.testing !== 'web' && (
+            <label className="check">
+              <input type="checkbox" checked={draft.needsNative} onChange={(e) => setDraft({ ...draft, needsNative: e.target.checked })} />
+              <span>Check on a phone <span className="note">(QA also tries it in {p.testing === 'ios' ? 'the iPhone Simulator' : 'Android'}: slower; off = web only, faster)</span></span>
+            </label>
+          )}
           <div className="row-actions">
             <button className="primary" disabled={!changed || !draft.title.trim()} onClick={() => p.onSave({
-              title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee, needsDesign: draft.needsDesign,
+              title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee, needsDesign: draft.needsDesign, needsNative: draft.needsNative,
               acceptance: draft.acceptance.split('\n').map((x) => x.trim()).filter(Boolean),
             })}>Save</button>
             <button onClick={p.onDelete}>Delete ticket</button>

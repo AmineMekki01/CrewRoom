@@ -12,7 +12,17 @@ export type SwarmEvent =
   | { kind: 'note'; text: string }
   | { kind: 'error'; text: string };
 
-export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null }
+/** How QA tests a project: the web build only, or also natively on an iPhone simulator or an Android device. */
+export type Testing = 'web' | 'ios' | 'android';
+export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null; testing: Testing }
+/** Something missing for native testing, and how to get it. */
+export interface NativeFix { what: string; how: string; command?: string; link?: string }
+/** What this Mac has for native testing (Crewroom checks it itself). */
+export interface NativeCheck {
+  maestro: string | null;
+  ios: { ready: boolean; developerDir: string | null; simulator: { name: string; udid: string } | null; missing: NativeFix[] };
+  android: { ready: boolean; device: string | null; missing: NativeFix[] };
+}
 
 export type TicketStatus =
   | 'planned' | 'approved' | 'in_design' | 'in_progress' | 'changes_needed' | 'in_review' | 'in_design_check' | 'in_qa' | 'ready_to_merge' | 'merged' | 'blocked';
@@ -80,6 +90,8 @@ export interface Ticket {
   origin: 'plan' | 'chat' | 'meeting';
   /** Spec §27: changes what users see, so the designer writes a brief before the build and checks it after review. */
   needsDesign: boolean;
+  /** Checked on a phone too (simulator or device), when the project tests natively. */
+  needsNative: boolean;
   designer: string | null;
   designBrief: string | null;
   /** Files or folders the lead expects it to change (tickets sharing some don't run at the same time). */
@@ -97,7 +109,7 @@ export interface CriterionCheck { criterion: string; met: boolean | 'unverified'
 
 /** A ticket as the lead proposes it; dependsOn names other drafts' keys in the same batch. */
 export interface TicketDraft {
-  key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean;
+  key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean; needsNative?: boolean;
   /** Files or folders it will likely change: tickets that share some don't run at the same time. */
   touches?: string[];
 }
@@ -210,7 +222,7 @@ export interface SwarmApi {
   listTickets(projectId: number): Promise<Ticket[]>;
   approvePlan(projectId: number): Promise<Ticket[]>;
   discardPlan(projectId: number): Promise<void>;
-  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign'>>): Promise<Ticket>;
+  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative'>>): Promise<Ticket>;
   deleteTicket(id: number): Promise<void>;
   setMaxConcurrent(projectId: number, n: number): Promise<Project>;
   /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
@@ -300,6 +312,8 @@ export interface SwarmApi {
   dismiss(itemId: number): Promise<void>;
   resume(itemId: number): Promise<void>;
   ticketCosts(projectId: number): Promise<Record<number, TicketSpend>>;
+  setTesting(projectId: number, testing: Testing): Promise<Project>;
+  nativeCheck(projectId: number): Promise<NativeCheck & { mobile: boolean }>;
   listMessages(projectId: number): Promise<Message[]>;
   /** The user messages an agent from the team chat. */
   userMessage(i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect'; target?: { sessionId: number } }): Promise<Message>;

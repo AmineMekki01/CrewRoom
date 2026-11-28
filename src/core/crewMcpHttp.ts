@@ -2,7 +2,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { describe, handlers, shapes, TOOL_NAMES, type ToolCtx } from './teamTools';
+import { describe, handlers, shapes, toolNamesFor, type ToolCtx } from './teamTools';
 
 /**
  * The crew tools for Codex (spec §24): Codex can't take in-process tools like Claude, so each Codex session reaches
@@ -46,7 +46,7 @@ export class CrewMcpHttp {
     }
     // Stateless: a fresh server and transport per request, bound to the session behind the secret.
     const mcp = new McpServer({ name: 'crew', version: '1.0.0' });
-    for (const name of TOOL_NAMES) {
+    for (const name of toolNamesFor(ctx)) {
       mcp.registerTool(name, { description: describe[name], inputSchema: shapes[name] }, async (args: unknown) => {
         let text: string;
         try {
