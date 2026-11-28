@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from './git';
 import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from './evidence';
 import type { Team } from './team';
-import { LARGE_CHANGE, sizeText } from '../shared/review';
+import { LARGE_CHANGE, packagesNote, sizeText } from '../shared/review';
 import type { ConsoleError, CriterionCheck, Handin, Project, ScenarioResult, Ticket, Verdict } from '../shared/types';
 
 export const FAILURE_LIMIT = 3;
@@ -408,6 +408,8 @@ export class Pipeline {
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
     if (t.size) parts.push(t.size.added + t.size.removed > LARGE_CHANGE ? `⚠ large change: ${sizeText(t.size)}` : sizeText(t.size));
     if (t.handin?.check?.trim()) parts.push(`check: ${t.handin.check.trim()}`);
+    const pkgs = packagesNote(t.packages);
+    if (pkgs) parts.push(pkgs);
     if (review && this.sameModel(t, review.by)) parts.push('⚠ reviewed on the same model as the dev: another provider would catch different mistakes');
     // Older verdicts stored plain strings.
     const errs = (qa?.consoleErrors ?? []).map((e): ConsoleError => (typeof e === 'string' ? { errors: [e], after: [] } : e));

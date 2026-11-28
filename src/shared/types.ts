@@ -15,6 +15,8 @@ export type SwarmEvent =
 /** How QA tests a project: the web build only, or also natively on an iPhone simulator or an Android device. */
 export type Testing = 'web' | 'ios' | 'android';
 export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null; testing: Testing }
+/** A package a change adds, as Crewroom found it on npm. flags: what to look at (empty: nothing odd). */
+export interface PackageCheck { name: string; downloads: number | null; ageDays: number | null; flags: string[]; note?: string }
 /** An "Always for this project" answer: a website agents may reach, or a folder they may read. */
 export interface PermissionRule { id: number; projectId: number; kind: 'host' | 'read'; value: string; createdAt: number }
 /** Something missing for native testing, and how to get it. */
@@ -94,6 +96,8 @@ export interface Ticket {
   needsDesign: boolean;
   /** Checked on a phone too (simulator or device), when the project tests natively. */
   needsNative: boolean;
+  /** Packages the change adds, checked on npm at hand-in. */
+  packages: PackageCheck[] | null;
   designer: string | null;
   designBrief: string | null;
   /** Files or folders the lead expects it to change (tickets sharing some don't run at the same time). */

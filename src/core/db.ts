@@ -108,6 +108,8 @@ export const migrations: string[] = [
   // "Always for this project" answers: a website to reach or a folder to read, per project.
   `CREATE TABLE permission_rules (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
      kind TEXT NOT NULL, value TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (project_id, kind, value));`,
+  // Packages a change adds, as checked on npm at hand-in.
+  `ALTER TABLE tickets ADD COLUMN packages TEXT;`,
 ];
 
 export function openDb(file: string): Db {

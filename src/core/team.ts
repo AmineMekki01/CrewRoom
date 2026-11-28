@@ -10,9 +10,11 @@ import { isMobileProject } from './native';
 import { covers, ruleFor, type RuleDraft } from './rules';
 import { isSecretPath, secretDenyRead, secretReadRules } from './secrets';
 import { scanDiff } from './secretScan';
+import { basePackages, checkPackages, newPackages, type FetchJson } from './deps';
 import { IosRunner } from './simulator';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
+import { packagesNote } from '../shared/review';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
 import { timeline, timelineText } from './timeline';
@@ -28,7 +30,7 @@ import { findBrowser, playwrightServer, type Browser } from './browser';
 import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
-import type { PermissionRule, Testing, TicketSpend } from '../shared/types';
+import type { PackageCheck, PermissionRule, Testing, TicketSpend } from '../shared/types';
 import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
@@ -108,7 +110,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** How the crew works on each project, kept by the crew. */
   readonly playbook: Playbook;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number; /** The iPhone Simulator for QA's phone checks. */ ios?: IosRunner }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number; /** The iPhone Simulator for QA's phone checks. */ ios?: IosRunner; /** npm lookups for new packages (tests use a fake). */ npm?: FetchJson }) {
     super();
     this.ios = o.ios ?? new IosRunner({ home: o.home });
     this.github = o.github ?? ghCli();
@@ -584,7 +586,8 @@ export class Team extends EventEmitter implements TeamPort {
       // Kept once the work is accepted for review (a refused hand-in leaves nothing behind).
       const keep = async () => {
         const size = await diffSize(t.worktree!, p.defaultBranch!).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
-        this.store.updateTicket(t.id, { size, ...(done ? { handin: done } : {}) });
+        const packages = await this.checkNewPackages(t, p).catch((e) => { console.error(`package check of #${t.id} failed:`, e); return null; });
+        this.store.updateTicket(t.id, { size, packages, ...(done ? { handin: done } : {}) });
       };
       if (p.githubRepo) {
         if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
@@ -606,7 +609,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.resolveTicketItems(ticketId);
     if (status === 'blocked') this.alertBlocked(updated);
     else this.addItem({ projectId: t.projectId, kind: 'review', sessionIds: s ? [s.id] : [], ticketId,
-      text: `#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.` });
+      text: [`#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.`, packagesNote(updated.packages)].filter(Boolean).join(' · ') });
     void this.tick(t.projectId);
     return updated;
   }
@@ -1049,6 +1052,14 @@ export class Team extends EventEmitter implements TeamPort {
     if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
     if (ctx.role === 'reviewer') this.reviewerRan.add(`${t.id}:${t.round}`);
     return url;
+  }
+
+  /** New packages in the change, looked up on npm (anything odd shows on Ready to merge). */
+  private async checkNewPackages(t: Ticket, p: Project): Promise<PackageCheck[] | null> {
+    const names = await newPackages(t.worktree!, p.defaultBranch!);
+    if (!names.length) return null;
+    const found = await checkPackages(names, await basePackages(t.worktree!, p.defaultBranch!), this.o.npm);
+    return found; // what's odd shows on Ready to merge, where the user decides
   }
 
   /** Whether the caller gets the phone tools: QA, on a ticket marked for a phone check, in a project tested on iPhone. */
