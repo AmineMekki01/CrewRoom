@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, gitDirsSync, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
+import { GitLock, MergeConflictError, gitDirsSync, addedDiff, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, readOnlySandbox, reviewSandbox, toolGuard } from './guard';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
 import { covers, ruleFor, type RuleDraft } from './rules';
 import { isSecretPath, secretDenyRead, secretReadRules } from './secrets';
+import { scanDiff } from './secretScan';
 import { IosRunner } from './simulator';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../shared/parallel';
@@ -572,6 +573,14 @@ export class Team extends EventEmitter implements TeamPort {
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
+      // Never push a secret: the change's added lines are scanned first (the value is never repeated, here or to the user).
+      const hits = scanDiff(await addedDiff(t.worktree, p.defaultBranch));
+      if (hits.length) {
+        const where = hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.kind})`).join(', ');
+        this.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id, sessionIds: [],
+          text: `${t.assignee}'s change on #${t.id} looks like it has a secret: ${where}. Nothing was pushed; ${t.assignee} was told to remove it.` });
+        throw new Error(`your change adds what looks like a secret: ${where}. Nothing was pushed. Remove it from the code and from your commits (read it from an environment variable or a .env file, which git ignores), then hand in again. If it's a harmless test value, add the comment "secret-scan: ignore" on that line.`);
+      }
       // Kept once the work is accepted for review (a refused hand-in leaves nothing behind).
       const keep = async () => {
         const size = await diffSize(t.worktree!, p.defaultBranch!).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
