@@ -113,3 +113,20 @@ export function reviewSandbox(o: { worktree: string; ownCopy: string; ownGitDir:
     },
   };
 }
+
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+/**
+ * Why a file tool or shell line must not run, or null: git commands that touch others' refs (deniedGitCommand) and
+ * writes into folders the agent may only read (its ticket's proof).
+ */
+export function toolGuard(o: { readOnly?: string[] } = {}) {
+  return (tool: string, input: Record<string, unknown>): string | null => {
+    if (tool === 'Bash') return deniedGitCommand(String(input.command ?? ''));
+    const file = String(input.file_path ?? input.notebook_path ?? '');
+    if (WRITE_TOOLS.has(tool) && file && (o.readOnly ?? []).some((d) => file === d || file.startsWith(d + '/'))) {
+      return `${file} is read-only for you (the ticket's proof).`;
+    }
+    return null;
+  };
+}
