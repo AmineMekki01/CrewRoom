@@ -94,6 +94,9 @@ function createWindow(): void {
   }
 }
 
+/** True once the user confirmed quitting (or nothing was running): sessions and terminals close only then. */
+let quitting = false;
+
 function setup(): SessionManager {
   const store = new Store(openDb(dbPath()));
   const dir = charactersDir();
@@ -134,7 +137,7 @@ function setup(): SessionManager {
     return a?.configDir ? haikuComplete(notesDir, 'haiku', a.configDir, apiKeyOf(a.id))(prompt) : Promise.reject(new Error('no Claude account signed in for memory notes'));
   } });
   void memory.indexAll().catch((e) => console.error('memory backfill failed:', e));
-  mgr.recoverOnStartup();
+  const interrupted = mgr.recoverOnStartup();
   team.recover();
   // GitHub: PRs merged or closed on github.com (also while Crewroom was closed) are picked up here.
   const pollGitHub = () => void team.pipeline.poll().catch((e) => console.error('GitHub check failed:', e));
@@ -145,11 +148,18 @@ function setup(): SessionManager {
   closeIdle();
   setInterval(closeIdle, 10 * 60_000);
   // On quit, finish learning from chats that went quiet (at most 8 s), then quit for real.
-  let quitting = false;
   app.on('before-quit', (e) => {
     if (quitting) return;
+    e.preventDefault(); // held until the user answers and chats are learned from; then app.quit() comes back here
+    // Agents working now: say they'll continue next time, and let the user stay.
+    const working = store.interruptedSessions().length;
+    if (working && !process.env.CREWROOM_SMOKE && store.getSetting('resumeOnOpen') !== 'false') {
+      const answer = dialog.showMessageBoxSync({ type: 'question', buttons: ['Quit', 'Cancel'], defaultId: 0, cancelId: 1,
+        message: `${working} ${working === 1 ? 'agent is' : 'agents are'} working. Quit anyway?`,
+        detail: 'They pick their work back up when you open Crewroom again.' });
+      if (answer === 1) return;
+    }
     quitting = true;
-    e.preventDefault();
     team.apps.stopAll();
     team.ios.shutdownNow();
     crewMcp.stop();
@@ -159,6 +169,8 @@ function setup(): SessionManager {
     if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
     void crewReady.then(() => team.tick(p.id));
   }
+  // Agents that were working when Crewroom closed pick their work back up, once their tools are available.
+  void crewReady.then(() => team.resumeInterrupted(interrupted));
   const confirm = async (message: string, detail: string, ok: string) =>
     process.env.CREWROOM_SMOKE_YES === '1' || (await dialog.showMessageBox(win!, { type: 'question', buttons: [ok, 'Cancel'], defaultId: 0, cancelId: 1, message, detail })).response === 0;
 
@@ -199,7 +211,7 @@ function setup(): SessionManager {
   const notifyPrefs = (): Record<string, boolean> => { try { return JSON.parse(store.getSetting('notifications') ?? '{}'); } catch { return {}; } };
   const shown = new Set<Notification>();
   const TITLES: Record<InboxItem['kind'], string> = {
-    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up', stuck: 'An agent looks stuck',
+    question: 'Question for you', alert: 'Needs your attention', plan: 'Plan ready to review', proposal: 'Ideas ready to pick', review: 'Ready to merge', permission: 'Permission needed', memory: 'The crew learned something', playbook: 'The playbook changed', meeting: 'A meeting wrapped up', stuck: 'An agent looks stuck', resumed: 'The crew picked their work back up',
   };
   function notify(item: InboxItem): void {
     if (!shouldNotify(item.kind, notifyPrefs())) return; // your choice in Settings › General
@@ -302,6 +314,9 @@ function setup(): SessionManager {
     stop: (sessionId: number) => mgr.stop(sessionId),
     resolvePermission: (requestId: string, d: 'allow' | 'deny') => mgr.resolvePermission(requestId, d),
     allowAlways: (requestId: string) => team.allowAlways(requestId),
+    pauseResumed: (itemId: number) => team.pauseResumed(itemId),
+    resumeOnOpen: () => store.getSetting('resumeOnOpen') !== 'false',
+    setResumeOnOpen: (on: boolean) => store.setSetting('resumeOnOpen', on ? 'true' : 'false'),
     listRules: (projectId: number) => team.rules(projectId),
     removeRule: (id: number) => team.removeRule(id),
     setSafety: (projectId: number, safety: Safety) => team.setSafety(projectId, safety),
@@ -503,6 +518,8 @@ app.whenReady().then(() => {
   serveProof();
   const mgr = setup();
   app.on('before-quit', () => {
+    // Only on the real quit: the first round is held for the user's answer (Cancel keeps everything running).
+    if (!quitting) return;
     killAllPty();
     try {
       mgr.closeAll();

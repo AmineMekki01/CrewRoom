@@ -368,6 +368,11 @@ export class Store {
       .map((r) => ({ id: r.id, meetingId: r.meeting_id, speaker: r.speaker, text: r.text, at: r.at }));
   }
 
+  /** Sessions that were working (or waiting on a permission) when Crewroom last closed. */
+  interruptedSessions(): number[] {
+    return (this.db.prepare("SELECT id FROM sessions WHERE status IN ('running', 'waiting') ORDER BY id").all() as { id: number }[]).map((r) => r.id);
+  }
+
   markRunningAsIdle(): number {
     return this.db.prepare("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'waiting', 'stopped')").run().changes;
   }
