@@ -1,6 +1,18 @@
 import { execFile } from 'node:child_process';
 import type { PackageCheck } from '../shared/types';
 
+/** A package in package.json and how it is asked for ("^1.2.0", "npm:other@1", "github:x/y", "workspace:*"). */
+export interface NewPackage { name: string; spec: string }
+
+/** What a version spec points to: a registry alias, a remote source (git, GitHub, a URL) or a local folder. */
+function specKind(spec: string): { alias?: string; remote?: boolean; local?: boolean } {
+  const alias = /^npm:((?:@[^/@]+\/)?[^@]+)/.exec(spec)?.[1];
+  if (alias) return { alias };
+  if (/^(workspace:|file:|link:|portal:)/.test(spec)) return { local: true };
+  if (/^(github:|gitlab:|bitbucket:|git\+|git:\/\/|https?:\/\/)/.test(spec) || /^[\w.-]+\/[\w.-]+(#.*)?$/.test(spec)) return { remote: true };
+  return {};
+}
+
 /** GET a JSON document; null when it isn't there (404). */
 export type FetchJson = (url: string) => Promise<any | null>;
 
@@ -34,18 +46,26 @@ function oneEditApart(a: string, b: string): boolean {
  * What Crewroom finds out about each new package on npm (no agent involved): its age, weekly downloads, install
  * scripts, and whether its name is one letter off a popular or already used package. Flags say what to look at.
  */
-export async function checkPackages(names: string[], existing: string[], get: FetchJson = realFetch): Promise<PackageCheck[]> {
-  return Promise.all(names.map(async (name): Promise<PackageCheck> => {
+export async function checkPackages(entries: (string | NewPackage)[], existing: string[], get: FetchJson = realFetch): Promise<PackageCheck[]> {
+  return Promise.all(entries.map(async (entry): Promise<PackageCheck> => {
+    const { name, spec = '' } = typeof entry === 'string' ? { name: entry } : entry;
+    const kind = specKind(spec);
+    if (kind.local) return { name, downloads: null, ageDays: null, flags: [], note: `local package (${spec})` };
+    if (kind.remote) return { name, downloads: null, ageDays: null, flags: [`installed from ${spec}, not npm`] };
+    // An alias ("lodash": "npm:evil-pkg") installs another package under this name: check that one.
+    const target = kind.alias ?? name;
+    const aliasFlag = kind.alias && kind.alias !== name ? [`installs ${kind.alias} under another name`] : [];
     try {
-      const doc = await get(`https://registry.npmjs.org/${encodeURIComponent(name).replace('%40', '@')}`);
-      if (!doc) return { name, downloads: null, ageDays: null, flags: ['not on npm'] };
-      const dl = await get(`https://api.npmjs.org/downloads/point/last-week/${encodeURIComponent(name).replace('%40', '@')}`).catch(() => null);
+      const doc = await get(`https://registry.npmjs.org/${encodeURIComponent(target).replace('%40', '@')}`);
+      if (!doc) return { name, downloads: null, ageDays: null, flags: [...aliasFlag, 'not on npm'] };
+      const dl = await get(`https://api.npmjs.org/downloads/point/last-week/${encodeURIComponent(target).replace('%40', '@')}`).catch(() => null);
       const downloads = typeof dl?.downloads === 'number' ? dl.downloads : null;
       const ageDays = doc.time?.created ? Math.floor((Date.now() - Date.parse(doc.time.created)) / 86400_000) : null;
       const latest = doc.versions?.[doc['dist-tags']?.latest];
       const scripts = ['preinstall', 'install', 'postinstall'].filter((s) => latest?.scripts?.[s]);
-      const twin = [...POPULAR, ...existing].find((p) => oneEditApart(name, p));
+      const twin = [...POPULAR, ...existing].find((p) => oneEditApart(target, p));
       const flags = [
+        ...aliasFlag,
         ...(ageDays != null && ageDays < 30 ? [`new on npm (${ageDays} days)`] : []),
         ...(downloads != null && downloads < 1000 ? [`few downloads (${downloads} a week)`] : []),
         ...(scripts.length ? [`runs a script when installed (${scripts.join(', ')})`] : []),
@@ -71,12 +91,18 @@ const deps = (json: string): Record<string, string> => {
   }
 };
 
-/** Packages the branch adds to package.json, against the base (origin/<base> when there is one). */
-export async function newPackages(wt: string, base: string): Promise<string[]> {
+/**
+ * Packages the branch adds to package.json, against the base (origin/<base> when there is one), and existing ones it
+ * switches to an alias or a remote source.
+ */
+export async function newPackages(wt: string, base: string): Promise<NewPackage[]> {
   const ref = (await gitText(wt, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${base}`])).trim() ? `origin/${base}` : base;
   const before = deps(await gitText(wt, ['show', `${ref}:package.json`]));
   const after = deps(await gitText(wt, ['show', 'HEAD:package.json']));
-  return Object.keys(after).filter((n) => !(n in before)).sort();
+  return Object.entries(after)
+    .filter(([n, spec]) => !(n in before) || (before[n] !== spec && (specKind(spec).alias || specKind(spec).remote)))
+    .map(([name, spec]) => ({ name, spec: String(spec) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** The project's packages on the base, so a look-alike of one of them is caught. */

@@ -8,7 +8,7 @@ import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
 import { covers, ruleFor, type RuleDraft } from './rules';
-import { isSecretPath, secretDenyRead, secretReadRules } from './secrets';
+import { crewroomSecrets, isSecretPath, secretDenyRead, secretReadRules } from './secrets';
 import { scanDiff } from './secretScan';
 import { basePackages, checkPackages, newPackages, type FetchJson } from './deps';
 import { IosRunner } from './simulator';
@@ -168,7 +168,7 @@ export class Team extends EventEmitter implements TeamPort {
       // Covered by one of the user's "Always" answers: allowed without asking (the decision is in the session's log).
       if (rule && this.store.listRules(s.projectId).some((x) => covers(x, rule))) { this.mgr.resolvePermission(r.requestId, 'allow', 'rule'); return; }
       // Hands-off: any website is fine (secrets and files outside the project stay blocked by the sandbox).
-      if (rule?.kind === 'host' && this.project(s.projectId).safety === 'handsoff') { this.mgr.resolvePermission(r.requestId, 'allow', 'level'); return; }
+      if (rule?.kind === 'host' && (s.role === 'dev' || s.role === 'qa') && this.project(s.projectId).safety === 'handsoff') { this.mgr.resolvePermission(r.requestId, 'allow', 'level'); return; }
       if (rule) this.askedRules.set(r.requestId, { projectId: s.projectId, rule });
       const what = String(i.command ?? i.file_path ?? i.path ?? i.url ?? '').split('\n')[0].slice(0, 160);
       const text = rule?.kind === 'host' ? `${s.character} wants to reach ${rule.value}` : `${s.character} wants to use ${r.toolName}${what ? `: ${what}` : ''}`;
@@ -1202,15 +1202,21 @@ export class Team extends EventEmitter implements TeamPort {
   /** How a session runs, with secrets out of reach whatever its role (spec: never read secrets). */
   sessionSetup(s: Session): SessionSetup {
     const setup = this.roleSetup(s);
-    const dirs = [...new Set([this.project(s.projectId).path, setup.cwd])];
+    const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
+    // .env files in the project, this session's folder and the dev's worktree (a reviewer's or QA's copy is elsewhere).
+    const dirs = [...new Set([this.project(s.projectId).path, setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : [])])];
+    const own = crewroomSecrets(this.o.home);
     const guard = setup.preCheck;
+    const fsRules = setup.sandbox?.filesystem;
     return {
       ...setup,
-      ...(setup.sandbox ? { sandbox: { ...setup.sandbox, filesystem: { ...setup.sandbox.filesystem, denyRead: [...(setup.sandbox.filesystem?.denyRead ?? []), ...secretDenyRead(dirs)] } } } : {}),
-      disallowedTools: [...(setup.disallowedTools ?? []), ...secretReadRules()],
+      ...(setup.sandbox ? { sandbox: { ...setup.sandbox, filesystem: { ...fsRules,
+        denyRead: [...(fsRules?.denyRead ?? []), ...secretDenyRead(dirs, own)],
+        denyWrite: [...(fsRules?.denyWrite ?? []), ...(setup.readOnlyDirs ?? [])] } } } : {}),
+      disallowedTools: [...(setup.disallowedTools ?? []), ...secretReadRules(undefined, own)],
       preCheck: (tool, input) => {
         const file = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
-        if (tool !== 'Bash' && file && isSecretPath(file)) return `${file} holds secrets: agents never read or change it.`;
+        if (tool !== 'Bash' && file && isSecretPath(file, undefined, own)) return `${file} holds secrets: agents never read or change it.`;
         return guard?.(tool, input) ?? null;
       },
     };
@@ -1319,7 +1325,7 @@ export class Team extends EventEmitter implements TeamPort {
       return {
         cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
         sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: this.agentCache(), hosts: hostsFor(p.safety) }),
-        additionalDirectories: [tmpDir, proofRoot],
+        additionalDirectories: [tmpDir, proofRoot], readOnlyDirs: [proofRoot],
         preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,
         env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...this.agentCacheEnv(), ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
@@ -1349,7 +1355,7 @@ export class Team extends EventEmitter implements TeamPort {
         // branch writes. Never the repo's config, hooks, HEAD or the user's branches (review of 5b, C1).
         codex: { sandboxMode: 'workspace-write', crew, browser: devBrowser?.mcpServers.playwright,
           writable: [dirs.own, `${dirs.common}/objects`, `${dirs.common}/refs/heads/swarm`, `${dirs.common}/logs`, this.agentCache()] },
-        additionalDirectories: [tmpDir, proofRoot],
+        additionalDirectories: [tmpDir, proofRoot], readOnlyDirs: [proofRoot],
         preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,
         env,

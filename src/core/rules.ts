@@ -1,5 +1,6 @@
+import os from 'node:os';
 import path from 'node:path';
-import { isSecretPath } from './secrets';
+import { isSecretPath, realPath } from './secrets';
 
 export type RuleKind = 'host' | 'read';
 export interface RuleDraft { kind: RuleKind; value: string; label: string }
@@ -21,11 +22,21 @@ export function ruleFor(toolName: string, input: Record<string, unknown>): RuleD
   if (READ_TOOLS.has(toolName)) {
     const p = String(input.file_path ?? input.path ?? '');
     if (!path.isAbsolute(p) || isSecretPath(p)) return null;
-    const dir = toolName === 'Read' ? path.dirname(p) : p;
-    if (dir === path.parse(dir).root) return null;
+    // The real folder (no "..", links followed), so a rule never reaches past it.
+    const dir = realPath(toolName === 'Read' ? path.dirname(p) : p);
+    if (tooBroad(dir)) return null;
     return { kind: 'read', value: dir, label: `read files in ${dir}` };
   }
   return null;
+}
+
+/** Folders too wide to allow reading as a whole: the disk, /Users, a volume, the home folder or anything above it. */
+function tooBroad(dir: string): boolean {
+  if (dir === path.parse(dir).root) return true;
+  if (['/Users', '/Volumes', '/private', '/System', '/Library', '/Applications'].includes(dir)) return true;
+  if (path.dirname(dir) === '/Volumes') return true; // a whole disk
+  const home = realPath(os.homedir());
+  return home === dir || home.startsWith(dir + path.sep);
 }
 
 /** Whether a stored rule covers this request. */

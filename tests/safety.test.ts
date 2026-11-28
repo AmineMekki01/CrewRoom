@@ -154,3 +154,63 @@ describe('step 3: how much agents ask, per project', () => {
     ]);
   });
 });
+
+describe('review fixes', () => {
+  test('C1: a folder rule covers only that folder (no .., no links out), and broad folders never become rules', async () => {
+    const { ruleFor, covers } = await import('../src/core/rules');
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rule-')));
+    fs.mkdirSync(path.join(base, 'designs'));
+    fs.mkdirSync(path.join(base, 'other'));
+    fs.symlinkSync(path.join(base, 'other'), path.join(base, 'designs', 'link'));
+    const rule = ruleFor('Read', { file_path: path.join(base, 'designs', 'logo.png') })!;
+    expect(rule.value).toBe(path.join(base, 'designs'));
+    expect(covers(rule, ruleFor('Read', { file_path: path.join(base, 'designs', '..', 'other', 'x.txt') })!)).toBe(false);
+    expect(covers(rule, ruleFor('Read', { file_path: path.join(base, 'designs', 'link', 'x.txt') })!)).toBe(false);
+    expect(covers(rule, ruleFor('Read', { file_path: path.join(base, 'designs', 'sub', 'x.txt') })!)).toBe(true);
+    expect(ruleFor('Read', { file_path: path.join(os.homedir(), '.zshrc') })).toBeNull();
+    expect(ruleFor('Glob', { path: '/Users' })).toBeNull();
+    expect(ruleFor('Glob', { path: '/Volumes/Backup' })).toBeNull();
+  });
+
+  test('C2: logins of Crewroom and the agent tools, shell history and browser data count as secrets', async () => {
+    const { isSecretPath } = await import('../src/core/secrets');
+    for (const p of ['.codex/auth.json', '.claude/.credentials.json', '.config/opencode/x', '.local/share/opencode/auth.json', '.zsh_history',
+      'Library/Application Support/Google/Chrome/Default/Cookies', 'Library/Cookies/Cookies.binarycookies']) {
+      expect(isSecretPath(path.join(os.homedir(), p))).toBe(true);
+    }
+    const c = await crew();
+    const { amine } = await c.twoDevs();
+    expect(amine.opts.sandbox!.filesystem!.denyRead).toEqual(expect.arrayContaining([path.join(c.home, 'accounts'), path.join(c.home, 'swarm.db'), '~/.codex']));
+    expect(amine.opts.preCheck!('Read', { file_path: path.join(c.home, 'accounts', '1', '.credentials.json') })).toMatch(/secret/);
+  });
+
+  test('C2: Hands-off answers website requests only for devs and QA (the read-only roles have no network)', async () => {
+    const c = await crew();
+    c.team.setSafety(c.projectId, 'handsoff');
+    const lead = c.team.startPlan(c.projectId, 'Lea', 'x');
+    const resolved: string[] = [];
+    c.mgr.resolvePermission = (rid: string, d: string) => { resolved.push(`${rid}:${d}`); };
+    c.mgr.emit('permission', { requestId: 'r1', sessionId: lead.id, toolName: 'SandboxNetworkAccess', input: { host: 'evil.example' } });
+    expect(resolved).toEqual([]);
+    expect(c.store.openInbox(c.projectId).some((i: any) => i.requestId === 'r1')).toBe(true);
+  });
+
+  test("I1/I2: the proof is read-only for the shell too, and never given to Codex or OpenCode as a folder they can write", async () => {
+    const c = await crew();
+    const { a, amine } = await c.twoDevs();
+    expect(amine.opts.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([proofOf(c, a.id)]));
+    const setup = c.team.sessionSetup(c.store.listSessions(c.projectId).find((s: any) => s.ticketId === a.id && s.role === 'dev')!);
+    expect(setup.readOnlyDirs).toEqual([proofOf(c, a.id)]);
+  });
+});
+
+test("I8: a request a rule answers at once doesn't leave the agent shown as waiting for you", async () => {
+  const c = await crew();
+  const { a } = await c.twoDevs();
+  const dev = c.store.listSessions(c.projectId).find((s: any) => s.ticketId === a.id && s.role === 'dev')!;
+  c.store.addRule(c.projectId, 'host', 'registry.yarnpkg.com');
+  expect(c.store.getSession(dev.id)!.status).toBe('running');
+  const answer = await (c.mgr as any).ask(dev.id, 'SandboxNetworkAccess', { host: 'registry.yarnpkg.com' }, new AbortController().signal);
+  expect(answer).toBe('allow');
+  expect(c.store.getSession(dev.id)!.status).toBe('running');
+});

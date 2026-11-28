@@ -19,11 +19,16 @@ export type { PermissionRequest };
 /** A running agent. Codex sessions also report their queue, so a session that moves takes it along. */
 type Live = Pick<ClaudeSession, 'send' | 'interrupt' | 'close'> & { pending?(): string[]; current?(): string | null };
 
+/** The extra folders a Codex or OpenCode session may write: Claude's, minus the ones only to be read. */
+const writableExtra = (s: SessionSetup) => (s.additionalDirectories ?? []).filter((d) => !s.readOnlyDirs?.includes(d));
+
 /** How a session runs: where, with which prompt, tools and limits. Team provides this per role. */
 export type SessionSetup = Pick<
   ClaudeSessionOpts,
   'cwd' | 'systemPromptAppend' | 'env' | 'mcpServers' | 'allowedTools' | 'disallowedTools' | 'permissionMode' | 'sandbox' | 'preCheck' | 'additionalDirectories'
 > & {
+  /** Folders in additionalDirectories that are only to be read (Claude): never handed to Codex or OpenCode, whose extra folders are writable. */
+  readOnlyDirs?: string[];
   /**
    * The same session on Codex (spec §24): its sandbox (writable = extra folders besides cwd), the crew tools over
    * the local MCP server, and the browser server.
@@ -406,7 +411,7 @@ export class SessionManager extends EventEmitter {
       live = (this.opts.createOpencodeSession ?? ((o) => new OpencodeSession(o)))({
         cwd: setup.cwd, model, resumeId, instructions: setup.systemPromptAppend, env: setup.env, mcpServers, proxyUrl: this.opts.opencodeProxy?.(),
         home: this.opts.opencodeHome ?? path.join(os.homedir(), '.crewroom', 'opencode'),
-        writable: cx.sandboxMode === 'workspace-write' ? [setup.cwd, ...cx.writable, ...(setup.additionalDirectories ?? [])] : [],
+        writable: cx.sandboxMode === 'workspace-write' ? [setup.cwd, ...cx.writable, ...writableExtra(setup)] : [],
         onEvent: (e) => this.onEvent(sessionId, e), onEnd,
         onPermission: (toolName, input, signal) => this.ask(sessionId, toolName, input, signal),
       });
@@ -418,7 +423,7 @@ export class SessionManager extends EventEmitter {
       live = (this.opts.createCodexSession ?? ((o) => new CodexSession(o)))({
         cwd: setup.cwd, model, resumeId, codexHome: account?.configDir ?? undefined, instructions: setup.systemPromptAppend,
         configHome: account && this.opts.accounts ? this.opts.accounts.dirOf(account) : undefined,
-        sandboxMode: cx.sandboxMode, additionalDirectories: [...(setup.additionalDirectories ?? []), ...cx.writable], env: setup.env,
+        sandboxMode: cx.sandboxMode, additionalDirectories: [...writableExtra(setup), ...cx.writable], env: setup.env,
         networkAccess: false, shellEnv: setup.env,
         // Crewroom's own servers only, trusted: Codex can't ask for approval mid-run (spec §24).
         // run_tests can take up to 10 minutes: Codex's own default gives up on a tool after 60 s.
@@ -651,8 +656,9 @@ export class SessionManager extends EventEmitter {
     return new Promise((resolve) => {
       this.pending.set(request.requestId, { sessionId, request, resolve });
       this.record(sessionId, { kind: 'permission', requestId: request.requestId, toolName, input });
-      this.emit('permission', request);
+      // Waiting first: a listener may answer at once (a rule), which sets it running again.
       this.setStatus(sessionId, 'waiting');
+      this.emit('permission', request);
       signal.addEventListener('abort', () => this.resolvePermission(request.requestId, 'deny'), { once: true });
     });
   }

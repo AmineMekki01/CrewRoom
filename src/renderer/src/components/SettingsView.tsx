@@ -371,7 +371,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
 const SAFETY: { id: Safety; label: string; hint: string }[] = [
   { id: 'careful', label: 'Careful', hint: 'Agents reach package registries only and ask before any other website. Every new package is listed on Ready to merge.' },
   { id: 'balanced', label: 'Balanced', hint: 'Package registries and known dev sites (Expo, Playwright) are fine; other websites ask. Odd packages are flagged on Ready to merge.' },
-  { id: 'handsoff', label: 'Hands-off', hint: 'Any website is fine and packages are only listed on the ticket. Secrets and files outside the project stay off limits.' },
+  { id: 'handsoff', label: 'Hands-off', hint: 'Devs and QA may reach any website, and packages are only listed on the ticket. Your secrets (listed under What agents can do) stay off limits.' },
 ];
 
 /** How much agents ask, what they can and can't do, the user's rules and the last decisions (spec: contain, don't ask). */
@@ -400,9 +400,9 @@ function SafetySetting({ project }: { project: Project }) {
             <li>✓ Read the project, and change it only in their own copy of the branch</li>
             <li>✓ Run its tests and the app; read their own ticket's screenshots</li>
             <li>✓ Reach {project.safety === 'careful' ? 'package registries (npm, PyPI…)' : project.safety === 'handsoff' ? 'any website' : 'package registries and known dev sites (Expo, Playwright)'}{project.safety === 'handsoff' ? '' : ', plus your rules below; anything else asks you'}</li>
-            <li>✗ Never read your secrets: .env files (not .env.example), ~/.ssh, ~/.aws, cloud and package tokens</li>
+            <li>✗ Never read your secrets: .env files (not .env.example), ~/.ssh, ~/.aws, cloud and package tokens, the logins of Crewroom, Claude, Codex and OpenCode, browser data and shell history</li>
             <li>✗ Never write or delete outside their folders, push, merge or change git settings (Crewroom pushes after its checks)</li>
-            <li>✓ Crewroom checks every hand-in for keys and tokens before anything is pushed, and new packages on npm</li>
+            <li>✓ Crewroom checks every commit of a hand-in for keys, tokens and .env files before anything is pushed, and new packages on npm</li>
             <li className="note">Claude characters are held to this by macOS's sandbox. Codex and OpenCode characters can only write in their own folder, but their sandbox can't stop them reading files like ~/.ssh or .env: if that matters, keep them on projects without secrets, or move those characters to Claude.</li>
           </ul>
         </details>
