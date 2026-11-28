@@ -327,6 +327,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                   ))}
                 </div>
               </div>
+              <ResumeSetting />
               <div className="setting-row">
                 <div className="grow"><b>Characters</b><div className="note">Who's on the crew, their tools, models and personalities: on the Crew page.</div></div>
                 <button onClick={() => swarm.openCharactersFolder()}>Open the characters folder</button>
@@ -474,6 +475,19 @@ function TestingSetting({ project }: { project: Project }) {
         </ul>
         <button className="linkish" onClick={() => void load()}>Check again</button>
       </div>
+    </div>
+  );
+}
+
+/** Whether agents working when Crewroom closed (quit, crash, the Mac off) pick their work back up when it opens. */
+function ResumeSetting() {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => { swarm.resumeOnOpen().then(setOn).catch(() => setOn(true)); }, []);
+  if (on == null) return null;
+  return (
+    <div className="setting-row">
+      <div className="grow"><b>Pick work back up when Crewroom opens</b><div className="note">Agents that were working when Crewroom closed (you quit, it crashed, the Mac was turned off) continue where they left off. The Inbox lists them, with Pause all.</div></div>
+      <label className="check toggle"><input type="checkbox" checked={on} onChange={(e) => { setOn(e.target.checked); void swarm.setResumeOnOpen(e.target.checked); }} /> On</label>
     </div>
   );
 }

@@ -1,9 +1,9 @@
 import type { InboxItem } from './types';
 
 /** How urgent each kind is: what blocks an agent first, then what waits on a decision, then problems. */
-const URGENCY: Record<InboxItem['kind'], number> = { permission: 0, question: 1, review: 2, plan: 3, proposal: 4, stuck: 1, alert: 5, memory: 9, playbook: 9, meeting: 9 };
+const URGENCY: Record<InboxItem['kind'], number> = { permission: 0, question: 1, review: 2, plan: 3, proposal: 4, stuck: 1, alert: 5, memory: 9, playbook: 9, meeting: 9, resumed: 9 };
 /** Kinds that only tell you something happened: updates you can clear. */
-const UPDATE = (k: InboxItem['kind']) => k === 'memory' || k === 'playbook' || k === 'meeting';
+const UPDATE = (k: InboxItem['kind']) => k === 'memory' || k === 'playbook' || k === 'meeting' || k === 'resumed';
 
 /** The Inbox in two parts: what needs you (most urgent, then newest), and updates (what the crew learned, newest). */
 export function inboxSections(items: InboxItem[]): { needsYou: InboxItem[]; updates: InboxItem[] } {

@@ -114,7 +114,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** How the crew works on each project, kept by the crew. */
   readonly playbook: Playbook;
 
-  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number; /** The iPhone Simulator for QA's phone checks. */ ios?: IosRunner; /** npm lookups for new packages (tests use a fake). */ npm?: FetchJson }) {
+  constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number; /** The iPhone Simulator for QA's phone checks. */ ios?: IosRunner; /** npm lookups for new packages (tests use a fake). */ npm?: FetchJson; /** Between agents resumed after a restart. */ resumeGapMs?: number }) {
     super();
     this.ios = o.ios ?? new IosRunner({ home: o.home });
     this.github = o.github ?? ghCli();
@@ -1009,6 +1009,43 @@ export class Team extends EventEmitter implements TeamPort {
     }
     // Permission requests die with the app; their items are stale after a restart.
     for (const i of this.store.openInbox()) if (i.kind === 'permission') this.store.resolveInbox(i.id);
+  }
+
+  /**
+   * Agents that were working when Crewroom closed (quit, crash, the Mac turned off) continue in their own conversation,
+   * a few seconds apart, when their step is still theirs. One Inbox note per project lists them, with Pause all.
+   */
+  resumeInterrupted(ids: number[]): void {
+    if (this.store.getSetting('resumeOnOpen') === 'false') return;
+    const STEP: Record<string, Ticket['status'][]> = { dev: ['in_progress', 'changes_needed'], reviewer: ['in_review'], qa: ['in_qa'], designer: ['in_design', 'in_design_check'] };
+    const picked = ids.map((id) => this.store.getSession(id)).filter((s): s is Session => {
+      if (!s || this.mgr.isParked(s.id)) return false; // waiting for an account: resumed when one has room
+      if (s.role === 'lead') return true;
+      const t = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
+      // Still this agent's step, and this is its latest session on the ticket.
+      return !!t && !!STEP[s.role]?.includes(t.status) && this.store.sessionForTicket(t.id, s.role)?.id === s.id;
+    });
+    const gap = this.o.resumeGapMs ?? 5000;
+    picked.forEach((s, i) => setTimeout(() => {
+      const text = s.role === 'lead'
+        ? "Crewroom was closed while you were working. Pick up where you left off, and don't redo finished steps (if you already proposed the plan, you're done)."
+        : "Crewroom was closed while you were working. Pick up where you left off: check git status and what you already did, and don't redo finished steps. Your app and the simulator were stopped: start them again if you need them.";
+      try { this.mgr.deliver(s.id, 'Crewroom', text, { wake: true }); } catch (e) { console.error(`resuming session ${s.id} failed:`, e); }
+    }, i * gap));
+    for (const projectId of new Set(picked.map((s) => s.projectId))) {
+      const mine = picked.filter((s) => s.projectId === projectId);
+      const who = mine.map((s) => (s.ticketId != null ? `${s.character} on #${s.ticketId}` : `${s.character} (planning)`)).join(', ');
+      this.addItem({ projectId, kind: 'resumed', sessionIds: mine.map((s) => s.id), ticketId: null,
+        text: `Resumed ${mine.length} ${mine.length === 1 ? 'agent' : 'agents'} that ${mine.length === 1 ? 'was' : 'were'} working when Crewroom closed: ${who}.` });
+    }
+  }
+
+  /** "Pause all" on the resumed note: stop those agents' turns (their work stays; write to them to continue). */
+  async pauseResumed(itemId: number): Promise<void> {
+    const item = this.store.getInbox(itemId);
+    if (!item || item.resolvedAt) return;
+    this.emit('inbox', this.store.resolveInbox(itemId));
+    await Promise.all(item.sessionIds.map((id) => this.mgr.stop(id)));
   }
 
   /** @internal used by the pipeline */
