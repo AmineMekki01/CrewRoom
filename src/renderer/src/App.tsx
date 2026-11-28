@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { TicketSpend } from '../../shared/types';
 import type { Character, CharacterError, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, Meeting } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar, type Place } from './components/Sidebar';
@@ -91,6 +92,14 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inbox, setInbox] = useState<InboxItem[]>([]);
+  // What each ticket cost so far: read again whenever a ticket changes (a hand-in, a verdict, a merge).
+  const [costs, setCosts] = useState<Record<number, TicketSpend>>({});
+  useEffect(() => {
+    if (projectId == null) return;
+    let live = true;
+    swarm.ticketCosts(projectId).then((c) => { if (live) setCosts(c); }).catch((e) => console.error('ticket costs:', e));
+    return () => { live = false; };
+  }, [projectId, tickets]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [takeOvers, setTakeOvers] = useState<TakeOver[]>([]);
   const [openTarget, setOpenTarget] = useState<{ projectId: number; ticketId: number | null; sessionId: number | null } | null>(null);
@@ -352,7 +361,7 @@ export function App() {
         <Board
           project={project} git={git} tickets={tickets} sessions={sessions} characters={characters} selected={ticketId} overlaps={overlaps}
           proposals={proposals} onOpenProposal={() => setView('proposal')}
-          inbox={inbox} onAnswer={(id, a) => attempt(() => swarm.answer(id, a))} onOpenSession={openSession}
+          inbox={inbox} costs={costs} onAnswer={(id, a) => attempt(() => swarm.answer(id, a))} onOpenSession={openSession}
           onSetupGit={setupGit}
           onNewPlan={() => setView('plan')}
           onApprove={() => attempt(() => swarm.approvePlan(project.id))}
@@ -363,7 +372,7 @@ export function App() {
         />
         {ticket && (
           <TicketPanel
-            ticket={ticket} characters={characters}
+            ticket={ticket} characters={characters} spend={costs[ticket.id]}
             session={sessions.find((s) => s.ticketId === ticket.id)}
             onSave={(patch) => attempt(() => swarm.editTicket(ticket.id, patch))}
             onDelete={() => { setTicketId(null); attempt(() => swarm.deleteTicket(ticket.id)); }}

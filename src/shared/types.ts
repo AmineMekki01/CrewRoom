@@ -299,6 +299,7 @@ export interface SwarmApi {
   answer(itemId: number, answer: string): Promise<void>;
   dismiss(itemId: number): Promise<void>;
   resume(itemId: number): Promise<void>;
+  ticketCosts(projectId: number): Promise<Record<number, TicketSpend>>;
   listMessages(projectId: number): Promise<Message[]>;
   /** The user messages an agent from the team chat. */
   userMessage(i: { projectId: number; to: string; text: string; mode: 'nudge' | 'redirect'; target?: { sessionId: number } }): Promise<Message>;
@@ -358,6 +359,10 @@ export interface Account {
   /** Billed per use with an API key instead of a subscription login (no usage limits to poll). */
   apiKey?: boolean;
 }
+/** What one person spent on a ticket: $ at API prices (tokensOnly: the tool reports tokens, not $). */
+export interface PersonSpend { character: string; role: string; usd: number; inputTokens: number; outputTokens: number; tokensOnly: boolean }
+/** A ticket's spend. billed: some of it ran on a pay-per-use account; otherwise a subscription covered it. */
+export interface TicketSpend { usd: number; inputTokens: number; outputTokens: number; billed: boolean; tokensOnly: boolean; by: PersonSpend[] }
 /** Percent used of the 5-hour and weekly windows (0-100, null = unknown), and the earliest reset (ms). */
 export interface Usage { fiveHour: number | null; weekly: number | null; resetsAt: number | null; at: number }
 
