@@ -162,6 +162,7 @@ export function Board(p: {
                       {t.pr ? <span className="chip-num">PR {t.pr}</span> : null}
                       {labelFor(t.status, github) && <span className={`tag ${t.status}`}>{labelFor(t.status, github)}</span>}
                       {t.needsDesign && (t.status === 'planned' || t.status === 'approved') && <span className="tag in_design" title="Needs design: the designer writes a brief first and checks the result">Design</span>}
+                      {t.needsNative && p.project.testing !== 'web' && t.status !== 'merged' && <span className="tag" title="QA also checks it on a phone">Phone</span>}
                     </span>
                     <span className="card-title">{t.title}</span>
                     <span className="card-foot">

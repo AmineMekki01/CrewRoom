@@ -62,3 +62,22 @@ test("a project's testing choice is saved; native testing is only for phone apps
   expect(c.team.setTesting(c.projectId, 'ios').testing).toBe('ios');
   expect(c.team.setTesting(c.projectId, 'web').testing).toBe('web');
 });
+
+test('the lead marks tickets that need a phone check only when the project tests natively', async () => {
+  const { buildSystemPrompt } = await import('../src/core/prompts');
+  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: null, testing: 'web' as const };
+  const ch = { name: 'Lea', roles: ['lead'], tool: 'claude-code', personality: 'Lea.' } as any;
+  expect(buildSystemPrompt({ character: ch, role: 'lead', project, devs: ['Amine'], roster: [] })).not.toMatch(/needsNative/);
+  const ios = buildSystemPrompt({ character: ch, role: 'lead', project: { ...project, testing: 'ios' }, devs: ['Amine'], roster: [] });
+  expect(ios).toMatch(/needsNative/);
+  expect(ios).toMatch(/iPhone Simulator/);
+  expect(ios).toMatch(/keyboard/);
+});
+
+test("a ticket keeps the lead's phone-check mark, and the user can switch it off before approving", async () => {
+  const { crew } = await import('./harness');
+  const c = await crew();
+  const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('a'), needsNative: true }]);
+  expect(c.store.getTicket(t.id)!.needsNative).toBe(true);
+  expect(c.team.editTicket(t.id, { needsNative: false }).needsNative).toBe(false);
+});

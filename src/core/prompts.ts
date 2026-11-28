@@ -238,6 +238,10 @@ export function buildSystemPrompt(o: PromptInput): string {
   if (o.role === 'lead' && o.designers?.length) {
     parts.push(`## Design\n${o.designers.join(', ')} designs the product. Set needsDesign on each ticket that adds or changes what users see (screens, flows, wording): the designer writes a brief before the dev starts and checks the result after review. Leave it off for work users don't see.`);
   }
+  if (o.role === 'lead' && o.project.testing !== 'web') {
+    const where = o.project.testing === 'ios' ? 'the iPhone Simulator' : 'an Android phone or emulator';
+    parts.push(`## Phone checks\nQA tests the web build at phone size, and can also check a ticket in ${where}: slower, one at a time. Set needsNative on a ticket only when it touches what behaves differently on a phone than in a browser: the keyboard, the back button or gestures, screen readers, the clipboard, notifications, safe areas, permissions, or native modules. Leave it off for everything else; the user can change it before approving.`);
+  }
   if (o.ticket) {
     const t = o.ticket;
     parts.push(
