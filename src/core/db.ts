@@ -99,6 +99,8 @@ export const migrations: string[] = [
    ALTER TABLE tickets ADD COLUMN handin TEXT;`,
   // Phase 2: an optional $ limit per day for pay-per-use accounts.
   `ALTER TABLE accounts ADD COLUMN daily_usd REAL;`,
+  // Costs read turns by kind and time.
+  `CREATE INDEX events_by_kind_ts ON events(kind, ts);`,
 ];
 
 export function openDb(file: string): Db {

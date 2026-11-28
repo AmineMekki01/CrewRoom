@@ -253,8 +253,8 @@ export function App() {
   const openBoard = () => { setView('board'); setSessionId(null); };
   const openPlace = (p: Place) => { setSessionId(null); setPanel(null); setView(p); };
   const openSettings = (section: SettingsSection) => { setSettingsSection(section); setView('settings'); setPanel(null); };
-  // "Waiting for you" only for a session with a question or permission open for the user.
-  const asking = new Set([...inbox.filter((i) => i.kind === 'question' || i.kind === 'permission').flatMap((i) => i.sessionIds), ...permissions.map((p) => p.sessionId)]);
+  // "Waiting for you" only for a session with a question, a permission or a stuck pause open for the user.
+  const asking = new Set([...inbox.filter((i) => i.kind === 'question' || i.kind === 'permission' || i.kind === 'stuck').flatMap((i) => i.sessionIds), ...permissions.map((p) => p.sessionId)]);
   const status = crewStatus(characters.map((c) => c.name), sessions, asking);
 
   const selectProject = (id: number) => { setProjectId(id); setSessionId(null); setTicketId(null); setView('board'); };

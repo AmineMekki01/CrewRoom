@@ -34,8 +34,7 @@ test('propose_features stores a ranked proposal and stops the helpers', async ()
   team.sendMessage(projectId, 'Amine', 'Lea', 'idea 2');
   const p = team.proposeFeatures(projectId, run.lead.id, feats);
   expect(team.listProposals(projectId)).toEqual([expect.objectContaining({ id: p.id, question: 'q', features: feats, status: 'open' })]);
-  expect(opened[1].close).toHaveBeenCalled();
-  expect(opened[2].close).toHaveBeenCalled();
+  await vi.waitFor(() => { expect(opened[1].close).toHaveBeenCalled(); expect(opened[2].close).toHaveBeenCalled(); });
   expect(team.inbox(projectId)).toEqual([expect.objectContaining({ kind: 'proposal', text: expect.stringMatching(/Lea proposed 3 features/) })]);
 });
 
@@ -75,7 +74,7 @@ test('the lead cannot propose while a helper is still exploring without having s
   expect(() => team.proposeFeatures(projectId, run.lead.id, feats)).toThrow(/Nora is still exploring/);
   team.sendMessage(projectId, 'Nora', 'Lea', 'Idea: quick search');
   expect(() => team.proposeFeatures(projectId, run.lead.id, feats)).not.toThrow();
-  expect(opened[1].close).toHaveBeenCalled();
+  await vi.waitFor(() => expect(opened[1].close).toHaveBeenCalled());
 });
 
 test('a helper that finished without sending ideas does not hold the lead up', async () => {

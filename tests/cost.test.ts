@@ -30,7 +30,28 @@ test('how a cost reads: worth at API prices, who paid, and tokens when Codex giv
   ] };
   expect(spendLine(s)).toBe('$2.14 at API prices, covered by your subscription · 61k tokens (plus Codex work, tokens only)');
   expect(spendLine({ ...s, billed: true, tokensOnly: false })).toBe('$2.14 at API prices, billed to your API key · 61k tokens');
-  expect(spendLine({ ...s, usd: 0 })).toBe("61k tokens (the $ isn't reported by Codex)");
+  expect(spendLine({ ...s, usd: 0 })).toBe('61k tokens (no $ reported)');
   expect(spendShort(s)).toBe('$2.14');
   expect(spendBy(s)).toEqual(['Nora built $1.57', 'Kai QA 120k tokens']);
+});
+
+test('a process restart is marked, so a new total higher than the old one still counts in full', () => {
+  expect(addTurns([turn(1, 0.5), { ts: 2, restart: true } as any, turn(3, 0.8)])).toMatchObject({ usd: 1.3 });
+});
+
+test('events can be listed by kind and time without reading the whole table', async () => {
+  const c = await crew();
+  const idx = (c.store.db.prepare("PRAGMA index_list('events')").all() as { name: string }[]).map((r) => r.name);
+  expect(idx).toContain('events_by_kind_ts');
+});
+
+test("closing a session mid-turn stops the turn first, so the tool reports what it cost before it closes", async () => {
+  const c = await crew();
+  const { amine } = await c.twoDevs();
+  const s = c.store.listSessions(c.projectId).find((x: any) => x.character === 'Amine' && x.role === 'dev')!;
+  expect(c.store.getSession(s.id)!.status).toBe('running');
+  c.mgr.close(s.id);
+  expect(amine.interrupt).toHaveBeenCalled();
+  await vi.waitFor(() => expect(amine.close).toHaveBeenCalled());
+  expect(amine.interrupt.mock.invocationCallOrder[0]).toBeLessThan(amine.close.mock.invocationCallOrder[0]);
 });
