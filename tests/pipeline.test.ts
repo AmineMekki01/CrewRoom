@@ -4,8 +4,8 @@ import path from 'node:path';
 import { vi } from 'vitest';
 import { crew, fakeGitHub, git } from './harness';
 
-async function ghCrew() {
-  const c = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
+async function ghCrew(o: { designer?: boolean } = {}) {
+  const c = await crew({ ...o, github: fakeGitHub({ repo: 'me/notes' }) });
   /** One ticket for Amine (reviewer Lea, QA Kai or Nora), started, with a commit, then marked done. */
   const done = async (draftKey = 'a', assignee = 'Amine', o: { files?: Record<string, string>; handin?: Record<string, unknown> } = {}) => {
     const [t] = c.team.proposePlan(c.projectId, 0, [c.draft(draftKey, assignee)]);
@@ -933,4 +933,76 @@ test("a new ticket starts from GitHub's latest main, even when the project folde
   await c.team.tick(c.projectId);
   const wt = c.store.getTicket(t.id)!.worktree!;
   expect(fs.existsSync(path.join(wt, 'merged.txt'))).toBe(true);
+});
+
+describe('a step that never started because Crewroom closed mid-handoff starts when it opens', () => {
+  test('a hand-in saved as in review with no reviewer: the review starts', async () => {
+    const c = await ghCrew();
+    const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a', 'Amine')]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    c.store.updateTicket(t.id, { status: 'in_review', pr: 7, reviewer: 'Lea', qa: 'Kai' }); // closed before startReview ran
+    await c.team.pipeline.restartStalled();
+    expect(c.sessionOf(t.id, 'reviewer')).toMatchObject({ character: 'Lea' });
+    expect(c.store.openInbox(c.projectId).find((i: any) => i.kind === 'resumed')!.text).toMatch(/Started the next step that didn't start before Crewroom closed: review of #\d+ by Lea\./);
+  });
+
+  test('a review that passed but QA never started: QA starts', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    const ok = { by: 'Lea', step: 'review', ok: true, notes: 'ok', at: Date.now() + 1000 };
+    c.store.updateTicket(t.id, { verdicts: [ok as any] }); // the verdict saved, then Crewroom closed
+    await c.team.pipeline.restartStalled();
+    expect(c.store.getTicket(t.id)!.status).toBe('in_qa');
+    expect(c.sessionOf(t.id, 'qa')).toBeTruthy();
+  });
+
+  test('QA saved with no QA session after the review: QA starts again', async () => {
+    const c = await ghCrew();
+    let t = await c.done();
+    t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+    const before = c.store.listSessions(c.projectId).filter((s: any) => s.role === 'qa').length;
+    c.store.updateTicket(t.id, { verdicts: t.verdicts.map((v: any) => ({ ...v, at: Date.now() + 1000 })) }); // QA's session predates the step
+    await c.team.pipeline.restartStalled();
+    expect(c.store.listSessions(c.projectId).filter((s: any) => s.role === 'qa').length).toBe(before + 1);
+  });
+
+  test('a re-review in progress after an earlier passing review is left alone', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    c.store.updateTicket(t.id, { verdicts: [{ by: 'Lea', step: 'review', ok: true, notes: 'ok', at: Date.now() - 60_000 } as any] });
+    await c.team.pipeline.restartStalled(); // the reviewer started after that verdict: its review is the current step
+    expect(c.store.getTicket(t.id)!.status).toBe('in_review');
+    expect(c.sessionOf(t.id, 'qa')).toBeUndefined();
+  });
+
+  test('a design check that passed but QA never started: QA starts', async () => {
+    const c = await ghCrew({ designer: true });
+    const t = await c.done();
+    const ok = { by: 'Maya', step: 'design', ok: true, notes: 'ok', at: Date.now() + 1000 };
+    c.store.updateTicket(t.id, { status: 'in_design_check', designer: 'Maya', needsDesign: true, verdicts: [ok as any] });
+    await c.team.pipeline.restartStalled();
+    expect(c.store.getTicket(t.id)!.status).toBe('in_qa');
+  });
+
+  test('nothing restarts when "resume on open" is off', async () => {
+    const c = await ghCrew();
+    const [t] = c.team.proposePlan(c.projectId, 0, [c.draft('a', 'Amine')]);
+    await c.team.approvePlan(c.projectId);
+    await c.team.tick(c.projectId);
+    c.store.updateTicket(t.id, { status: 'in_review', pr: 7, reviewer: 'Lea', qa: 'Kai' });
+    c.store.setSetting('resumeOnOpen', 'false');
+    await c.team.pipeline.restartStalled();
+    expect(c.sessionOf(t.id, 'reviewer')).toBeUndefined();
+  });
+
+  test('a step whose agent is there is left alone', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    const n = c.store.listSessions(c.projectId).length;
+    await c.team.pipeline.restartStalled();
+    expect(c.store.listSessions(c.projectId).length).toBe(n);
+    expect(c.store.openInbox(c.projectId).some((i: any) => i.kind === 'resumed')).toBe(false);
+    expect(c.store.getTicket(t.id)!.status).toBe('in_review');
+  });
 });
