@@ -170,7 +170,8 @@ function setup(): SessionManager {
     void crewReady.then(() => team.tick(p.id));
   }
   // Agents that were working when Crewroom closed pick their work back up, once their tools are available.
-  void crewReady.then(() => team.resumeInterrupted(interrupted));
+  // Then a step saved but never started (Crewroom closed mid-handoff, e.g. between a hand-in and its review) starts.
+  void crewReady.then(async () => { team.resumeInterrupted(interrupted); await team.pipeline.restartStalled(); });
   const confirm = async (message: string, detail: string, ok: string) =>
     process.env.CREWROOM_SMOKE_YES === '1' || (await dialog.showMessageBox(win!, { type: 'question', buttons: [ok, 'Cancel'], defaultId: 0, cancelId: 1, message, detail })).response === 0;
 

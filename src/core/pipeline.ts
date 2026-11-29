@@ -119,6 +119,43 @@ export class Pipeline {
     return team.store.getTicket(t.id)!;
   }
 
+  /**
+   * On startup: a handoff saved the ticket's new step but Crewroom closed before that step's agent started (the review
+   * after a hand-in, the design check or QA after a review). That step starts now. A step's agent counts only if its
+   * session began after the ticket's last verdict (an older one belongs to an earlier step or round).
+   */
+  async restartStalled(): Promise<void> {
+    const { team } = this;
+    if (team.store.getSetting('resumeOnOpen') === 'false') return;
+    for (const p of team.store.listProjects()) {
+      if (!p.githubRepo) continue;
+      const started: string[] = [];
+      for (const t of team.store.listTickets(p.id)) {
+        const last = t.verdicts.at(-1);
+        const since = last?.at ?? 0;
+        const has = (role: 'reviewer' | 'designer' | 'qa') => (team.store.sessionForTicket(t.id, role)?.createdAt ?? -1) >= since;
+        try {
+          // A passed review or design check whose next step never started; a newer reviewer means a re-review is on.
+          if (t.status === 'in_review' && last?.step === 'review' && last.ok && !has('reviewer')) await this.afterReview(t, p);
+          else if (t.status === 'in_design_check' && last?.step === 'design' && last.ok) await this.startQa(t, p);
+          // No reviewer character: startReview moves the ticket on by itself.
+          else if (t.status === 'in_review' && (!t.reviewer || !has('reviewer'))) await this.startReview(t, p);
+          else if (t.status === 'in_design_check' && !has('designer')) await this.afterReview(t, p);
+          else if (t.status === 'in_qa' && t.qa && !has('qa')) await this.startQa(t, p);
+          else continue;
+        } catch (e) {
+          console.error(`restarting #${t.id}'s step failed:`, e);
+          continue;
+        }
+        const now = team.store.getTicket(t.id)!;
+        const step = { in_review: ['review', now.reviewer], in_design_check: ['design check', now.designer], in_qa: ['QA', now.qa] }[now.status as 'in_qa'];
+        if (step) started.push(`${step[0]} of #${t.id} by ${step[1]}`);
+      }
+      if (started.length) team.addItem({ projectId: p.id, kind: 'resumed', ticketId: null, sessionIds: [],
+        text: `Started the next step that didn't start before Crewroom closed: ${started.join(', ')}.` });
+    }
+  }
+
   /** A reviewer's or QA's verdict: posted on the PR, recorded, and the ticket moves on or goes back. */
   async verdict(ticketId: number, from: VerdictFrom, v: VerdictInput): Promise<Ticket> {
     const { team } = this;
