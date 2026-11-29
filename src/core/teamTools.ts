@@ -45,6 +45,7 @@ export interface TeamPort {
   startNative(ctx: ToolCtx): Promise<string>;
   runFlow(ctx: ToolCtx, flow: string): Promise<string>;
   nativeScreenshot(ctx: ToolCtx, name?: string): Promise<string>;
+  phoneAppearance(ctx: ToolCtx, mode: 'light' | 'dark'): Promise<string>;
   stopNative(ctx: ToolCtx): void;
 }
 
@@ -134,6 +135,7 @@ export const shapes = {
     flow: z.string().describe('Maestro steps in YAML, one "- step" per line (no appId header: Crewroom adds it), e.g. - tapOn: "New note.*" / - inputText: "Milk" / - assertVisible: "Saved"'),
   },
   native_screenshot: { name: z.string().optional().describe('A short name, e.g. "discard prompt"') },
+  phone_appearance: { mode: z.enum(['light', 'dark']) },
   stop_native: {},
   remember: {
     text: z.string().max(300).describe('One fact, one or two short lines (under 300 characters), specific (files, values, commands)'),
@@ -204,6 +206,7 @@ export const describe: Record<keyof typeof shapes, string> = {
   start_native: 'Phone check: open your running app (start_app first) in the iPhone Simulator, in Expo Go. One ticket at a time on this Mac.',
   run_flow: 'Phone check: run Maestro steps on the app in the simulator (tap, type, assert, screenshot). Returns each step\'s result.',
   native_screenshot: 'Phone check: save the phone\'s screen to the ticket\'s proof.',
+  phone_appearance: 'Phone check: switch the phone to light or dark mode (as in iOS Settings), live, to check how the app follows it.',
   stop_native: 'Phone check: free the simulator when you are done (also done after your verdict).',
   remember: 'Save a memory note for future work: a fact about this project, or a lesson for yourself. Use replaces to correct a wrong or outdated note.',
   recall: 'Search the team\'s memory notes and past history (by keyword and meaning).',
@@ -221,7 +224,7 @@ export const describe: Record<keyof typeof shapes, string> = {
 
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
 
-const PHONE_TOOLS: string[] = ['start_native', 'run_flow', 'native_screenshot', 'stop_native'];
+const PHONE_TOOLS: string[] = ['start_native', 'run_flow', 'native_screenshot', 'phone_appearance', 'stop_native'];
 const CHIEF_TOOLS: string[] = ['search', 'read_session', 'tickets', 'ticket', 'propose_ticket', 'ask'];
 
 /** The tools a session sees: the chief only its own; the phone ones only where a phone check applies. */
@@ -367,6 +370,9 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
   },
   async native_screenshot(ctx, i: { name?: string }) {
     try { return await ctx.team.nativeScreenshot(ctx, i.name); } catch (e) { return `Error: ${(e as Error).message}`; }
+  },
+  async phone_appearance(ctx, i: { mode: 'light' | 'dark' }) {
+    try { return await ctx.team.phoneAppearance(ctx, i.mode); } catch (e) { return `Error: ${(e as Error).message}`; }
   },
   async stop_native(ctx) {
     ctx.team.stopNative(ctx);

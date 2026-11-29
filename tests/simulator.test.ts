@@ -86,6 +86,15 @@ test('a screenshot of the phone lands in the proof', async () => {
   expect(fs.readdirSync(proof)).toContain('phone-saved-note.png');
 });
 
+test('QA switches the phone to dark or light itself; each ticket starts in light', async () => {
+  const { runner, calls, project, proof } = await setup();
+  await expect(runner.appearance('7-qa', 'dark')).rejects.toThrow(/start_native first/);
+  await runner.open('7-qa', { port: 4105, projectDir: project, proofDir: proof });
+  expect(calls).toContain('xcrun simctl ui U1 appearance light');
+  expect(await runner.appearance('7-qa', 'dark')).toMatch(/The phone is now in dark mode/);
+  expect(calls.at(-1)).toBe('xcrun simctl ui U1 appearance dark');
+});
+
 describe('the phone tools for QA', () => {
   const fakeIos = () => {
     const calls: string[] = [];
@@ -93,6 +102,7 @@ describe('the phone tools for QA', () => {
       open: async (key: string, a: any) => { calls.push(`open ${key} ${a.port}`); return 'The app is open in the iPhone 17 Pro simulator.'; },
       flow: async (key: string, steps: string) => { calls.push(`flow ${key} ${steps}`); return 'Flow passed:'; },
       screenshot: async (key: string, _d: string, name: string) => { calls.push(`shot ${key} ${name}`); return 'Saved'; },
+      appearance: async (key: string, mode: string) => { calls.push(`appearance ${key} ${mode}`); return `The phone is now in ${mode} mode.`; },
       release: (key: string) => calls.push(`release ${key}`),
     } };
   };
@@ -114,7 +124,7 @@ describe('the phone tools for QA', () => {
 
   test('only QA, only on a ticket marked for a phone check, only when the project tests on iPhone', async () => {
     const on = await qaOn({ needsNative: true, testing: 'ios' });
-    expect(on.toolNamesFor(on.ctx('qa'))).toEqual(expect.arrayContaining(['start_native', 'run_flow', 'native_screenshot', 'stop_native']));
+    expect(on.toolNamesFor(on.ctx('qa'))).toEqual(expect.arrayContaining(['start_native', 'run_flow', 'native_screenshot', 'phone_appearance', 'stop_native']));
     expect(on.toolNamesFor(on.ctx('dev'))).not.toContain('start_native');
     expect((await qaOn({ needsNative: false, testing: 'ios' })).toolNamesFor((await qaOn({ needsNative: false, testing: 'ios' })).ctx('qa'))).not.toContain('start_native');
     const web = await qaOn({ needsNative: true, testing: 'web' });
@@ -128,6 +138,7 @@ describe('the phone tools for QA', () => {
     expect(f.calls[0]).toBe(`open ${ticket.id}-qa ${ticket.port! + 5}`);
     expect(await handlers.run_flow(ctx('qa'), { flow: '- tapOn: "New note.*"' })).toMatch(/Flow passed/);
     expect(await handlers.native_screenshot(ctx('qa'), { name: 'editor' })).toMatch(/Saved/);
+    expect(await handlers.phone_appearance(ctx('qa'), { mode: 'dark' })).toMatch(/dark mode/);
     expect(await handlers.stop_native(ctx('qa'), {})).toMatch(/Stopped/);
     expect(f.calls.at(-1)).toBe(`release ${ticket.id}-qa`);
   }, 60000);

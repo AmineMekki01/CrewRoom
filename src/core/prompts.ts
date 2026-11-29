@@ -268,6 +268,7 @@ This ticket also needs a check on a phone. Do your web checks first, then:
    The first time you type, iOS may show a keyboard tip: start such a flow with - runFlow: { when: { visible: "Continue" }, commands: [ { tapOn: "Continue" } ] }.
    Flows can't run scripts, read files or open other links. A failed step comes back with what was on screen; adjust and run again.
 3. native_screenshot for what's worth seeing (phone screenshots count toward your 6). stop_native when you are done (your verdict frees it too).
+The simulator runs hidden: never ask the user to touch it. phone_appearance switches it to dark or light (it starts in light); for anything else you can't do on the phone, mark it unverified and say why.
 Report each phone scenario like the others, named "On iPhone: ...". Native behaviour you checked here is not "unverified".`);
   }
   if (o.role === 'lead' && o.project.testing !== 'web') {

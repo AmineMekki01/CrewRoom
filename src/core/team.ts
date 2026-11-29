@@ -1264,6 +1264,10 @@ export class Team extends EventEmitter implements TeamPort {
     return this.ios.screenshot(a.key, a.proofDir, name);
   }
 
+  phoneAppearance(ctx: ToolCtx, mode: 'light' | 'dark'): Promise<string> {
+    return this.ios.appearance(this.phone(ctx).key, mode);
+  }
+
   stopNative(ctx: ToolCtx): void {
     if (ctx.ticketId != null) this.ios.release(`${ctx.ticketId}-qa`);
   }

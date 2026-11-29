@@ -94,4 +94,6 @@ test('QA gets the phone guide only on a ticket with a phone check', async () => 
   expect(p).toMatch(/start_native/);
   expect(p).toMatch(/\.\*/); // text is matched in full: the .* tip
   expect(p).toMatch(/On iPhone:/);
+  expect(p).toMatch(/phone_appearance/);
+  expect(p).toMatch(/runs hidden.*never ask the user to touch it/s);
 });
