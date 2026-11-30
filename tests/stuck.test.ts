@@ -1,5 +1,5 @@
 import { crew } from './harness';
-import { StuckWatch, REPEAT_LIMIT, CALL_LIMIT } from '../src/core/stuck';
+import { StuckWatch, REPEAT_LIMIT, CALL_LIMIT, CHECK_CALL_LIMIT } from '../src/core/stuck';
 
 describe('StuckWatch', () => {
   test('the same call with the same input 5 times in a row looks stuck; a different call in between resets it', () => {
@@ -18,9 +18,20 @@ describe('StuckWatch', () => {
     w.call(1, 'dev', 'Bash', { command: 'git add -A && git commit -qm "x"' });
     for (let i = 1; i < CALL_LIMIT; i++) expect(w.call(1, 'dev', 'Read', { file_path: `g${i}` })).toBeNull();
     expect(w.call(1, 'dev', 'Read', { file_path: 'last' })).toMatch(/150 tool calls without a commit/);
+  });
+
+  test('QA and reviewers get more room (a thorough check is 100-140 calls): 250 on one ticket', () => {
     const qa = new StuckWatch();
-    for (let i = 1; i < CALL_LIMIT; i++) qa.call(3, 'qa', 'Read', { file_path: `f${i}` });
-    expect(qa.call(3, 'qa', 'Read', { file_path: 'last' })).toMatch(/150 tool calls on this ticket/);
+    for (let i = 1; i < CHECK_CALL_LIMIT; i++) expect(qa.call(3, 'qa', 'Read', { file_path: `f${i}` })).toBeNull();
+    expect(qa.call(3, 'qa', 'Read', { file_path: 'last' })).toMatch(/250 tool calls on this ticket/);
+  });
+
+  test('pressing a key or waiting again and again is normal (a keyboard test tabs through a sheet); 20 in a row is a loop', () => {
+    const w = new StuckWatch();
+    for (let i = 1; i < 20; i++) expect(w.call(1, 'qa', 'mcp__playwright__browser_press_key', { key: 'Tab' })).toBeNull();
+    expect(w.call(1, 'qa', 'mcp__playwright__browser_press_key', { key: 'Tab' })).toMatch(/same step 20 times in a row/);
+    const v = new StuckWatch();
+    for (let i = 1; i < 20; i++) expect(v.call(1, 'qa', 'mcp__playwright__browser_wait_for', { time: 1 })).toBeNull();
   });
 });
 

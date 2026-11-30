@@ -2,6 +2,11 @@
 export const REPEAT_LIMIT = 5;
 /** This many tool calls without a commit (a dev) or on one ticket (others) looks like work going nowhere. */
 export const CALL_LIMIT = 150;
+/** QA and reviewers: a thorough check takes 100-140 calls, and they don't commit. */
+export const CHECK_CALL_LIMIT = 250;
+/** Steps that are repeated on purpose (tabbing through a sheet, waiting for a screen) get more room before they look like a loop. */
+const REPEATABLE = /browser_(press_key|wait_for|mouse_wheel|navigate_back)$/;
+const REPEATABLE_LIMIT = 20;
 
 // `git commit`, also with options before it (git -C dir commit); from any tool that runs commands.
 const COMMIT = /\bgit\s+(-\S+(\s+[^-\s]\S*)?\s+)*commit\b/;
@@ -25,8 +30,8 @@ export class StuckWatch {
     st.last = key;
     st.calls = role === 'dev' && COMMIT.test(String(input.command ?? '')) ? 0 : st.calls + 1;
     this.s.set(sessionId, st);
-    if (st.repeat >= REPEAT_LIMIT) return `ran the same step ${st.repeat} times in a row (${describe(name, input)})`;
-    if (st.calls >= CALL_LIMIT) return `made ${st.calls} tool calls ${role === 'dev' ? 'without a commit' : 'on this ticket'}`;
+    if (st.repeat >= (REPEATABLE.test(name) ? REPEATABLE_LIMIT : REPEAT_LIMIT)) return `ran the same step ${st.repeat} times in a row (${describe(name, input)})`;
+    if (st.calls >= (role === 'dev' ? CALL_LIMIT : CHECK_CALL_LIMIT)) return `made ${st.calls} tool calls ${role === 'dev' ? 'without a commit' : 'on this ticket'}`;
     return null;
   }
 
