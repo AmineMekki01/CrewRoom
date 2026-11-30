@@ -63,6 +63,15 @@ describe('the stuck guard', () => {
     expect(c.store.getInbox(item.id)!.resolvedAt).not.toBeNull();
   });
 
+  test('Continue still wakes it after Crewroom restarted (the pause lived in memory)', async () => {
+    const { c, item } = await stuck();
+    c.mgr.release(item.sessionIds[0]); // a restart: nothing is held any more
+    c.team.answer(item.id, 'Continue');
+    await new Promise((r) => setTimeout(r, 10));
+    const sent = c.opened.flatMap((o) => o.send.mock.calls.flat()).join('\n');
+    expect(sent).toMatch(/You were paused because you ran the same step 5 times in a row.*Step back/s);
+  });
+
   test('Stop blocks the ticket with the reason and closes the session', async () => {
     const { c, a, amine, item } = await stuck();
     c.team.answer(item.id, 'Stop');

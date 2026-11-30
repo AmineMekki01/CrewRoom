@@ -255,7 +255,8 @@ export class SessionManager extends EventEmitter {
   /** Lets a held session go: it gets what was sent to it meanwhile, then `text` (none: it stays closed). */
   release(sessionId: number, text?: string): void {
     const queued = this.paused.get(sessionId);
-    if (!queued) return;
+    // Nothing held (the pause lived in memory and Crewroom restarted since): still wake it with the text.
+    if (!queued) { if (text != null) this.deliver(sessionId, 'Crewroom', text, { wake: true }); return; }
     this.paused.delete(sessionId);
     if (text == null) return;
     const all = [...queued, text];
