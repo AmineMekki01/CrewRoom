@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { scanDiff } from '../src/core/secretScan';
+import { scanDiff } from '../src/core/safety/secretScan';
 import { crew, git } from './harness';
 
 const diff = (file: string, lines: string[]) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -0,0 +10,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkPackages, newPackages } from '../src/core/deps';
+import { checkPackages, newPackages } from '../src/core/safety/deps';
 import { crew, git } from './harness';
 
 const DAY = 86400_000;
@@ -46,7 +46,7 @@ test("the ticket lists the packages its change adds, and a flagged one raises an
 });
 
 test('I9: aliases are checked under their real name; git, GitHub and URL installs are flagged; local packages are only listed', async () => {
-  const { checkPackages } = await import('../src/core/deps');
+  const { checkPackages } = await import('../src/core/safety/deps');
   const r = await checkPackages([
     { name: 'lodash', spec: 'npm:evil-pkg@1.0.0' }, { name: 'ui', spec: 'github:someone/ui' }, { name: 'x', spec: 'git+https://example.com/x.git' },
     { name: 'shared', spec: 'workspace:*' }, { name: 'util', spec: 'file:../util' },

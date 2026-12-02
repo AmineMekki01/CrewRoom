@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { CrewMcpHttp } from '../src/core/crewMcpHttp';
-import type { TeamPort, ToolCtx } from '../src/core/teamTools';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { CrewMcpHttp } from '../src/core/crew/crewMcpHttp';
+import type { TeamPort, ToolCtx } from '../src/core/crew/teamTools';
 
 let server: CrewMcpHttp | null = null;
 afterEach(() => server?.stop());

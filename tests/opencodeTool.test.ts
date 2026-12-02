@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { crew } from './harness';
-import { loadCharacters, saveCharacter } from '../src/core/characters';
-import { opencodeModels } from '../src/core/models';
+import { loadCharacters, saveCharacter } from '../src/core/crew/characters';
+import { opencodeModels } from '../src/core/agents/models';
 
 test('a dev on OpenCode works in its own worktree, sandboxed, with the crew tools and the egress proxy', async () => {
   const c = await crew({ opencodeCharacter: true });
@@ -53,7 +53,7 @@ test("a failed model list isn't kept", async () => {
 });
 
 test('take over refuses a branch that changes OpenCode project config (it would run unsandboxed)', async () => {
-  const { opencodeConfigChanges } = await import('../src/core/opencodeSession');
+  const { opencodeConfigChanges } = await import('../src/core/agents/opencodeSession');
   const { git } = await import('./harness');
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-take-'));
   git(d, ['init', '-q', '-b', 'main']); git(d, ['config', 'user.email', 't@t']); git(d, ['config', 'user.name', 't']);

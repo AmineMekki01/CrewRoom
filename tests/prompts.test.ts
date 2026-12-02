@@ -1,4 +1,4 @@
-import { buildSystemPrompt } from '../src/core/prompts';
+import { buildSystemPrompt } from '../src/core/crew/prompts';
 import type { Character, Project, Ticket } from '../src/shared/types';
 
 const ch = (name: string, roles = ['dev']): Character => ({ name, tool: 'claude-code', roles, personality: `${name} likes small diffs.`, file: '', unsupported: false });
@@ -75,7 +75,7 @@ test('memory goes in grouped, with ids and the hint rule; nothing when empty', (
 });
 
 test('AGENTS.md is included only when there is no CLAUDE.md', async () => {
-  const { readAgentsMd } = await import('../src/core/prompts');
+  const { readAgentsMd } = await import('../src/core/crew/prompts');
   const fs = await import('node:fs');
   const dir = fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/agents-`);
   expect(readAgentsMd(dir)).toBeUndefined();

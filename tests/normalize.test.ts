@@ -1,5 +1,5 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { normalize } from '../src/core/normalize';
+import { normalize } from '../src/core/agents/normalize';
 import { preview } from '../src/shared/preview';
 
 const m = (x: unknown) => x as SDKMessage;

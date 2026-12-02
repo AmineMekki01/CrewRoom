@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
-import { devSandbox } from '../src/core/guard';
-import { allowedHost } from '../src/core/egress';
+import { devSandbox } from '../src/core/safety/sandbox';
+import { allowedHost } from '../src/core/safety/egress';
 
 test('agents can install packages for any kind of project, but still reach no git host', () => {
   const dev = devSandbox({ worktree: '/w', gitDir: '/g', worktreeGitDir: '/g/w', tmpDir: '/t', userBranches: [] }).network!.allowedDomains!;

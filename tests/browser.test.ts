@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findBrowser, playwrightServer } from '../src/core/browser';
+import { findBrowser, playwrightServer } from '../src/core/workspace/browser';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'br-'));
 const touch = (p: string) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, ''); return p; };

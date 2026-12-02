@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { ClaudeSession, type ClaudeSessionOpts } from '../src/core/claudeSession';
+import { ClaudeSession, type ClaudeSessionOpts } from '../src/core/agents/claudeSession';
 import type { SwarmEvent } from '../src/shared/types';
 
 type Script = (prompt: AsyncIterable<any>, params: any) => AsyncGenerator<any>;

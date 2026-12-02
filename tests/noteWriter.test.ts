@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { Memory } from '../src/core/memory';
-import { applyOps, notePrompt, parseOps, type LearnInput } from '../src/core/noteWriter';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { Memory } from '../src/core/memory/memory';
+import { applyOps, notePrompt, parseOps, type LearnInput } from '../src/core/memory/noteWriter';
 
 function setup() {
   const store = new Store(openDb(':memory:'));
