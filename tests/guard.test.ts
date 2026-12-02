@@ -1,4 +1,4 @@
-import { deniedGitCommand, devSandbox } from '../src/core/guard';
+import { deniedGitCommand, devSandbox } from '../src/core/safety/sandbox';
 
 test.each([
   ['git push', true],

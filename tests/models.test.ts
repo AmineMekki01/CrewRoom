@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from 'vitest';
-import { claudeModels, codexModels } from '../src/core/models';
+import { claudeModels, codexModels } from '../src/core/agents/models';
 
 test("Claude Code's own model list, with its names and descriptions, the main ones first", async () => {
   const fake = async () => [

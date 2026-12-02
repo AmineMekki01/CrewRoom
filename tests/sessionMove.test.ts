@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from 'vitest';
-import { moveTranscript, transcriptPath } from '../src/core/sessionMove';
+import { moveTranscript, transcriptPath } from '../src/core/agents/sessionMove';
 
 test("the transcript path matches Claude Code's folder naming", () => {
   expect(transcriptPath('/cfg', '/Users/a/.crewroom/worktrees/1/1', 'abc')).toBe('/cfg/projects/-Users-a--crewroom-worktrees-1-1/abc.jsonl');

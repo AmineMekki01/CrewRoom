@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { SessionManager } from '../src/core/sessionManager';
-import { Accounts } from '../src/core/accounts';
-import type { ClaudeSessionOpts } from '../src/core/claudeSession';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { SessionManager } from '../src/core/agents/sessionManager';
+import { Accounts } from '../src/core/accounts/accounts';
+import type { ClaudeSessionOpts } from '../src/core/agents/claudeSession';
 import type { Usage } from '../src/shared/types';
-import { transcriptPath } from '../src/core/sessionMove';
+import { transcriptPath } from '../src/core/agents/sessionMove';
 
 export const u = (fiveHour: number | null, weekly: number | null = 0, resetsAt: number | null = null): Usage => ({ fiveHour, weekly, resetsAt, at: Date.now() });
 

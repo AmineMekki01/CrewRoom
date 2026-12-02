@@ -1,14 +1,14 @@
 import os from 'node:os';
 import path from 'node:path';
 import { safeStorage, shell } from 'electron';
-import { runSignIn, type SignInRun } from '../core/signIn';
-import { claudeBinary } from '../core/claudeSession';
-import { codexBinary } from '../core/codexSession';
-import { opencodeBinary, opencodeHomeEnv } from '../core/opencodeSession';
-import { agentOpencodeModels, claudeModels, codexModels } from '../core/models';
-import { swarmHome } from '../core/paths';
+import { runSignIn, type SignInRun } from '../core/accounts/signIn';
+import { claudeBinary } from '../core/agents/claudeSession';
+import { codexBinary } from '../core/agents/codexSession';
+import { opencodeBinary, opencodeHomeEnv } from '../core/agents/opencodeSession';
+import { agentOpencodeModels, claudeModels, codexModels } from '../core/agents/models';
+import { swarmHome } from '../core/data/paths';
 import { spawnPty, killPty } from './pty';
-import type { Accounts } from '../core/accounts';
+import type { Accounts } from '../core/accounts/accounts';
 import type { Account, ModelChoice, Provider } from '../shared/types';
 import type { Handlers, IpcContext } from './ipc';
 

@@ -3,8 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { EgressProxy, allowedHost } from '../src/core/egress';
-import { opencodeSandboxProfile } from '../src/core/apps';
+import { EgressProxy, allowedHost } from '../src/core/safety/egress';
+import { opencodeSandboxProfile } from '../src/core/workspace/apps';
 
 test('only allowlisted hosts are allowed; GitHub never', () => {
   expect(allowedHost('opencode.ai')).toBe(true);

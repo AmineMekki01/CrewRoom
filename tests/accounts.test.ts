@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Accounts, opencodeSignedIn } from '../src/core/accounts';
+import { openDb } from '../src/core/data/db';
+import { Accounts, opencodeSignedIn } from '../src/core/accounts/accounts';
 
 export function accountsSetup(o: Partial<ConstructorParameters<typeof Accounts>[1]> = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acc-'));
@@ -141,7 +141,7 @@ test('an added Codex account is usable once it has a login', () => {
 });
 
 test('Codex usage comes from its latest session log', async () => {
-  const { codexUsage } = await import('../src/core/accounts');
+  const { codexUsage } = await import('../src/core/accounts/accounts');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cxu-'));
   const day = path.join(home, 'sessions', '2026', '11', '23');
   fs.mkdirSync(day, { recursive: true });
@@ -156,7 +156,7 @@ test('Codex usage comes from its latest session log', async () => {
 });
 
 test('no Codex logs means unknown usage', async () => {
-  const { codexUsage } = await import('../src/core/accounts');
+  const { codexUsage } = await import('../src/core/accounts/accounts');
   expect(codexUsage(fs.mkdtempSync(path.join(os.tmpdir(), 'cxu-')))).toMatchObject({ fiveHour: null, weekly: null, resetsAt: null });
 });
 
@@ -173,7 +173,7 @@ test('refreshing a Codex account reads its logs', async () => {
 });
 
 test("a Codex account's email and plan come from its login file", async () => {
-  const { codexInfo } = await import('../src/core/accounts');
+  const { codexInfo } = await import('../src/core/accounts/accounts');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxi-'));
   const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const idToken = `${b64({ alg: 'none' })}.${b64({ email: 'me@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } })}.sig`;

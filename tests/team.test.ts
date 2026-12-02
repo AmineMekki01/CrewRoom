@@ -3,11 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { vi } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { SessionManager } from '../src/core/sessionManager';
-import { Team } from '../src/core/team';
-import type { ClaudeSessionOpts } from '../src/core/claudeSession';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { SessionManager } from '../src/core/agents/sessionManager';
+import { Team } from '../src/core/crew/team';
+import type { ClaudeSessionOpts } from '../src/core/agents/claudeSession';
 import type { TicketDraft } from '../src/shared/types';
 import { crew, fakeGitHub } from './harness';
 
@@ -321,14 +321,14 @@ test('a finished turn gets indexed for recall', async () => {
 });
 
 describe('memory tools', async () => {
-  const { handlers } = await import('../src/core/teamTools');
+  const { handlers } = await import('../src/core/crew/teamTools');
   const ctxOf = (c: Awaited<ReturnType<typeof crew>>, sessionId: number) =>
     ({ team: c.team, sessionId, character: 'Amine', role: 'dev' as const, projectId: c.projectId, ticketId: null });
 
   test('agents remember project notes and their own lessons, never user preferences', async () => {
     const c = await crew();
     const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
-    const { shapes } = await import('../src/core/teamTools');
+    const { shapes } = await import('../src/core/crew/teamTools');
     expect((shapes.remember.kind as any).options).not.toContain('preference');
     expect(await handlers.remember(ctxOf(c, s.id), { text: 'Settings rows use C.muted', kind: 'convention', scope: 'project' })).toMatch(/^Saved as n\d+\.$/);
     expect(await handlers.remember(ctxOf(c, s.id), { text: 'Run the app first', kind: 'lesson', scope: 'me' })).toMatch(/^Saved as/);
@@ -587,7 +587,7 @@ describe('character chats', () => {
 });
 
 describe('chat tools', async () => {
-  const { handlers } = await import('../src/core/teamTools');
+  const { handlers } = await import('../src/core/crew/teamTools');
   const chatCtx = (c: Awaited<ReturnType<typeof crew>>, character: string) => {
     const s = c.team.chats.chatFor(c.projectId, character);
     return { team: c.team, sessionId: s.id, character, role: 'chat' as const, projectId: c.projectId, ticketId: null };
@@ -678,7 +678,7 @@ test('a quiet chat teaches the crew, only once per part', async () => {
 });
 
 describe('Stage 6 review fixes', async () => {
-  const { handlers } = await import('../src/core/teamTools');
+  const { handlers } = await import('../src/core/crew/teamTools');
   const done = (f: any, extra = {}) => f.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1, ...extra });
 
   test("I1: the lead revising or discarding its plan keeps tickets proposed in a chat", async () => {

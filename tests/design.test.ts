@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { crew, fakeGitHub, git } from './harness';
-import { handlers } from '../src/core/teamTools';
+import { handlers } from '../src/core/crew/teamTools';
 
 const ctxOf = (c: any, s: any) => ({ team: c.team, sessionId: s.id, character: s.character, role: s.role, projectId: c.projectId, ticketId: s.ticketId ?? null });
 const sessionOf = (c: any, ticketId: number, role: string) => c.store.listSessions(c.projectId).filter((s: any) => s.ticketId === ticketId && s.role === role).sort((a: any, b: any) => b.id - a.id)[0];
@@ -136,7 +136,7 @@ describe('design check after review', () => {
 });
 
 test("a designer's timeline shows the tickets they designed, with the check's result", async () => {
-  const { timeline } = await import('../src/core/timeline');
+  const { timeline } = await import('../src/core/crew/timeline');
   const c = await crew({ designer: true });
   const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('ui'), needsDesign: true }]);
   c.store.updateTicket(t.id, { status: 'in_qa', designer: 'Maya', verdicts: [{ by: 'Maya', step: 'design', ok: true, notes: 'Matches.', summary: 'Matches.', at: 1 }] });

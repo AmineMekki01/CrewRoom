@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AppRunner, detectDevCommand } from '../src/core/apps';
+import { AppRunner, detectDevCommand } from '../src/core/workspace/apps';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'app-'));
 const port = () => 20000 + Math.floor(Math.random() * 20000);
@@ -111,7 +111,7 @@ describe('apps run in a sandbox', () => {
   });
 
   test('appSandboxProfile lists the writable folders and denies other writes', async () => {
-    const { appSandboxProfile } = await import('../src/core/apps');
+    const { appSandboxProfile } = await import('../src/core/workspace/apps');
     const prof = appSandboxProfile(['/w/1', '/h/tmp/1']);
     expect(prof).toMatch(/\(deny file-write\*\)/);
     expect(prof).toContain('(subpath "/w/1")');
@@ -121,6 +121,6 @@ describe('apps run in a sandbox', () => {
 });
 
 test('the app sandbox keeps the shared npm cache read-only', async () => {
-  const { appSandboxProfile } = await import('../src/core/apps');
+  const { appSandboxProfile } = await import('../src/core/workspace/apps');
   expect(appSandboxProfile(['/w/1'])).not.toContain(path.join(os.homedir(), '.npm'));
 });

@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { Memory } from '../src/core/memory';
-import { monthsToRollUp, ym } from '../src/core/summaries';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { Memory } from '../src/core/memory/memory';
+import { monthsToRollUp, ym } from '../src/core/memory/summaries';
 import { crew } from './harness';
 
 function setup() {

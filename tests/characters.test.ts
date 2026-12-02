@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadCharacters, ensureDefaultCharacter, chiefOf } from '../src/core/characters';
+import { loadCharacters, ensureDefaultCharacter, chiefOf } from '../src/core/crew/characters';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'chars-'));
 const write = (dir: string, file: string, text: string) => fs.writeFileSync(path.join(dir, file), text);
@@ -62,7 +62,7 @@ test('ensureDefaultCharacter writes once and never overwrites', () => {
 });
 
 describe('characters from the app', async () => {
-  const { saveCharacter, deleteCharacter, loadCharacters: load } = await import('../src/core/characters');
+  const { saveCharacter, deleteCharacter, loadCharacters: load } = await import('../src/core/crew/characters');
   const dirOf = () => fs.mkdtempSync(path.join(os.tmpdir(), 'chars-app-'));
 
   test('a character saved in the app loads back the same', () => {
@@ -112,7 +112,7 @@ describe('characters from the app', async () => {
 });
 
 test('a number-like name stays a name', async () => {
-  const { saveCharacter } = await import('../src/core/characters');
+  const { saveCharacter } = await import('../src/core/crew/characters');
   const d = tmp();
   saveCharacter(d, { name: '007', model: 'haiku', roles: ['dev', 'qa'], personality: 'Bond.' });
   expect(fs.readFileSync(path.join(d, '007.md'), 'utf8')).toBe('---\nname: "007"\ntool: claude-code\nmodel: "haiku"\nroles: [dev, qa]\n---\nBond.\n');
@@ -120,7 +120,7 @@ test('a number-like name stays a name', async () => {
 });
 
 test('a character can use Codex with Claude as backup and saves back the same', async () => {
-  const { saveCharacter } = await import('../src/core/characters');
+  const { saveCharacter } = await import('../src/core/crew/characters');
   const d = tmp();
   saveCharacter(d, { name: 'Lina', tool: 'codex', model: 'gpt-6-luna', roles: ['reviewer'], personality: 'Lina reviews.', backup: 'claude-code', returnToMain: 'asap' });
   const [c] = loadCharacters(d).characters;
@@ -132,7 +132,7 @@ test('a character can use Codex with Claude as backup and saves back the same', 
 });
 
 test('a chat model is saved and loaded with the character', async () => {
-  const { saveCharacter } = await import('../src/core/characters');
+  const { saveCharacter } = await import('../src/core/crew/characters');
   const d = tmp();
   saveCharacter(d, { name: 'Sara', model: 'sonnet', chatModel: 'opus', roles: ['dev'], personality: 'Sara.' });
   expect(loadCharacters(d).characters[0]).toMatchObject({ model: 'sonnet', chatModel: 'opus' });

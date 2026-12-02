@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { Memory } from '../src/core/memory';
-import { overview } from '../src/core/overview';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { Memory } from '../src/core/memory/memory';
+import { overview } from '../src/core/memory/overview';
 
 function setup() {
   const store = new Store(openDb(':memory:'));

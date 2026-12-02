@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { app, Notification, type BrowserWindow } from 'electron';
 import { shouldNotify } from '../shared/notify';
-import type { Store } from '../core/store';
+import type { Store } from '../core/data/store';
 import type { InboxItem } from '../shared/types';
 
 /** Banners and the Dock badge for inbox items (spec §11): only things that need the user. */

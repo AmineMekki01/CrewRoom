@@ -96,7 +96,7 @@ describe('meetings: the conversation', () => {
 
 describe('meetings: wrap up', () => {
   test('wrap up asks the host, and end_meeting stores the outcome and posts the summary', async () => {
-    const { handlers } = await import('../src/core/teamTools');
+    const { handlers } = await import('../src/core/crew/teamTools');
     let c: any;
     const outcome = { summary: 'We profile search before changing it.', decisions: ['Profile first'], open_questions: ['Index size?'],
       actions: [{ kind: 'ticket', title: 'Profile search', detail: 'Measure one query with 500 notes.', assignee: 'Amine' }] };
@@ -186,7 +186,7 @@ describe('meetings: review fixes', () => {
   });
 
   test("I2: Wrap up pressed while the host is answering waits for that answer, then wraps up", async () => {
-    const { handlers } = await import('../src/core/teamTools');
+    const { handlers } = await import('../src/core/crew/teamTools');
     let open!: () => void;
     const opening = new Promise<void>((r) => { open = r; });
     let c: any;
@@ -223,7 +223,7 @@ describe('meetings: review fixes', () => {
     const c = await crew({ autoReply: (who) => `${who} here.` });
     const m = c.team.meetings.start(c.projectId, { title: 'x', kind: 'free', participants: ['Lea'] });
     c.store.updateMeeting(m.id, { status: 'wrapping' });
-    const { Meetings } = await import('../src/core/meeting');
+    const { Meetings } = await import('../src/core/crew/meeting');
     const fresh = new Meetings(c.team as any); // as after a restart
     expect(c.store.getMeeting(m.id)!.status).toBe('open');
     fresh.say(m.id, 'still there?');
@@ -231,7 +231,7 @@ describe('meetings: review fixes', () => {
   });
 
   test('I5: in a meeting nobody messages working teammates, reads their messages, asks the user or saves memory directly', async () => {
-    const { handlers } = await import('../src/core/teamTools');
+    const { handlers } = await import('../src/core/crew/teamTools');
     const c = await crew();
     const { amine } = await c.twoDevs();
     const ctx = { team: c.team, sessionId: 999, character: 'Nora', role: 'meeting' as const, projectId: c.projectId, ticketId: null };

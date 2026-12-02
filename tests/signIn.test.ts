@@ -1,4 +1,4 @@
-import { isSignInPage, runSignIn } from '../src/core/signIn';
+import { isSignInPage, runSignIn } from '../src/core/accounts/signIn';
 
 const script = (body: string) => ['-e', body];
 

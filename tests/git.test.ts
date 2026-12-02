@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import {
   GitLock, gitState, setupRepo, createWorktree, removeWorktree, branchStatus, mergeBranch, installHooks, HOOK_MARK,
   shareNodeModules, createDetachedWorktree, pullFastForward,
-} from '../src/core/git';
+} from '../src/core/workspace/git';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'crew-git-'));
 const git = (cwd: string, args: string[], env: Record<string, string> = {}) =>

@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { handlers, crewServer, TOOL_NAMES, type TeamPort, type ToolCtx } from '../src/core/teamTools';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { handlers, crewServer, TOOL_NAMES, type TeamPort, type ToolCtx } from '../src/core/crew/teamTools';
 import type { Character } from '../src/shared/types';
 
 const ch = (name: string, roles: string[]): Character => ({ name, tool: 'claude-code', roles, personality: '', file: '', unsupported: false });

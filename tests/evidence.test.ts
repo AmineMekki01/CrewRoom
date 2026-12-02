@@ -2,7 +2,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmp, git } from './harness';
-import { evidenceDir, listProof, publishProof, proofMarkdown, type Proof } from '../src/core/evidence';
+import { evidenceDir, listProof, publishProof, proofMarkdown, type Proof } from '../src/core/workspace/evidence';
 import type { Ticket } from '../src/shared/types';
 
 const ticket = { id: 7, projectId: 3, round: 2 } as Ticket;
@@ -78,7 +78,7 @@ describe('proof that is easy to read', () => {
   const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
 
   test('identical screenshots are shown once, with how many checks they cover', async () => {
-    const { listProof: list, proofMarkdown: md } = await import('../src/core/evidence');
+    const { listProof: list, proofMarkdown: md } = await import('../src/core/workspace/evidence');
     const d = dir();
     for (const n of ['a.png', 'b.png', 'c.png']) fs.writeFileSync(path.join(d, n), 'same pixels');
     fs.writeFileSync(path.join(d, 'd.png'), 'other pixels');
@@ -88,7 +88,7 @@ describe('proof that is easy to read', () => {
   });
 
   test("errors in the app's console are picked out of the saved logs", async () => {
-    const { consoleErrors } = await import('../src/core/evidence');
+    const { consoleErrors } = await import('../src/core/workspace/evidence');
     const d = dir();
     fs.writeFileSync(path.join(d, 'console-1.log'), [
       '[      81ms] [WARNING] "shadow*" style props are deprecated. Use "boxShadow". @ http://localhost:4105/x.bundle:33144',
@@ -102,7 +102,7 @@ describe('proof that is easy to read', () => {
   });
 
   test('videos keep every change but skip the still stretches (when a full ffmpeg is installed)', async () => {
-    const { shortenVideos, findFfmpeg } = await import('../src/core/evidence');
+    const { shortenVideos, findFfmpeg } = await import('../src/core/workspace/evidence');
     const ff = await findFfmpeg();
     if (!ff) return; // nothing to trim with: the original stays
     const d = dir();
@@ -124,7 +124,7 @@ describe('proof that is easy to read', () => {
 describe('proof: review fixes', () => {
   const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
   test('a video still being written is left alone', async () => {
-    const { shortenVideos, findFfmpeg } = await import('../src/core/evidence');
+    const { shortenVideos, findFfmpeg } = await import('../src/core/workspace/evidence');
     const ff = await findFfmpeg();
     if (!ff) return;
     const d = dir();
@@ -135,7 +135,7 @@ describe('proof: review fixes', () => {
   });
 
   test('failed requests (a missing favicon, an expected 401) are not app errors', async () => {
-    const { consoleErrors } = await import('../src/core/evidence');
+    const { consoleErrors } = await import('../src/core/workspace/evidence');
     const d = dir();
     fs.writeFileSync(path.join(d, 'console-1.log'), [
       '[  5ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:4100/favicon.ico:0',
@@ -146,7 +146,7 @@ describe('proof: review fixes', () => {
 });
 
 test('each console error comes with the browser steps that led to it', async () => {
-  const { consoleErrorsWithSteps } = await import('../src/core/evidence');
+  const { consoleErrorsWithSteps } = await import('../src/core/workspace/evidence');
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
   fs.writeFileSync(path.join(d, 'console-2026-11-23T15-06-16-796Z.log'),
     "[ 95ms] TypeError: Cannot read properties of undefined (reading '0')\n[ 100ms] [ERROR] The above error occurred in the <NoteCard> component:\n");
@@ -172,7 +172,7 @@ describe('error steps: review fixes', () => {
   const result = (id: number, of: number, text: string) => ev(id, { kind: 'tool_result', toolUseId: `t${of}`, isError: false, text });
 
   test('each error is tied to the action whose line range holds it, not the first action that logged anything', async () => {
-    const { consoleErrorsWithSteps } = await import('../src/core/evidence');
+    const { consoleErrorsWithSteps } = await import('../src/core/workspace/evidence');
     const d = dir();
     fs.writeFileSync(path.join(d, 'console-A.log'), '[ 1ms] [INFO] Download the React DevTools\n[ 9ms] TypeError: x is undefined\n[ 9ms] [ERROR] The above error occurred in the <List> component:\n');
     const events = [
@@ -186,7 +186,7 @@ describe('error steps: review fixes', () => {
   });
 
   test('a group lists at most 5 errors, missing input never crashes, and secrets stay hidden', async () => {
-    const { consoleErrorsWithSteps } = await import('../src/core/evidence');
+    const { consoleErrorsWithSteps } = await import('../src/core/workspace/evidence');
     const d = dir();
     fs.writeFileSync(path.join(d, 'console-B.log'), Array.from({ length: 8 }, (_, i) => `[ 1ms] Error: item ${i} not found`).join('\n'));
     const events = [
@@ -200,7 +200,7 @@ describe('error steps: review fixes', () => {
   });
 
   test('on the PR, errors and steps are code, so tags, @names and markdown show as written', async () => {
-    const { consoleErrorLines } = await import('../src/core/evidence');
+    const { consoleErrorLines } = await import('../src/core/workspace/evidence');
     const md = consoleErrorLines([{ errors: ['[ERROR] The above error occurred in the <NoteCard> component:'], after: ["ran in the page: localStorage.getItem('@morrow/notes-v2') `x`"] }], 'Kai', { markdown: true });
     expect(md).toBe("- `[ERROR] The above error occurred in the <NoteCard> component:`\n  Right after Kai: 1) `` ran in the page: localStorage.getItem('@morrow/notes-v2') `x` ``");
   });
@@ -208,7 +208,7 @@ describe('error steps: review fixes', () => {
 
 
 test('short videos hold every state long enough to read, and a blinking cursor is not a change', async () => {
-  const { shortenVideos, findFfmpeg } = await import('../src/core/evidence');
+  const { shortenVideos, findFfmpeg } = await import('../src/core/workspace/evidence');
   const ff = await findFfmpeg();
   if (!ff) return;
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
@@ -237,7 +237,7 @@ test('short videos hold every state long enough to read, and a blinking cursor i
 
 describe('readable videos: review fixes', () => {
   const setup = async () => {
-    const { shortenVideos, findFfmpeg } = await import('../src/core/evidence');
+    const { shortenVideos, findFfmpeg } = await import('../src/core/workspace/evidence');
     const ff = await findFfmpeg();
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
     const { execFileSync } = await import('node:child_process');

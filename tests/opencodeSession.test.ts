@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { OpencodeSession } from '../src/core/opencodeSession';
+import { OpencodeSession } from '../src/core/agents/opencodeSession';
 import type { SwarmEvent } from '../src/shared/types';
 
 const FAKE = [process.execPath, path.join(__dirname, 'fixtures', 'fake-acp.mjs')];

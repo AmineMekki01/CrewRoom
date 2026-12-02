@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { crew } from './harness';
-import { handlers, toolNamesFor, type ToolCtx } from '../src/core/teamTools';
+import { handlers, toolNamesFor, type ToolCtx } from '../src/core/crew/teamTools';
 
 const chiefCtx = (c: Awaited<ReturnType<typeof crew>>): ToolCtx => {
   const s = c.team.chats.chiefChat()!;

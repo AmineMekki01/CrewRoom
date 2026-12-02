@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { runSandboxed, freeOwnPort } from '../src/core/apps';
+import { runSandboxed, freeOwnPort } from '../src/core/workspace/apps';
 import { crew } from './harness';
-import { handlers } from '../src/core/teamTools';
+import { handlers } from '../src/core/crew/teamTools';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'run-'));
 const port = () => 20000 + Math.floor(Math.random() * 20000);

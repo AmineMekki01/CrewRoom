@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { CodexSession, codexNormalize, type CodexLike } from '../src/core/codexSession';
+import { CodexSession, codexNormalize, type CodexLike } from '../src/core/agents/codexSession';
 import type { SwarmEvent } from '../src/shared/types';
 
 type Ev = Record<string, unknown>;
@@ -143,7 +143,7 @@ test('I3: a session reports the messages it has not run yet, and the one it is r
 });
 
 test('I7: take over and login use the Codex that comes with Crewroom', async () => {
-  const { codexBinary } = await import('../src/core/codexSession');
+  const { codexBinary } = await import('../src/core/agents/codexSession');
   const bin = codexBinary();
   expect(bin).toMatch(/@openai\/codex-[a-z0-9-]+\/vendor\/.+\/codex$/);
   expect(require('node:fs').statSync(bin).mode & 0o111).toBeTruthy();
