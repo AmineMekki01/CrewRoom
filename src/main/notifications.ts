@@ -7,7 +7,7 @@ import type { InboxItem } from '../shared/types';
 /** Banners and the Dock badge for inbox items (spec §11): only things that need the user. */
 export function notifications(store: Store, o: { win: () => BrowserWindow | null; toWindow: (channel: string, payload: unknown) => void }) {
   const { toWindow } = o;
-// The Dock icon shows how many things wait for you, and bounces once for a new one while you're elsewhere.
+  // The Dock icon shows how many things wait for you, and bounces once for a new one while you're elsewhere.
   // This works even when macOS blocks notifications (the dev build can't get permission).
   function dockBadge(item: InboxItem): void {
     const { n } = store.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE resolved_at IS NULL AND kind NOT IN ('memory', 'playbook', 'meeting')").get() as { n: number };
