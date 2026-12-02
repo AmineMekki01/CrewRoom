@@ -1,6 +1,6 @@
 import type { Db } from './db';
 import type { Embedder } from './embedder';
-import type { HistoryHit, MemoryNote, NoteInput, NoteKind, NoteOrigin, NoteScope, RecallResult, StoredEvent } from '../shared/types';
+import type { ChiefHit, HistoryHit, MemoryNote, NoteInput, NoteKind, NoteOrigin, NoteScope, RecallResult, StoredEvent } from '../shared/types';
 
 interface NoteRow {
   id: number; project_id: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
@@ -97,8 +97,9 @@ export class Memory {
     const events = (this.db.prepare('SELECT id, session_id AS sessionId, ts, payload FROM events WHERE session_id = ? AND id > ? ORDER BY id').all(sessionId, after) as
       { id: number; sessionId: number; ts: number; payload: string }[]).map((r) => ({ id: r.id, sessionId: r.sessionId, ts: r.ts, event: JSON.parse(r.payload) }));
     const chunks = chunkEvents(events, s.character);
-    const add = this.db.prepare('INSERT INTO chunks (session_id, project_id, first_event, last_event, text) VALUES (?, ?, ?, ?, ?)');
-    this.db.transaction(() => chunks.forEach((c) => add.run(sessionId, s.projectId, c.firstEvent, c.lastEvent, c.text)))();
+    const add = this.db.prepare('INSERT INTO chunks (session_id, project_id, first_event, last_event, text, at) VALUES (?, ?, ?, ?, ?, ?)');
+    const at = new Map(events.map((e) => [e.id, e.ts]));
+    this.db.transaction(() => chunks.forEach((c) => add.run(sessionId, s.projectId, c.firstEvent, c.lastEvent, c.text, at.get(c.lastEvent))))();
     await this.embedPending();
     return chunks.length;
   }
@@ -173,14 +174,8 @@ export class Memory {
   async search(query: string, o: { projectId: number; character?: string; limit?: number }): Promise<RecallResult> {
     const limit = o.limit ?? 8;
     const params = { projectId: o.projectId, character: o.character ?? null };
-    const vs = await Promise.race([this.vectors([query]), new Promise<null>((r) => setTimeout(() => r(null), QUERY_WAIT_MS))]);
-    const [qv] = vs ?? [];
-    const near = (sql: string): number[] => {
-      if (!qv) return [];
-      const rows = this.db.prepare(sql).all(params) as { id: number; embedding: Buffer }[];
-      return rows.map((r) => ({ id: r.id, s: dot(qv, fromBlob(r.embedding)) })).filter((r) => r.s >= MIN_SIMILARITY)
-        .sort((a, b) => b.s - a.s).slice(0, 50).map((r) => r.id);
-    };
+    const qv = await this.queryVector(query);
+    const near = (sql: string): number[] => this.nearest(qv, sql, params);
     // Notes.
     const kwNotes = this.keywordNotes(query, o.projectId, o.character, 50);
     const vecNotes = near(`SELECT id, embedding FROM memory_notes WHERE embedding IS NOT NULL AND ${VISIBLE}`);
@@ -194,6 +189,54 @@ export class Memory {
     const hit = this.db.prepare(`SELECT c.id AS chunkId, c.session_id AS sessionId, s.character, c.first_event AS firstEvent,
       c.last_event AS lastEvent, c.text FROM chunks c JOIN sessions s ON s.id = c.session_id WHERE c.id = ?`);
     return { notes: noteIds.map((id) => this.getNote(id)!), history: chunkIds.map((id) => hit.get(id) as HistoryHit) };
+  }
+
+  /** The query's vector, or null when the model is missing or slow (keywords only then). */
+  private async queryVector(query: string): Promise<Float32Array | null> {
+    const vs = await Promise.race([this.vectors([query]), new Promise<null>((r) => setTimeout(() => r(null), QUERY_WAIT_MS))]);
+    return vs?.[0] ?? null;
+  }
+
+  /** Ids of rows (id, embedding) closest to qv, best first, above the noise floor. */
+  private nearest(qv: Float32Array | null, sql: string, params: object): number[] {
+    if (!qv) return [];
+    // ponytail: brute-force vectors over every row; ~1M chunks ≈ a few hundred ms. Switch to sqlite-vec past that.
+    const rows = this.db.prepare(sql).all(params) as { id: number; embedding: Buffer }[];
+    return rows.map((r) => ({ id: r.id, s: dot(qv, fromBlob(r.embedding)) })).filter((r) => r.s >= MIN_SIMILARITY)
+      .sort((a, b) => b.s - a.s).slice(0, 50).map((r) => r.id);
+  }
+
+  /**
+   * The chief's search (spec 2026-12-02): every project and all time, keyword + meaning, fused by rank. Live notes
+   * first, then history; each hit says which project, when, which session and ticket.
+   */
+  async searchAll(query: string, o: { projectId?: number; from?: number; to?: number; limit?: number } = {}): Promise<ChiefHit[]> {
+    const limit = o.limit ?? 10;
+    const params = { projectId: o.projectId ?? null, from: o.from ?? 0, to: o.to ?? Number.MAX_SAFE_INTEGER };
+    const qv = await this.queryVector(query);
+    const q = ftsQuery(query);
+    const names = new Map((this.db.prepare('SELECT id, name FROM projects').all() as { id: number; name: string }[]).map((r) => [r.id, r.name]));
+    // Notes: user and character notes have no project; a project filter keeps only that project's.
+    const noteWhere = `n.superseded_by IS NULL AND n.updated_at BETWEEN @from AND @to AND (@projectId IS NULL OR n.project_id = @projectId)`;
+    const kwNotes = q ? (this.db.prepare(`SELECT n.id FROM memory_notes_fts f JOIN memory_notes n ON n.id = f.rowid
+      WHERE memory_notes_fts MATCH @q AND ${noteWhere} ORDER BY bm25(memory_notes_fts) LIMIT 50`).all({ ...params, q }) as { id: number }[]).map((r) => r.id) : [];
+    const vecNotes = this.nearest(qv, `SELECT n.id, n.embedding FROM memory_notes n WHERE n.embedding IS NOT NULL AND ${noteWhere}`, params);
+    const notes = fuse([kwNotes, vecNotes], (id) => this.getNote(id)?.updatedAt ?? 0).slice(0, limit).map((id): ChiefHit => {
+      const n = this.getNote(id)!;
+      return { kind: 'note', id, projectId: n.projectId, projectName: n.projectId == null ? null : names.get(n.projectId) ?? null, at: n.updatedAt,
+        sessionId: null, ticketId: n.ticketId, character: n.character, text: n.text };
+    });
+    const chunkWhere = `c.at BETWEEN @from AND @to AND (@projectId IS NULL OR c.project_id = @projectId)`;
+    const kwChunks = q ? (this.db.prepare(`SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid
+      WHERE chunks_fts MATCH @q AND ${chunkWhere} ORDER BY bm25(chunks_fts) LIMIT 50`).all({ ...params, q }) as { id: number }[]).map((r) => r.id) : [];
+    const vecChunks = this.nearest(qv, `SELECT c.id, c.embedding FROM chunks c WHERE c.embedding IS NOT NULL AND ${chunkWhere}`, params);
+    const hit = this.db.prepare(`SELECT c.id, c.project_id AS projectId, c.at, c.session_id AS sessionId, s.ticket_id AS ticketId, s.character,
+      c.first_event AS firstEvent, c.text FROM chunks c JOIN sessions s ON s.id = c.session_id WHERE c.id = ?`);
+    const history = fuse([kwChunks, vecChunks], (id) => id).slice(0, limit).map((id): ChiefHit => {
+      const r = hit.get(id) as Omit<ChiefHit, 'kind' | 'projectName'>;
+      return { kind: 'history', ...r, projectName: names.get(r.projectId!) ?? null };
+    });
+    return [...notes, ...history];
   }
 
   addNote(n: NoteInput): MemoryNote {
