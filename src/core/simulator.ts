@@ -135,6 +135,7 @@ export class IosRunner {
       this.booted = udid;
       await this.run('xcrun', ['simctl', 'boot', udid], { env: dev }); // already booted: an error we don't need
       await this.run('xcrun', ['simctl', 'bootstatus', udid, '-b'], { env: dev, timeoutMs: 180_000 });
+      await this.run('xcrun', ['simctl', 'ui', udid, 'appearance', 'light'], { env: dev }); // a dark phone left by the last ticket
       await this.ensureExpoGo(udid, expoSdk(a.projectDir), dev);
       const r = await this.maestro(env, udid, [
         `- openLink: exp://127.0.0.1:${a.port}`,
@@ -174,6 +175,15 @@ export class IosRunner {
     const r = await this.run('xcrun', ['simctl', 'io', h.udid, 'screenshot', file], { env: { DEVELOPER_DIR: env.ios.developerDir! } });
     if (r.code) throw new Error(`the screenshot failed: ${tail(r.out)}`);
     return `Saved ${path.basename(file)} to the ticket's proof.`;
+  }
+
+  /** Switches the phone's light or dark appearance (the simulator runs hidden: nobody can do it by hand). */
+  async appearance(key: string, mode: 'light' | 'dark'): Promise<string> {
+    const h = this.held(key);
+    const env = await (this.o.check ?? checkNative)();
+    const r = await this.run('xcrun', ['simctl', 'ui', h.udid, 'appearance', mode], { env: { DEVELOPER_DIR: env.ios.developerDir! } });
+    if (r.code) throw new Error(`couldn't switch the appearance: ${tail(r.out)}`);
+    return `The phone is now in ${mode} mode.`;
   }
 
   /** Frees the simulator (stop_native, a verdict, a ticket closing); it shuts down a while later if nobody takes it. */
