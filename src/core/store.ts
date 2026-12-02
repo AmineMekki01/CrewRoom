@@ -82,6 +82,7 @@ export class Store {
   removeProject(id: number): void {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM chunks WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM summaries WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM permission_rules WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM meeting_messages WHERE meeting_id IN (SELECT id FROM meetings WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM meetings WHERE project_id = ?').run(id);

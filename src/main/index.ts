@@ -172,6 +172,9 @@ function setup(): SessionManager {
   // Agents that were working when Crewroom closed pick their work back up, once their tools are available.
   // Then a step saved but never started (Crewroom closed mid-handoff, e.g. between a hand-in and its review) starts.
   void crewReady.then(async () => { team.resumeInterrupted(interrupted); await team.pipeline.restartStalled(); });
+  // The chief's map (spec 2026-12-02): summaries for tickets merged before it existed, then finished months; months again daily.
+  void crewReady.then(async () => { await team.backfillSummaries(); await team.rollUpMonths(); });
+  setInterval(() => void team.rollUpMonths(), 24 * 60 * 60_000).unref();
   const confirm = async (message: string, detail: string, ok: string) =>
     process.env.CREWROOM_SMOKE_YES === '1' || (await dialog.showMessageBox(win!, { type: 'question', buttons: [ok, 'Cancel'], defaultId: 0, cancelId: 1, message, detail })).response === 0;
 

@@ -58,9 +58,11 @@ test('removing a project removes its notes and history, keeps user and character
   memory.addNote({ scope: 'user', kind: 'preference', text: 'Keep PRs small' });
   memory.addNote({ scope: 'character', kind: 'lesson', character: 'Amine', text: 'Run the app' });
   store.db.prepare('INSERT INTO chunks (session_id, project_id, first_event, last_event, text) VALUES (?, ?, 1, 2, ?)').run(s.id, p, 'hello');
+  memory.putSummary({ projectId: p, kind: 'ticket', ref: '1', periodStart: 1, periodEnd: 2, text: 'built it' });
   store.removeProject(p);
   expect(memory.listNotes({}).map((n) => n.text).sort()).toEqual(['Keep PRs small', 'Run the app']);
   expect(store.db.prepare('SELECT COUNT(*) AS n FROM chunks').get()).toEqual({ n: 0 });
+  expect(store.db.prepare('SELECT COUNT(*) AS n FROM summaries').get()).toEqual({ n: 0 });
 });
 
 test('search finds a note by meaning when no word matches', async () => {

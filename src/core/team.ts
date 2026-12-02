@@ -21,6 +21,7 @@ import { timeline, timelineText } from './timeline';
 import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
+import { chatSummaryPrompt, monthRange, monthSummaryPrompt, monthsToRollUp, ticketSummaryPrompt } from './summaries';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type Finding, type VerdictInput } from './pipeline';
 import { buildSystemPrompt, readAgentsMd } from './prompts';
 import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
@@ -656,6 +657,7 @@ export class Team extends EventEmitter implements TeamPort {
       this.resolveTicketItems(t.id);
       this.keepDecisions(t);
       void this.learnFrom(t.id);
+      void this.summarizeTicket(t.id);
       const s = this.store.sessionForTicket(t.id);
       try {
         if (s) this.mgr.close(s.id);
@@ -711,7 +713,60 @@ export class Team extends EventEmitter implements TeamPort {
     const ids = [...this.chatTimers.keys()];
     for (const id of ids) clearTimeout(this.chatTimers.get(id)!);
     this.chatTimers.clear();
-    await Promise.all(ids.map((id) => this.learnFromChat(id)));
+    await Promise.all(ids.flatMap((id) => [this.learnFromChat(id), this.summarizeChat(id)]));
+  }
+
+  /** Spec 2026-12-02: a merged ticket's summary, written once. Never throws; no model configured = none. */
+  async summarizeTicket(ticketId: number): Promise<void> {
+    const t = this.store.getTicket(ticketId);
+    if (!t || !this.o.complete || this.memory.getSummary(t.projectId, 'ticket', String(t.id))) return;
+    try {
+      const transcript = (['dev', 'reviewer', 'qa'] as const).flatMap((role) => {
+        const s = this.store.sessionForTicket(t.id, role);
+        return s ? [{ sessionId: s.id, character: s.character, role, events: this.store.listEvents(s.id) }] : [];
+      });
+      const userWords = this.store.listMessages(t.projectId).filter((m) => m.ticketId === t.id && m.from === USER).map((m) => m.text);
+      const text = await this.o.complete(ticketSummaryPrompt(t, transcript, userWords));
+      this.memory.putSummary({ projectId: t.projectId, kind: 'ticket', ref: String(t.id), periodStart: t.createdAt, periodEnd: t.updatedAt, text });
+    } catch (e) {
+      console.error(`memory: summarizing #${ticketId} failed:`, (e as Error).message);
+    }
+  }
+
+  /** A chat's summary (a character's or the chief's), rewritten as the chat grows. Never throws. */
+  async summarizeChat(sessionId: number): Promise<void> {
+    const s = this.store.getSession(sessionId);
+    if (!s || (s.role !== 'chat' && s.role !== 'chief') || !this.o.complete) return;
+    const events = this.store.listEvents(sessionId);
+    if (!events.length) return;
+    try {
+      const text = await this.o.complete(chatSummaryPrompt(s.character, { sessionId, character: s.character, role: s.role, events }));
+      this.memory.putSummary({ projectId: s.projectId, kind: 'chat', ref: String(s.id), periodStart: s.createdAt, periodEnd: events[events.length - 1].ts, text });
+    } catch (e) {
+      console.error(`memory: summarizing the chat with ${s.character} failed:`, (e as Error).message);
+    }
+  }
+
+  /** Merged tickets from before summaries existed, one at a time (each is one cheap-model call). */
+  async backfillSummaries(): Promise<void> {
+    if (!this.o.complete) return;
+    for (const p of this.store.listProjects()) {
+      for (const t of this.store.listTickets(p.id)) if (t.status === 'merged') await this.summarizeTicket(t.id);
+    }
+  }
+
+  /** Each finished month with ticket or chat summaries gets one month summary per project. Never throws. */
+  async rollUpMonths(now = Date.now()): Promise<void> {
+    if (!this.o.complete) return;
+    for (const { projectId, ym: month } of monthsToRollUp(this.store.db, now)) {
+      const [from, to] = monthRange(month);
+      try {
+        const text = await this.o.complete(monthSummaryPrompt(this.store.getProject(projectId)?.name ?? '', month, this.memory.summariesBetween(projectId, from, to)));
+        this.memory.putSummary({ projectId, kind: 'month', ref: month, periodStart: from, periodEnd: to - 1, text });
+      } catch (e) {
+        console.error(`memory: summarizing ${month} failed:`, (e as Error).message);
+      }
+    }
   }
 
   /**
@@ -1554,7 +1609,7 @@ export class Team extends EventEmitter implements TeamPort {
       if (s?.role === 'chat') {
         // Read the chat for memory once it has been quiet for a while (each turn restarts the wait).
         clearTimeout(this.chatTimers.get(s.id));
-        this.chatTimers.set(s.id, setTimeout(() => { this.chatTimers.delete(s.id); void this.learnFromChat(s.id); }, this.chatQuietMs));
+        this.chatTimers.set(s.id, setTimeout(() => { this.chatTimers.delete(s.id); void this.learnFromChat(s.id); void this.summarizeChat(s.id); }, this.chatQuietMs));
       }
       if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
       // A stopped turn was ended on purpose (the verdict is in and the session closed, or you stopped it): not a miss.
