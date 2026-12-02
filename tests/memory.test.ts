@@ -284,3 +284,44 @@ describe('searching every project (the chief)', () => {
     expect((await memory.searchAll('webhook')).map((h) => h.sessionId)).toEqual([s.id]);
   });
 });
+
+describe('reading a session page by page', () => {
+  const session = (store: Store, p: number, lines: string[]) => {
+    const s = store.createSession({ projectId: p, character: 'Kai', title: 'work' });
+    const ids = lines.map((text) => store.appendEvent(s.id, { kind: 'assistant_text', text }).id);
+    return { s, ids };
+  };
+
+  test('a page is at most 8000 characters and next is the first event left out', () => {
+    const { store, memory, p } = setup();
+    const { s, ids } = session(store, p, Array.from({ length: 60 }, (_, i) => `line ${i} ${'x'.repeat(300)}`));
+    const pg = memory.page(s.id);
+    expect(pg.text.length).toBeLessThanOrEqual(8000);
+    expect(pg.text.startsWith(`[e${ids[0]}] Kai: line 0`)).toBe(true);
+    expect(pg.next).toBe(ids[pg.text.split('\n').length]);
+  });
+
+  test('following next covers the whole session with no event twice', () => {
+    const { store, memory, p } = setup();
+    const { s, ids } = session(store, p, Array.from({ length: 100 }, (_, i) => `line ${i} ${'x'.repeat(300)}`));
+    const seen: string[] = [];
+    let from: number | undefined;
+    for (;;) { const pg = memory.page(s.id, from); seen.push(...pg.text.split('\n')); if (pg.next == null) break; from = pg.next; }
+    expect(seen.map((l) => Number(/^\[e(\d+)\]/.exec(l)![1]))).toEqual(ids);
+  });
+
+  test('from_event past the end gives empty text and no next', () => {
+    const { store, memory, p } = setup();
+    const { s, ids } = session(store, p, ['only line']);
+    expect(memory.page(s.id, ids[0] + 100)).toEqual({ text: '', next: null });
+  });
+
+  test('a single 20000-character line is cut to fit the page and reading moves on', () => {
+    const { store, memory, p } = setup();
+    const { s, ids } = session(store, p, ['y'.repeat(20_000), 'after']);
+    const pg = memory.page(s.id);
+    expect(pg.text.length).toBeLessThanOrEqual(8000);
+    expect(pg.next).toBe(ids[1]);
+    expect(memory.page(s.id, pg.next!).text).toBe(`[e${ids[1]}] Kai: after`);
+  });
+});

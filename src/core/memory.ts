@@ -38,6 +38,7 @@ function fuse(lists: number[][], tie: (id: number) => number): number[] {
 
 const CHUNK = 2000; // ~500 tokens (spec §10)
 const MAX_LINE = 4000;
+const PAGE = 8000;
 
 /** One readable line per event, or null for events that aren't history (usage, permissions, turn ends). */
 export function eventLine(se: StoredEvent, character: string): string | null {
@@ -126,6 +127,28 @@ export class Memory {
       .all(sessionId, fromEvent, toEvent) as { id: number; sessionId: number; ts: number; payload: string }[];
     const lines = rows.map((r) => { const l = eventLine({ id: r.id, sessionId: r.sessionId, ts: r.ts, event: JSON.parse(r.payload) }, s.character); return l && `[e${r.id}] ${l}`; });
     return lines.filter(Boolean).join('\n').slice(0, 8000);
+  }
+
+  /**
+   * The chief's read_session: a session's lines from fromEvent on, at most PAGE characters, cut at a line. next is the
+   * first event left out (null at the end). A line too long for a page alone is cut, so reading always moves on.
+   */
+  page(sessionId: number, fromEvent = 0): { text: string; next: number | null } {
+    const s = this.db.prepare('SELECT character FROM sessions WHERE id = ?').get(sessionId) as { character: string } | undefined;
+    if (!s) return { text: '', next: null };
+    const rows = this.db.prepare('SELECT id, session_id AS sessionId, ts, payload FROM events WHERE session_id = ? AND id >= ? ORDER BY id')
+      .iterate(sessionId, fromEvent) as Iterable<{ id: number; sessionId: number; ts: number; payload: string }>;
+    const out: string[] = [];
+    let size = 0;
+    for (const r of rows) {
+      const l = eventLine({ id: r.id, sessionId: r.sessionId, ts: r.ts, event: JSON.parse(r.payload) }, s.character);
+      if (l == null) continue;
+      const line = `[e${r.id}] ${l}`;
+      if (!out.length) { out.push(line.slice(0, PAGE)); size = out[0].length; continue; }
+      if (size + 1 + line.length > PAGE) return { text: out.join('\n'), next: r.id };
+      out.push(line); size += 1 + line.length;
+    }
+    return { text: out.join('\n'), next: null };
   }
 
   setEmbedder(e: Embedder | null): void {
