@@ -253,6 +253,10 @@ export interface SwarmApi {
   characterTimeline(projectId: number, name: string): Promise<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>;
   /** Today's chat with a character in this project (created when missing). */
   characterChat(projectId: number, name: string, create?: boolean): Promise<Session | null>;
+  /** Today's chat with the chief (spec 2026-12-02); null when no character has the chief role. */
+  chiefChat(create?: boolean): Promise<Session | null>;
+  /** The user writing to the chief (starts today's chat if needed). */
+  chiefSend(text: string): Promise<Session>;
   /** Meetings (spec §26). */
   listMeetings(projectId: number): Promise<Meeting[]>;
   getMeeting(id: number): Promise<{ meeting: Meeting; messages: MeetingMessage[]; busy: boolean }>;

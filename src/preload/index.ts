@@ -53,6 +53,8 @@ const api: SwarmApi = {
   overlaps: invoke('overlaps'),
   characterTimeline: invoke('characterTimeline'),
   characterChat: invoke('characterChat'),
+  chiefChat: invoke('chiefChat'),
+  chiefSend: invoke('chiefSend'),
   addAccount: invoke('addAccount'),
   signIn: invoke('signIn'),
   signInCode: invoke('signInCode'),
