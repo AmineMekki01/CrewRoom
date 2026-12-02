@@ -382,6 +382,11 @@ export interface NoteInput {
 /** A piece of a session's history: events firstEvent..lastEvent. */
 export interface HistoryHit { chunkId: number; sessionId: number; character: string; firstEvent: number; lastEvent: number; text: string }
 export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
+/** A search hit for the chief: anything, in any project, with where and when it is from. */
+export interface ChiefHit {
+  kind: 'note' | 'summary' | 'history'; id: number; projectId: number | null; projectName: string | null; at: number;
+  sessionId: number | null; ticketId: number | null; character: string | null; firstEvent?: number; text: string;
+}
 
 /** A Claude Code login Crewroom can run agents on (spec §23). configDir null = the terminal login (~/.claude). */
 export interface Account {
