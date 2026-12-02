@@ -4,7 +4,6 @@ import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, addedDiff, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { Playbook, SECTIONS } from './playbook';
-import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
 import { covers, ruleFor, type RuleDraft } from './rules';
 import { scanDiff } from './secretScan';
@@ -20,6 +19,7 @@ import type { CrewMcpHttp } from './crewMcpHttp';
 import type { Complete } from './noteWriter';
 import { Learning } from './learning';
 import { Chats } from './chats';
+import { Guards } from './guards';
 import { USER } from '../shared/crew';
 import { SessionSetups, agentCache } from './sessionSetup';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, type DevDone, type Finding, type VerdictInput } from './pipeline';
@@ -38,8 +38,6 @@ const PORT_STEP = 10;
 const MAX_SLOTS = 50;
 // Tickets holding a port and worktree.
 const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge', 'blocked'];
-const LOOP_LIMIT = 6;
-const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 /** Tickets with a branch whose work isn't merged yet. */
 const OPEN_WORK: Ticket['status'][] = ['in_progress', 'changes_needed', 'blocked', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge'];
 const ACCOUNTS_FULL = /^All (Claude|Codex) accounts are at their cap/;
@@ -60,17 +58,11 @@ type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'ass
 export class Team extends EventEmitter implements TeamPort {
   private locks = new Map<number, GitLock>();
   private ticks = new Map<number, Promise<void>>();
-  /** Loop guard: messages per pair of agents (per ticket) since either did real work. */
-  private chatter = new Map<string, number>();
-  private paused = new Set<string>();
   /** The last thing each session said, to quote when a reviewer or QA stops without a verdict. */
   private lastSaid = new Map<number, string>();
   /** Reviewer app runs, as "<ticket>:<round>" (spec §21: the reviewer runs it; a restart asks for a new run). */
   readonly reviewerRan = new Set<string>();
   readonly ios: IosRunner;
-  /** Tool-call counts per session, and the sessions paused as stuck (with why). */
-  private stuckWatch = new StuckWatch();
-  private stuck = new Map<number, string>();
   // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
   runs = new Map<number, {
     question: string; lead: string; helpers: string[]; sessionIds: number[];
@@ -84,6 +76,7 @@ export class Team extends EventEmitter implements TeamPort {
   readonly pipeline: Pipeline;
   readonly learning: Learning;
   readonly chats: Chats;
+  private readonly guards: Guards;
   private readonly setups: SessionSetups;
 
   /** Playwright MCP's browser; each session gets its own profile (spec §14). ponytail: found once per app run, restart after installing one. */
@@ -104,6 +97,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.pipeline = new Pipeline(this, { home: o.home });
     this.learning = new Learning(this, o.complete);
     this.chats = new Chats(this, path.join(o.home, 'chief'));
+    this.guards = new Guards(this);
     this.setups = new SessionSetups(this, { home: o.home, crewMcp: o.crewMcp });
     this.memory = o.memory ?? new Memory(store.db, null);
     // The playbook's Start command is what start_app runs (kept on the project for the places that read it).
@@ -161,8 +155,7 @@ export class Team extends EventEmitter implements TeamPort {
     });
     // The user wrote to a paused agent: that is their answer, so its stuck item is done.
     mgr.on('released', (sessionId: number) => {
-      this.stuck.delete(sessionId);
-      this.stuckWatch.reset(sessionId);
+      this.guards.forgetStuck(sessionId, { release: false });
       this.resolveWhere((i) => i.kind === 'stuck' && i.sessionIds.includes(sessionId));
     });
     mgr.on('permissionResolved', (requestId: string) => { this.askedRules.delete(requestId); this.resolveWhere((i) => i.requestId === requestId); });
@@ -184,7 +177,7 @@ export class Team extends EventEmitter implements TeamPort {
     const item = this.store.getInbox(itemId);
     if (!item || item.resolvedAt) return;
     this.emit('inbox', this.store.resolveInbox(itemId, answer));
-    if (item.kind === 'stuck') return this.unstick(item, answer);
+    if (item.kind === 'stuck') return this.guards.unstick(item, answer);
     const s = this.store.getSession(item.sessionIds[0]);
     if (!s) return;
     const question = item.text.replace(/^\w+ asks: /, '');
@@ -258,15 +251,12 @@ export class Team extends EventEmitter implements TeamPort {
   sendMessage(projectId: number, from: string, to: string, text: string, ticketId?: number): Message {
     const names = this.characters().map((c) => c.name);
     if (to !== USER && to !== BROADCAST && !names.includes(to)) throw new Error(`no character named ${to}. Team: ${names.join(', ')}.`);
-    const key = this.pairKey(projectId, from, to);
-    if (key && this.paused.has(key)) {
-      throw new Error(`you and ${from === to ? from : [from, to].find((n) => n !== from)} are paused after ${LOOP_LIMIT} messages without progress. The user was alerted; wait for them.`);
-    }
+    const key = this.guards.checkPair(projectId, from, to);
     const run = this.runs.get(projectId);
     if (run && to === run.lead && run.helpers.includes(from)) run.sent.add(from);
     const m = this.store.addMessage({ projectId, ticketId, from, to, text });
     // Count before delivering: the message that trips the loop guard is kept in the chat but not delivered.
-    if (key && this.countChatter(projectId, key, from, to, ticketId)) {
+    if (key && this.guards.countChatter(projectId, key, from, to, ticketId)) {
       const held = this.store.getMessage(m.id)!;
       this.emit('message', held);
       return held;
@@ -891,7 +881,7 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** @internal used by the pipeline */
   blockTicket(id: number, notes: string): void {
-    this.dropStuck(id);
+    this.guards.dropStuck(id);
     const t = this.store.updateTicket(id, { status: 'blocked', notes });
     this.emit('ticket', t);
     this.alertBlocked(t);
@@ -907,22 +897,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** @internal used by the pipeline */
   resolveTicketItems(ticketId: number): void {
     this.resolveWhere((i) => i.ticketId === ticketId && (i.kind === 'review' || i.kind === 'alert'));
-    this.dropStuck(ticketId);
-  }
-
-  /** The ticket moved on: an agent paused on it is no longer the user's call (it stays closed). */
-  private dropStuck(ticketId: number): void {
-    for (const i of this.store.openInbox()) {
-      if (i.kind !== 'stuck' || i.ticketId !== ticketId) continue;
-      this.emit('inbox', this.store.resolveInbox(i.id));
-      for (const id of i.sessionIds) this.forgetStuck(id);
-    }
-  }
-
-  private forgetStuck(sessionId: number): void {
-    this.stuck.delete(sessionId);
-    this.stuckWatch.reset(sessionId);
-    this.mgr.release(sessionId);
+    this.guards.dropStuck(ticketId);
   }
 
   /** @internal used by the pipeline */
@@ -934,7 +909,7 @@ export class Team extends EventEmitter implements TeamPort {
     return item;
   }
 
-  private resolveWhere(match: (i: InboxItem) => boolean): void {
+  resolveWhere(match: (i: InboxItem) => boolean): void {
     for (const i of this.store.openInbox()) if (match(i)) this.emit('inbox', this.store.resolveInbox(i.id));
   }
 
@@ -1081,7 +1056,7 @@ export class Team extends EventEmitter implements TeamPort {
   page(sessionId: number, fromEvent?: number) { return this.memory.page(sessionId, fromEvent); }
 
   /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
-  private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
+  sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {
     // Never a chat: only the user talks there (spec §25), so teammates and the loop guard reach work sessions.
     const mine = this.store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.role !== 'meeting');
     // On a ticket, the session for its current stage: someone who both designs and builds gets messages in their dev work.
@@ -1115,30 +1090,6 @@ export class Team extends EventEmitter implements TeamPort {
       .flatMap((p) => p.features.filter((_, i) => !(p.picked ?? []).includes(i)).map((f) => f.title));
   }
 
-  /** One loop-guard counter per pair of agents in a project, whatever tickets they name. */
-  private pairKey(projectId: number, from: string, to: string): string | null {
-    if ([from, to].some((n) => n === USER || n === BROADCAST)) return null;
-    return `${projectId}:${[from, to].sort().join('|')}`;
-  }
-
-  /** Counts a message between two agents; at the limit it pauses both, alerts the user and returns true. */
-  private countChatter(projectId: number, key: string, a: string, b: string, ticketId?: number): boolean {
-    const n = (this.chatter.get(key) ?? 0) + 1;
-    this.chatter.set(key, n);
-    if (n < LOOP_LIMIT) return false;
-    this.chatter.delete(key);
-    this.paused.add(key);
-    const sessions = [a, b].map((name) => this.sessionOf(projectId, name)).filter((s): s is Session => !!s);
-    for (const s of sessions) void this.mgr.stop(s.id);
-    const [x, y] = [a, b].sort();
-    const text = `${x} and ${y} exchanged ${LOOP_LIMIT} messages without editing or running anything, so both are paused. Read the team chat, then resume them or message either one.`;
-    const sessionIds = sessions.map((s) => s.id);
-    this.emit('alert', { projectId, text, sessionIds });
-    this.addItem({ projectId, kind: 'alert', sessionIds, ticketId: ticketId ?? null, text });
-    return true;
-  }
-
-  /** Real work resets an agent's chatter count; the user writing to an agent lifts its pause. */
   /** What each ticket of a project cost so far, by ticket id: everyone's sessions on it, at API prices. */
   ticketCosts(projectId: number): Record<number, TicketSpend> {
     const turns = turnsBySession(this.store.turnRows({ projectId }));
@@ -1170,43 +1121,9 @@ export class Team extends EventEmitter implements TeamPort {
     return out;
   }
 
-  /** Spec (Phase 2): an agent on a ticket that repeats itself or goes nowhere is paused, and the user decides. */
-  private checkStuck(sessionId: number, name: string, input: Record<string, unknown>): void {
-    if (this.stuck.has(sessionId)) return;
-    const s = this.store.getSession(sessionId);
-    if (!s || s.ticketId == null || !['dev', 'reviewer', 'qa', 'designer'].includes(s.role)) return;
-    const why = this.stuckWatch.call(sessionId, s.role, name, input);
-    if (!why) return;
-    this.stuck.set(sessionId, why);
-    this.mgr.hold(sessionId); // closed, and nothing wakes it until the user decides
-    const text = `${s.character} looks stuck on #${s.ticketId}: ${why}. The work so far is kept.`;
-    this.emit('alert', { projectId: s.projectId, text, sessionIds: [sessionId] });
-    this.addItem({ projectId: s.projectId, kind: 'stuck', sessionIds: [sessionId], ticketId: s.ticketId, text, options: ['Continue', 'Stop'] });
-  }
-
-  /** The user's call on a stuck agent: Stop blocks its ticket; anything else lets it go on (with their words, if any). */
-  private unstick(item: InboxItem, answer: string): void {
-    const id = item.sessionIds[0];
-    const s = this.store.getSession(id);
-    const why = this.stuck.get(id) ?? /stuck on #\d+: (.*)\. The work so far is kept\./.exec(item.text)?.[1] ?? 'looked stuck';
-    const t = item.ticketId != null ? this.store.getTicket(item.ticketId) : undefined;
-    // Only while the agent is still on that ticket's work (not merged, abandoned or handed on since).
-    const current = !!s && !!t && s.ticketId === t.id && t.status !== 'merged' && t.status !== 'blocked';
-    if (!current) { this.forgetStuck(id); return; }
-    this.stuck.delete(id);
-    this.stuckWatch.reset(id);
-    if (/^stop[.!]?$/i.test(answer.trim())) {
-      this.mgr.release(id);
-      this.blockTicket(t.id, `Stopped by you: ${s.character} looked stuck (${why}).`);
-      return;
-    }
-    const note = answer.trim() === 'Continue' ? '' : ` The user says: ${answer.trim()}`;
-    this.mgr.release(id, `You were paused because you ${why}. Step back: what is blocking you? Try a different approach, or ask the user (ask_human) if you need a decision.${note}`);
-  }
-
   private watch(se: StoredEvent): void {
     const e = se.event;
-    if (e.kind === 'tool_call') this.checkStuck(se.sessionId, e.name, (e.input ?? {}) as Record<string, unknown>);
+    if (e.kind === 'tool_call') this.guards.checkStuck(se.sessionId, e.name, (e.input ?? {}) as Record<string, unknown>);
     if (e.kind === 'assistant_text') this.lastSaid.set(se.sessionId, e.text);
     const waiting = this.awaitingReply.get(se.sessionId);
     if (waiting && (e.kind === 'error' || (e.kind === 'turn_done' && e.isError) || Date.now() - waiting.at > 30 * 60_000)) {
@@ -1240,13 +1157,7 @@ export class Team extends EventEmitter implements TeamPort {
       if ((s?.role === 'reviewer' || s?.role === 'qa' || s?.role === 'designer') && s.ticketId != null && !e.stopped) this.checkVerdictGiven(s);
       return;
     }
-    const isWork = e.kind === 'tool_call' && WORK_TOOLS.has(e.name);
-    if (!isWork && e.kind !== 'user_text') return;
-    const name = this.store.getSession(se.sessionId)?.character;
-    if (!name) return;
-    const involves = (k: string) => k.split(':')[1].split('|').includes(name);
-    for (const k of [...this.chatter.keys()]) if (involves(k)) this.chatter.delete(k);
-    if (e.kind === 'user_text') for (const k of [...this.paused]) if (involves(k)) this.paused.delete(k);
+    this.guards.progress(se);
   }
 
   private async dispatch(projectId: number): Promise<void> {
