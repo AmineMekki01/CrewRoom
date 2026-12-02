@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Db } from './db';
 import { turnRows, type TurnRow } from './cost';
@@ -81,6 +82,7 @@ export class Store {
   removeProject(id: number): void {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM chunks WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM summaries WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM permission_rules WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM meeting_messages WHERE meeting_id IN (SELECT id FROM meetings WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM meetings WHERE project_id = ?').run(id);
@@ -97,8 +99,15 @@ export class Store {
     })();
   }
 
+  /** The chief's home (spec 2026-12-02): a hidden project row for its sessions, never listed with the others. */
+  homeProject(dir: string): Project {
+    fs.mkdirSync(dir, { recursive: true });
+    this.db.prepare('INSERT OR IGNORE INTO projects (path, name, created_at, hidden) VALUES (?, ?, ?, 1)').run(dir, 'Chief', Date.now());
+    return toProject(this.db.prepare('SELECT * FROM projects WHERE path = ?').get(dir) as Row);
+  }
+
   listProjects(): Project[] {
-    return (this.db.prepare('SELECT * FROM projects ORDER BY name').all() as Row[]).map(toProject);
+    return (this.db.prepare('SELECT * FROM projects WHERE hidden = 0 ORDER BY name').all() as Row[]).map(toProject);
   }
 
   updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand' | 'testing' | 'safety'>>): Project {

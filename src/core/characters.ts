@@ -47,6 +47,11 @@ export function loadCharacters(dir: string): { characters: Character[]; errors: 
     try {
       const c = parseFile(file);
       if (characters.some((x) => x.name === c.name)) throw new Error(`duplicate name "${c.name}"`);
+      const chief = chiefOf(characters);
+      if (chief && c.roles.includes('chief')) {
+        c.roles = c.roles.filter((r) => r !== 'chief');
+        errors.push({ file, message: `${chief.name} already has the chief role; only one character can have it.` });
+      }
       characters.push(c);
     } catch (e) {
       errors.push({ file, message: (e as Error).message });
@@ -60,7 +65,10 @@ export function ensureDefaultCharacter(dir: string): void {
   fs.writeFileSync(path.join(dir, 'Amine.md'), DEFAULT_AMINE);
 }
 
-const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer'];
+const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer', 'chief'];
+
+/** The one character who knows every project (spec 2026-12-02). */
+export const chiefOf = (characters: Character[]): Character | undefined => characters.find((c) => c.roles.includes('chief'));
 
 /** A character as edited in Settings (spec §23). */
 export interface CharacterInput {
@@ -83,6 +91,8 @@ export function saveCharacter(dir: string, c: CharacterInput, originalName?: str
   if (!c.roles.length) throw new Error('Pick at least one role.');
   const wrong = c.roles.find((r) => !ROLES.includes(r));
   if (wrong) throw new Error(`Unknown role "${wrong}" (use ${ROLES.join(', ')}).`);
+  const chief = chiefOf(characters);
+  if (c.roles.includes('chief') && chief && chief.name !== originalName) throw new Error(`${chief.name} already has the chief role.`);
   if (!c.personality.trim()) throw new Error('Describe the personality in a line or two.');
   const file = same?.file ?? path.join(dir, `${name}.md`);
   // Written by hand to stay readable; the name is quoted so "007" stays a name, not a number.

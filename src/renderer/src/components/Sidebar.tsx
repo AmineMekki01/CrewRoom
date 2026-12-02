@@ -25,13 +25,20 @@ export function Sidebar(p: {
   openTickets: number; running: number;
   characters: Character[]; characterErrors: CharacterError[]; status: Record<string, CrewStatus>; characterName: string | null; onCharacter: (name: string) => void;
   accounts: AccountRow[]; onAccounts: () => void;
+  /** The chief (spec 2026-12-02), above the projects' places; works with no project open. */
+  chiefOn: boolean; onChief: () => void;
   terminalOpen: boolean; terminalLocked: boolean; onTerminal: () => void;
   /** Narrow windows: the nav slides over the page, and closes once you pick something. */
   open: boolean; onNavigate: () => void;
 }) {
   const here = placeOf(p.view);
+  const chief = p.characters.find((c) => c.roles.includes('chief'));
   return (
     <nav id="main-nav" className={`sidebar ${p.open ? 'open' : ''}`} aria-label="Main" onClick={(e) => { if ((e.target as HTMLElement).closest('button')) p.onNavigate(); }}>
+      <button className={`nav-item ${p.chiefOn ? 'on' : ''}`} aria-current={p.chiefOn ? 'page' : undefined} onClick={p.onChief}
+        title={chief ? `${chief.name}: ask about any project` : 'Chief: give a character the chief role to ask about every project'}>
+        <Icon name="bulb" /><span className="nav-text">{chief ? `Ask ${chief.name}` : 'Chief'}</span>
+      </button>
       {p.hasProject && PLACES.map((x) => (
         <button key={x.id} className={`nav-item ${here === x.id ? 'on' : ''}`} aria-current={here === x.id ? 'page' : undefined} onClick={() => p.onPlace(x.id)} title={x.label}>
           <Icon name={x.id} /><span className="nav-text">{x.label}</span>
@@ -41,7 +48,7 @@ export function Sidebar(p: {
       ))}
 
       <div className="nav-label">Crew</div>
-      {p.characters.map((c) => {
+      {p.characters.filter((c) => c.roles.some((r) => r !== 'chief')).map((c) => {
         const st = p.status[c.name];
         return (
           <button key={c.name} className={`crew-link ${p.view === 'character' && p.characterName === c.name ? 'on' : ''}`} disabled={!p.hasProject}

@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest';
-import { openDb } from '../src/core/db';
+import { describe, expect, test } from 'vitest';
+import { migrations, openDb } from '../src/core/db';
 import { Store } from '../src/core/store';
 import { Memory, ftsQuery } from '../src/core/memory';
 import { fakeEmbedder } from './harness';
@@ -58,9 +58,11 @@ test('removing a project removes its notes and history, keeps user and character
   memory.addNote({ scope: 'user', kind: 'preference', text: 'Keep PRs small' });
   memory.addNote({ scope: 'character', kind: 'lesson', character: 'Amine', text: 'Run the app' });
   store.db.prepare('INSERT INTO chunks (session_id, project_id, first_event, last_event, text) VALUES (?, ?, 1, 2, ?)').run(s.id, p, 'hello');
+  memory.putSummary({ projectId: p, kind: 'ticket', ref: '1', periodStart: 1, periodEnd: 2, text: 'built it' });
   store.removeProject(p);
   expect(memory.listNotes({}).map((n) => n.text).sort()).toEqual(['Keep PRs small', 'Run the app']);
   expect(store.db.prepare('SELECT COUNT(*) AS n FROM chunks').get()).toEqual({ n: 0 });
+  expect(store.db.prepare('SELECT COUNT(*) AS n FROM summaries').get()).toEqual({ n: 0 });
 });
 
 test('search finds a note by meaning when no word matches', async () => {
@@ -221,4 +223,107 @@ test('removing a project forgets where notes were used in it', () => {
   memory.recordUse([n.id], { sessionId: s.id, ticketId: 11, how: 'prompt' });
   store.removeProject(p.id);
   expect(memory.listNotes({}).find((x: any) => x.id === n.id)!.uses).toEqual({ sessions: 0, tickets: [], lastAt: null });
+});
+
+describe('searching every project (the chief)', () => {
+  const talk = (store: Store, projectId: number, character: string, lines: string[]) => {
+    const s = store.createSession({ projectId, character, title: 'work' });
+    for (const text of lines) store.appendEvent(s.id, { kind: 'assistant_text', text });
+    return s;
+  };
+
+  test('chunks get the time of their last event, also for chunks indexed before (migration)', async () => {
+    const { store, memory, p } = setup();
+    const s = talk(store, p, 'Kai', ['the login screen crashed']);
+    await memory.indexSession(s.id);
+    const ts = (store.db.prepare('SELECT ts FROM events WHERE session_id = ?').get(s.id) as { ts: number }).ts;
+    expect((store.db.prepare('SELECT at FROM chunks').get() as { at: number }).at).toBe(ts);
+    store.db.prepare('UPDATE chunks SET at = NULL').run();
+    store.db.exec(migrations.at(-1)!.split(';').filter((x) => x.includes('UPDATE chunks')).join(';'));
+    expect((store.db.prepare('SELECT at FROM chunks').get() as { at: number }).at).toBe(ts);
+  });
+
+  test('finds history in two projects and labels each hit with its project, date, session and ticket', async () => {
+    const { store, memory, p, other } = setup();
+    const a = talk(store, p, 'Kai', ['the login screen crashed on start']);
+    const b = talk(store, other, 'Lea', ['fixed the login redirect loop']);
+    await memory.indexSession(a.id); await memory.indexSession(b.id);
+    const hits = await memory.searchAll('login');
+    expect(hits.map((h) => [h.kind, h.projectName, h.sessionId, h.character]).sort()).toEqual([['history', 'notes', a.id, 'Kai'], ['history', 'other', b.id, 'Lea']]);
+    expect(hits.every((h) => h.at > 0 && h.ticketId === null && h.firstEvent! > 0)).toBe(true);
+  });
+
+  test('from/to and projectId narrow the search', async () => {
+    const { store, memory, p, other } = setup();
+    const a = talk(store, p, 'Kai', ['login crash in march']);
+    const b = talk(store, other, 'Lea', ['login crash in june']);
+    await memory.indexSession(a.id); await memory.indexSession(b.id);
+    store.db.prepare('UPDATE chunks SET at = ? WHERE session_id = ?').run(Date.UTC(2026, 2, 5), a.id);
+    store.db.prepare('UPDATE chunks SET at = ? WHERE session_id = ?').run(Date.UTC(2026, 5, 5), b.id);
+    expect((await memory.searchAll('login', { from: Date.UTC(2026, 4, 1) })).map((h) => h.sessionId)).toEqual([b.id]);
+    expect((await memory.searchAll('login', { to: Date.UTC(2026, 4, 1) })).map((h) => h.sessionId)).toEqual([a.id]);
+    expect((await memory.searchAll('login', { projectId: p })).map((h) => h.sessionId)).toEqual([a.id]);
+  });
+
+  test('live notes from every project come before history; replaced notes never appear', async () => {
+    const { store, memory, p, other } = setup();
+    const s = talk(store, p, 'Kai', ['login flow notes']);
+    await memory.indexSession(s.id);
+    const old = memory.addNote({ scope: 'project', kind: 'decision', projectId: other, text: 'login uses magic links' });
+    memory.replaceNote(old.id, { scope: 'project', kind: 'decision', projectId: other, text: 'login uses passwords now' });
+    memory.addNote({ scope: 'character', kind: 'lesson', character: 'Kai', text: 'test the login on a phone' });
+    const hits = await memory.searchAll('login');
+    expect(hits.map((h) => h.kind)).toEqual(['note', 'note', 'history']);
+    expect(hits.map((h) => h.text)).not.toContain('login uses magic links');
+    expect(hits.find((h) => h.text === 'login uses passwords now')?.projectName).toBe('other');
+  });
+
+  test('with no embedding model, keyword hits still come back', async () => {
+    const { store, p } = setup();
+    const memory = new Memory(store.db, { embed: async () => { throw new Error('offline'); } });
+    const s = talk(store, p, 'Kai', ['the payment webhook failed']);
+    await memory.indexSession(s.id);
+    expect((await memory.searchAll('webhook')).map((h) => h.sessionId)).toEqual([s.id]);
+  });
+});
+
+describe('reading a session page by page', () => {
+  const session = (store: Store, p: number, lines: string[]) => {
+    const s = store.createSession({ projectId: p, character: 'Kai', title: 'work' });
+    const ids = lines.map((text) => store.appendEvent(s.id, { kind: 'assistant_text', text }).id);
+    return { s, ids };
+  };
+
+  test('a page is at most 8000 characters and next is the first event left out', () => {
+    const { store, memory, p } = setup();
+    const { s, ids } = session(store, p, Array.from({ length: 60 }, (_, i) => `line ${i} ${'x'.repeat(300)}`));
+    const pg = memory.page(s.id);
+    expect(pg.text.length).toBeLessThanOrEqual(8000);
+    expect(pg.text.startsWith(`[e${ids[0]}] Kai: line 0`)).toBe(true);
+    expect(pg.next).toBe(ids[pg.text.split('\n').length]);
+  });
+
+  test('following next covers the whole session with no event twice', () => {
+    const { store, memory, p } = setup();
+    const { s, ids } = session(store, p, Array.from({ length: 100 }, (_, i) => `line ${i} ${'x'.repeat(300)}`));
+    const seen: string[] = [];
+    let from: number | undefined;
+    for (;;) { const pg = memory.page(s.id, from); seen.push(...pg.text.split('\n')); if (pg.next == null) break; from = pg.next; }
+    expect(seen.map((l) => Number(/^\[e(\d+)\]/.exec(l)![1]))).toEqual(ids);
+  });
+
+  test('from_event past the end gives empty text and no next', () => {
+    const { store, memory, p } = setup();
+    const { s, ids } = session(store, p, ['only line']);
+    expect(memory.page(s.id, ids[0] + 100)).toEqual({ text: '', next: null });
+  });
+
+  test('a single 20000-character line is cut to fit the page and reading moves on', () => {
+    const { store, memory, p } = setup();
+    const { s, ids } = session(store, p, ['y'.repeat(20_000), 'after']);
+    const pg = memory.page(s.id);
+    expect(pg.text.length).toBeLessThanOrEqual(8000);
+    expect(pg.next).toBe(ids[1]);
+    expect(memory.page(s.id, pg.next!).text).toBe(`[e${ids[1]}] Kai: after`);
+  });
 });

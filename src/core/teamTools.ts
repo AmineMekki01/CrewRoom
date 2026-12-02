@@ -1,7 +1,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
-import type { Character, CriterionCheck, Feature, Handin, MeetingOutcome, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../shared/types';
+import type { Character, ChiefHit, CriterionCheck, Feature, Handin, MeetingOutcome, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../shared/types';
 import type { Finding, VerdictInput } from './pipeline';
 import { SECTIONS, type SectionId } from '../shared/playbook';
 
@@ -28,6 +28,10 @@ export interface TeamPort {
   recall(ctx: ToolCtx, query: string): Promise<RecallResult>;
   /** A session's history as text, or null when the session isn't in the caller's project. */
   history(ctx: ToolCtx, sessionId: number, from: number, to: number): string | null;
+  /** The chief (spec 2026-12-02): search everything, read any session page by page, ask a character. */
+  searchAll(query: string, o: { projectId?: number; from?: number; to?: number }): Promise<ChiefHit[]>;
+  page(sessionId: number, fromEvent?: number): { text: string; next: number | null };
+  askFromChief(ctx: ToolCtx, projectId: number, character: string, question: string): string;
   /** Meetings (spec §26): the host's outcome. */
   endMeeting(ctx: ToolCtx, outcome: MeetingOutcome): void;
   /** From a chat (spec §25): one planned ticket, next to any pending plan. */
@@ -142,7 +146,24 @@ export const shapes = {
   propose_ticket: {
     title: z.string(), spec: z.string().describe('What to build and why, in a few lines'),
     acceptance: z.array(z.string()).describe('How to know it is done'), assignee: z.string().optional().describe('A dev; defaults to you if you are a dev'),
+    project: z.string().optional().describe('Chief only: the project it is for (its name)'),
     touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
+  },
+  search: {
+    query: z.string().describe('What to look for: words, names, ticket numbers, or a description'),
+    project: z.string().optional().describe('Only this project (its name)'),
+    from: z.string().optional().describe('Only from this day on, YYYY-MM-DD'),
+    to: z.string().optional().describe('Only up to this day, YYYY-MM-DD'),
+  },
+  read_session: {
+    session_id: z.number().describe('The s<id> of a hit'),
+    from_event: z.number().optional().describe('Start at this event (the e<id> of a hit, or the "more from" one)'),
+  },
+  tickets: { project: z.string().describe('The project name'), status: z.string().optional().describe('Only this status, e.g. merged or in_qa') },
+  ticket: { id: z.number() },
+  ask: {
+    character: z.string(), project: z.string().describe('The project the question is about (their chat there gets it)'),
+    question: z.string().describe('What you want to know, with enough context to answer'),
   },
   tell_ticket: { ticket: z.number().describe('A ticket you are working on now'), text: z.string().describe('The instruction, as the user gave it') },
   end_meeting: {
@@ -188,6 +209,11 @@ export const describe: Record<keyof typeof shapes, string> = {
   recall: 'Search the team\'s memory notes and past history (by keyword and meaning).',
   get_history: 'Read the full history behind a recall hit: a session\'s events from_event..to_event.',
   propose_ticket: 'Chat only: when the user agrees on new work, put it on the Board as a planned ticket for them to approve.',
+  search: 'Search everything in every project, all time: notes, summaries and conversations, by keyword and meaning. Each hit says where and when it is from.',
+  read_session: 'Read a conversation as it happened, page by page, from an event on.',
+  tickets: "A project's tickets with status and assignee.",
+  ticket: 'One ticket in full: spec, reviews and QA, PR, summary, and its sessions.',
+  ask: 'Ask a character something only they know. It goes to their chat in that project; their answer comes back to you here.',
   tell_ticket: 'Chat only: pass the user\'s instruction to your live work on a ticket (it gets it at its next step).',
   end_meeting: 'Meeting host only, when asked to wrap up: the summary, decisions, open questions and action items. The user picks what to keep.',
   update_playbook: 'Fix or fill in the project playbook (how this project is set up, run and checked). Use it whenever a step was wrong or you had to work something out, so the next agent does not hit it again.',
@@ -196,11 +222,33 @@ export const describe: Record<keyof typeof shapes, string> = {
 export const TOOL_NAMES = Object.keys(shapes) as (keyof typeof shapes)[];
 
 const PHONE_TOOLS: string[] = ['start_native', 'run_flow', 'native_screenshot', 'stop_native'];
+const CHIEF_TOOLS: string[] = ['search', 'read_session', 'tickets', 'ticket', 'propose_ticket', 'ask'];
 
-/** The tools a session sees: the phone ones only where a phone check applies. */
+/** The tools a session sees: the chief only its own; the phone ones only where a phone check applies. */
 export function toolNamesFor(ctx: ToolCtx): (keyof typeof shapes)[] {
-  return TOOL_NAMES.filter((n) => !PHONE_TOOLS.includes(n) || ctx.team.nativeFor(ctx));
+  if (ctx.role === 'chief') return TOOL_NAMES.filter((n) => CHIEF_TOOLS.includes(n));
+  return TOOL_NAMES.filter((n) => (!PHONE_TOOLS.includes(n) || ctx.team.nativeFor(ctx)) && (n === 'propose_ticket' || !CHIEF_TOOLS.includes(n)));
 }
+
+const day = (at: number) => { const d = new Date(at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+/** A local day YYYY-MM-DD as ms: its start, or with end its last ms. */
+const parseDay = (s: string | undefined, end = false): number | undefined => {
+  const m = s && /^(\d{4})-(\d{2})-(\d{2})$/.exec(s.trim());
+  return m ? new Date(+m[1], +m[2] - 1, +m[3] + (end ? 1 : 0)).getTime() - (end ? 1 : 0) : undefined;
+};
+/** A project by name, any case; or an error listing the names. */
+const projectNamed = (ctx: ToolCtx, name: string) => {
+  const all = ctx.team.store.listProjects();
+  const p = all.find((x) => x.name.toLowerCase() === name.trim().toLowerCase());
+  return p ?? `Error: no project called ${name}. Projects: ${all.map((x) => x.name).join(', ') || '(none)'}.`;
+};
+const hitLine = (h: ChiefHit) => {
+  const where = [h.projectName ?? 'every project', day(h.at), ...(h.ticketId != null ? [`#${h.ticketId}`] : [])].join(' · ');
+  const text = h.text.replace(/\s+/g, ' ').slice(0, 400);
+  if (h.kind === 'note') return `[n${h.id}] note · ${where}: ${text}`;
+  if (h.kind === 'summary') return `[summary${h.sessionId != null ? ` s${h.sessionId}` : ''}] ${where}: ${text}`;
+  return `[s${h.sessionId} e${h.firstEvent}] ${where}: ${text}`; // history lines already name who spoke
+};
 
 const ticketLine = (t: Ticket) => `#${t.id} [${t.status}] ${t.title} — ${t.assignee}${t.dependsOn.length ? ` (needs ${t.dependsOn.map((d) => `#${d}`).join(', ')})` : ''}`;
 const ticketText = (t: Ticket) =>
@@ -357,10 +405,57 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
       'Use get_history(session_id, from_event, to_event) for the full detail.',
     ].join('\n');
   },
-  async propose_ticket(ctx, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[] }) {
-    if (ctx.role !== 'chat') return 'Error: only a chat proposes single tickets; the lead plans with create_tickets.';
+  async search(ctx, { query, project, from, to }: { query: string; project?: string; from?: string; to?: string }) {
+    const p = project ? projectNamed(ctx, project) : undefined;
+    if (typeof p === 'string') return p;
+    const hits = await ctx.team.searchAll(query, { projectId: p?.id, from: parseDay(from), to: parseDay(to, true) });
+    if (!hits.length) return 'Nothing found.';
+    return [...hits.map(hitLine), 'Read a conversation with read_session(session_id, from_event); a ticket in full with ticket(id).'].join('\n');
+  },
+  async read_session(ctx, { session_id, from_event }: { session_id: number; from_event?: number }) {
+    const s = ctx.team.store.getSession(session_id);
+    if (!s) return `Error: no session s${session_id}.`;
+    const p = ctx.team.store.getProject(s.projectId);
+    const pg = ctx.team.page(session_id, from_event);
+    const head = `Session s${s.id}: ${s.character} (${s.role})${s.ticketId != null ? ` on #${s.ticketId}` : ''} in ${p?.name ?? '?'}, started ${day(s.createdAt)}.`;
+    return `${head}\n\n${pg.text || '(nothing from there)'}\n\n${pg.next != null ? `(more from e${pg.next}: read_session with from_event ${pg.next})` : '(end of session)'}`;
+  },
+  async tickets(ctx, { project, status }: { project: string; status?: string }) {
+    const p = projectNamed(ctx, project);
+    if (typeof p === 'string') return p;
+    const list = ctx.team.store.listTickets(p.id).filter((t) => !status || t.status === status);
+    return list.length ? list.map((t) => `${ticketLine(t)} · changed ${day(t.updatedAt)}`).join('\n') : 'No tickets.';
+  },
+  async ticket(ctx, { id }: { id: number }) {
+    const t = ctx.team.store.getTicket(id);
+    if (!t) return `Error: no ticket #${id}.`;
+    const p = ctx.team.store.getProject(t.projectId);
+    const verdicts = t.verdicts.map((v) => `- ${day(v.at)} ${v.step} by ${v.by}: ${v.ok ? 'passed' : 'changes needed'}${v.summary ? `: ${v.summary}` : ''}`).join('\n');
+    const sessions = ctx.team.store.listSessions(t.projectId).filter((s) => s.ticketId === t.id).map((s) => `- s${s.id} ${s.character} (${s.role}), ${day(s.createdAt)}`).join('\n');
+    return [`In ${p?.name ?? '?'}, created ${day(t.createdAt)}, last changed ${day(t.updatedAt)}${t.pr ? `, PR #${t.pr}` : ''}.`, ticketText(t),
+      `Reviews and QA:\n${verdicts || '(none)'}`, `Sessions:\n${sessions || '(none)'}`].join('\n\n');
+  },
+  async ask(ctx, { character, project, question }: { character: string; project: string; question: string }) {
+    if (ctx.role !== 'chief') return 'Error: only the chief asks characters this way; use send_message.';
+    const p = projectNamed(ctx, project);
+    if (typeof p === 'string') return p;
     try {
-      const t = ctx.team.proposeTicket(ctx.projectId, ctx.character, d);
+      return ctx.team.askFromChief(ctx, p.id, character, question);
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
+  },
+  async propose_ticket(ctx, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[]; project?: string }) {
+    if (ctx.role !== 'chat' && ctx.role !== 'chief') return 'Error: only a chat proposes single tickets; the lead plans with create_tickets.';
+    let projectId = ctx.projectId;
+    if (ctx.role === 'chief') {
+      if (!d.project) return 'Error: say which project the ticket is for (project).';
+      const p = projectNamed(ctx, d.project);
+      if (typeof p === 'string') return p;
+      projectId = p.id;
+    }
+    try {
+      const t = ctx.team.proposeTicket(projectId, ctx.character, d);
       return `Proposed #${t.id} (waiting for your approval on the Board).`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;

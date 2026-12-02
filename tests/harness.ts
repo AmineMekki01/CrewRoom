@@ -50,13 +50,15 @@ export interface Fake { opts: ClaudeSessionOpts; send: ReturnType<typeof vi.fn>;
 
 /** A real store, session manager and team on a real git repo, with fake agent sessions. */
 /** Who a fake session is, from the personality line every prompt starts with. */
-const WHO: Record<string, string> = { 'Lea plans': 'Lea', 'Amine builds': 'Amine', 'Nora builds': 'Nora', 'Kai tests': 'Kai', 'Maya designs': 'Maya' };
+const WHO: Record<string, string> = { 'Lea plans': 'Lea', 'Amine builds': 'Amine', 'Nora builds': 'Nora', 'Kai tests': 'Kai', 'Maya designs': 'Maya', 'Sage knows': 'Sage' };
 export async function crew(o: {
   github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null; codexCharacter?: boolean;
   ios?: import('../src/core/simulator').IosRunner;
   npm?: import('../src/core/deps').FetchJson;
   /** Adds Maya, a designer. */
   designer?: boolean;
+  /** Adds Sage, the chief (knows every project). */
+  chief?: boolean;
   /** Adds Ola, a dev and lead on OpenCode. */
   opencodeCharacter?: boolean;
   /** Fake sessions answer by themselves: the reply for (character, message), null = the turn fails. */
@@ -76,6 +78,7 @@ export async function crew(o: {
   fs.writeFileSync(path.join(chars, 'Nora.md'), '---\nname: Nora\nroles: [dev, qa]\n---\nNora builds.');
   fs.writeFileSync(path.join(chars, 'Kai.md'), '---\nname: Kai\nroles: [qa]\n---\nKai tests thoroughly.');
   if (o.opencodeCharacter) fs.writeFileSync(path.join(chars, 'Ola.md'), '---\nname: Ola\ntool: opencode\nmodel: opencode/deepseek-v4.1-flash-free\nroles: [dev, lead]\n---\nOla is quick.');
+  if (o.chief) fs.writeFileSync(path.join(chars, 'Sage.md'), '---\nname: Sage\nroles: [chief]\n---\nSage knows every project.');
   if (o.designer) fs.writeFileSync(path.join(chars, 'Maya.md'), '---\nname: Maya\nroles: [designer]\n---\nMaya designs the product.');
   if (o.codexCharacter) fs.writeFileSync(path.join(chars, 'Lina.md'), '---\nname: Lina\ntool: codex\nroles: [dev, lead]\n---\nLina is quick.');
   /** Codex sessions opened (a fake: no Codex runs in tests). */
