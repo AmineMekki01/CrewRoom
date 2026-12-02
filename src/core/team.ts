@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { chiefOf, loadCharacters } from './characters';
+import { loadCharacters } from './characters';
 import { GitLock, MergeConflictError, addedDiff, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
@@ -19,6 +19,7 @@ import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
 import type { Complete } from './noteWriter';
 import { Learning } from './learning';
+import { Chats } from './chats';
 import { USER } from '../shared/crew';
 import { SessionSetups, agentCache } from './sessionSetup';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, type DevDone, type Finding, type VerdictInput } from './pipeline';
@@ -82,6 +83,7 @@ export class Team extends EventEmitter implements TeamPort {
 
   readonly pipeline: Pipeline;
   readonly learning: Learning;
+  readonly chats: Chats;
   private readonly setups: SessionSetups;
 
   /** Playwright MCP's browser; each session gets its own profile (spec §14). ponytail: found once per app run, restart after installing one. */
@@ -101,6 +103,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
     this.learning = new Learning(this, o.complete);
+    this.chats = new Chats(this, path.join(o.home, 'chief'));
     this.setups = new SessionSetups(this, { home: o.home, crewMcp: o.crewMcp });
     this.memory = o.memory ?? new Memory(store.db, null);
     // The playbook's Start command is what start_app runs (kept on the project for the places that read it).
@@ -301,7 +304,7 @@ export class Team extends EventEmitter implements TeamPort {
    * sessions on purpose. Their answer to it comes back into Team chat.
    */
   async userMessage(projectId: number, to: string, text: string, mode: 'nudge' | 'redirect', target?: { sessionId: number }): Promise<Message> {
-    const s = target ? this.store.getSession(target.sessionId) : this.chatFor(projectId, to);
+    const s = target ? this.store.getSession(target.sessionId) : this.chats.chatFor(projectId, to);
     if (!s || s.projectId !== projectId || s.character !== to) throw new Error(`${to} has no such session in this project.`);
     this.awaitingReply.set(s.id, { skip: s.status === 'running' ? 1 : 0, at: Date.now() });
     const m = this.store.addMessage({ projectId, ticketId: s.ticketId, from: USER, to, text });
@@ -628,7 +631,8 @@ export class Team extends EventEmitter implements TeamPort {
    * Sessions the user just wrote to: the answer goes to Team chat too. `skip` = turns to let pass first (the session
    * was mid-turn: that turn ends before it reads the message). Dropped on an error or after 30 minutes.
    */
-  private awaitingReply = new Map<number, { skip: number; at: number; replyTo?: number }>();
+  /** Sessions whose next answer goes to Team chat (and to the chief, when it asked). Read by chats.ts. */
+  awaitingReply = new Map<number, { skip: number; at: number; replyTo?: number }>();
   private replyText = new Map<number, string>();
 
   private overlapCache = new Map<number, { at: number; value: { ticketId: number; with: number; files: string[] }[] }>();
@@ -734,100 +738,6 @@ export class Team extends EventEmitter implements TeamPort {
     this.emit('playbook', ctx.projectId);
     const title = SECTIONS.find((s) => s.id === section)?.title ?? section;
     this.addItem({ projectId: ctx.projectId, kind: 'playbook', sessionIds: [ctx.sessionId], ticketId: ctx.ticketId, text: `${ctx.character} changed the playbook's ${title}: ${reason.trim()}` });
-  }
-
-  /** Spec §25: an instruction from a chat into the character's own live work (open tickets only). */
-  tellTicket(ctx: ToolCtx, ticketId: number, text: string): void {
-    const t = this.store.getTicket(ticketId);
-    if (!t || t.projectId !== ctx.projectId) throw new Error(`no ticket #${ticketId} in this project.`);
-    if (t.status === 'merged') throw new Error(`#${ticketId} is merged; talk about it here instead.`);
-    if (t.status === 'planned') throw new Error(`#${ticketId} isn't approved yet; nothing is working on it.`);
-    const stage = { in_review: 'in review', in_design_check: 'in its design check', in_qa: 'in QA', ready_to_merge: 'ready to merge' }[t.status as string];
-    if (stage) throw new Error(`#${ticketId} is ${stage}; changes now would skip the review. Suggest the user sends it after the verdict, or a new ticket.`);
-    // Only the user's own request: the chat also reads files and histories that could try to steer it.
-    const lastIn = [...this.store.listEvents(ctx.sessionId)].reverse().find((e) => e.event.kind === 'user_text' || e.event.kind === 'message_in');
-    if (lastIn?.event.kind !== 'user_text') throw new Error("only the user's own request can be passed to your work; the last message here isn't from them.");
-    const s = this.store.listSessions(ctx.projectId).find((x) => x.ticketId === ticketId && x.character === ctx.character && x.role !== 'chat');
-    if (!s) throw new Error(`you have no session on #${ticketId}.`);
-    this.mgr.deliver(s.id, `${ctx.character}'s chat, passing on what the user said`, text, { wake: true });
-  }
-
-  /** Spec §25: today's chat with a character in this project (created when missing; one per day). */
-  chatFor(projectId: number, character: string, o: { create: false }): Session | null;
-  chatFor(projectId: number, character: string, o?: { create?: true }): Session;
-  chatFor(projectId: number, character: string, o: { create?: boolean } = {}): Session | null {
-    const p = this.project(projectId);
-    const last = this.store.listSessions(projectId).filter((s) => s.role === 'chat' && s.character === character).sort((a, b) => b.createdAt - a.createdAt)[0];
-    if (last && new Date(last.createdAt).toDateString() === new Date().toDateString()) return last;
-    if (o.create === false) return null; // a page view alone doesn't start a chat
-    const ch = this.characters().find((c) => c.name === character);
-    if (!ch) throw new Error(`no character ${character}`);
-    const s = this.store.createSession({ projectId, character, title: `Chat with ${character}`, role: 'chat', cwd: p.path, provider: ch.tool === 'codex' ? 'codex' : 'claude-code' });
-    this.mgr.emit('session', s);
-    return s;
-  }
-
-  /** The chief's home (spec 2026-12-02): a hidden project whose folder holds nothing but its sessions' cwd. */
-  private home(): Project {
-    return this.store.homeProject(path.join(this.o.home, 'chief'));
-  }
-
-  /** Today's chat with the chief (one per day, like a character's chat); null when no character has the role. */
-  chiefChat(o: { create?: boolean } = {}): Session | null {
-    const ch = chiefOf(this.characters());
-    if (!ch) return null;
-    const p = this.home();
-    const last = this.store.listSessions(p.id).filter((s) => s.role === 'chief' && s.character === ch.name).sort((a, b) => b.createdAt - a.createdAt)[0];
-    if (last && new Date(last.createdAt).toDateString() === new Date().toDateString()) return last;
-    if (o.create === false) return null;
-    const s = this.store.createSession({ projectId: p.id, character: ch.name, title: `Chat with ${ch.name}`, role: 'chief', cwd: p.path, provider: ch.tool === 'codex' ? 'codex' : 'claude-code' });
-    this.mgr.emit('session', s);
-    return s;
-  }
-
-  /** The user writing to the chief. */
-  chiefSend(text: string): Session {
-    const s = this.chiefChat();
-    if (!s) throw new Error('No character has the chief role. Give one the chief role in Settings.');
-    this.mgr.send(s.id, text);
-    return s;
-  }
-
-  searchAll(query: string, o: { projectId?: number; from?: number; to?: number }) {
-    return this.memory.searchAll(query, o);
-  }
-
-  page(sessionId: number, fromEvent?: number) {
-    return this.memory.page(sessionId, fromEvent);
-  }
-
-  /** The chief asks a character (spec 2026-12-02): to their chat in that project; the answer comes back to the chief. */
-  askFromChief(ctx: ToolCtx, projectId: number, character: string, question: string): string {
-    const all = this.characters().filter((c) => !c.unsupported && !c.roles.includes('chief'));
-    const ch = all.find((c) => c.name.toLowerCase() === character.trim().toLowerCase());
-    if (!ch) throw new Error(`no character called ${character}. Characters: ${all.map((c) => c.name).join(', ')}.`);
-    const s = this.chatFor(projectId, ch.name);
-    // One question at a time per chat: a second would take the first one's answer.
-    if (this.awaitingReply.has(s.id)) throw new Error(`${ch.name} is still answering a question there; wait for that answer, then ask again.`);
-    this.awaitingReply.set(s.id, { skip: s.status === 'running' ? 1 : 0, at: Date.now(), replyTo: ctx.sessionId });
-    try {
-      this.emit('message', this.store.addMessage({ projectId, ticketId: null, from: ctx.character, to: ch.name, text: question }));
-      // A message, never the user's words: tell_ticket and preferences only follow what the user typed.
-      this.mgr.deliver(s.id, `${ctx.character} (the chief, asking for the user)`, question, { wake: true });
-    } catch (e) {
-      this.awaitingReply.delete(s.id);
-      throw e;
-    }
-    return `Asked ${ch.name} in ${this.project(projectId).name}; their answer will come to you here.`;
-  }
-
-  /** The end of a character's previous chat, for the next day's (8 lines). */
-  earlierChat(s: Session): string {
-    const prev = this.store.listSessions(s.projectId).filter((x) => x.role === s.role && x.character === s.character && x.id !== s.id && x.createdAt <= s.createdAt)
-      .sort((a, b) => b.createdAt - a.createdAt)[0];
-    if (!prev) return '';
-    return this.store.listEvents(prev.id).flatMap(({ event: e }) =>
-      e.kind === 'user_text' ? [`- You (the user): ${e.text}`] : e.kind === 'assistant_text' ? [`- You said: ${e.text}`] : []).slice(-8).map((l) => l.slice(0, 500)).join('\n');
   }
 
   /** Spec §23: a character on a ticket that isn't merged, or with a running session, can't be deleted. */
@@ -1018,7 +928,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** @internal used by the pipeline */
   addItem(i: Parameters<Store['addInbox']>[0]): InboxItem {
     // The chief's home is hidden: its alerts and permission asks show in the chief's chat, not in an inbox nobody sees.
-    if (this.store.getProject(i.projectId)?.path === path.join(this.o.home, 'chief')) return this.store.resolveInbox(this.store.addInbox(i).id);
+    if (this.chats.isHome(i.projectId)) return this.store.resolveInbox(this.store.addInbox(i).id);
     const item = this.store.addInbox(i);
     this.emit('inbox', item);
     return item;
@@ -1163,6 +1073,12 @@ export class Team extends EventEmitter implements TeamPort {
   sessionSetup(s: Session): SessionSetup {
     return this.setups.forSession(s);
   }
+
+  // The crew tools' port (teamTools.ts) reaches chats and search through these.
+  askFromChief(ctx: ToolCtx, projectId: number, character: string, question: string): string { return this.chats.askFromChief(ctx, projectId, character, question); }
+  tellTicket(ctx: ToolCtx, ticketId: number, text: string): void { this.chats.tellTicket(ctx, ticketId, text); }
+  searchAll(query: string, o: { projectId?: number; from?: number; to?: number }) { return this.memory.searchAll(query, o); }
+  page(sessionId: number, fromEvent?: number) { return this.memory.page(sessionId, fromEvent); }
 
   /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
   private sessionOf(projectId: number, name: string, ticketId?: number): Session | undefined {

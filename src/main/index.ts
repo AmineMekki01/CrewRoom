@@ -388,9 +388,9 @@ function setup(): SessionManager {
       running: store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.status === 'running')
         .map((s) => ({ sessionId: s.id, title: s.title, role: s.role })),
     }),
-    chiefChat: (create = true) => team.chiefChat({ create }),
-    chiefSend: (text: string) => team.chiefSend(text),
-    characterChat: (projectId: number, name: string, create = true) => (create ? team.chatFor(projectId, name) : team.chatFor(projectId, name, { create: false })),
+    chiefChat: (create = true) => team.chats.chiefChat({ create }),
+    chiefSend: (text: string) => team.chats.chiefSend(text),
+    characterChat: (projectId: number, name: string, create = true) => (create ? team.chats.chatFor(projectId, name) : team.chats.chatFor(projectId, name, { create: false })),
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id), notice: accounts.notice(a.id), ...(a.apiKey ? { spentToday: accounts.spentToday(a.id) } : {}) })),
     listModels: async () => {
       // Each tool's own list, read once per run: Claude Code's picker (no tokens) and Codex's model cache.
