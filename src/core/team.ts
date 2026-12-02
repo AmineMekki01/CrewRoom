@@ -2,13 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { chiefOf, loadCharacters } from './characters';
-import { GitLock, MergeConflictError, gitDirsSync, addedDiff, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
-import { deniedGitCommand, devSandbox, readOnlySandbox, reviewSandbox, toolGuard } from './guard';
+import { GitLock, MergeConflictError, addedDiff, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { Playbook, SECTIONS } from './playbook';
 import { StuckWatch } from './stuck';
 import { isMobileProject } from './native';
 import { covers, ruleFor, type RuleDraft } from './rules';
-import { crewroomSecrets, isSecretPath, secretDenyRead, secretReadRules } from './secrets';
 import { scanDiff } from './secretScan';
 import { basePackages, checkPackages, newPackages, type FetchJson } from './deps';
 import { IosRunner } from './simulator';
@@ -17,41 +15,27 @@ import { BUSY, waitsFor } from '../shared/parallel';
 import { packagesNote } from '../shared/review';
 import { Memory } from './memory';
 import { Meetings } from './meeting';
-import { timeline, timelineText } from './timeline';
 import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
-import { overview } from './overview';
 import { chatSummaryPrompt, monthRange, monthSummaryPrompt, monthsToRollUp, ticketSummaryPrompt } from './summaries';
-import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type Finding, type VerdictInput } from './pipeline';
-import { buildSystemPrompt, readAgentsMd } from './prompts';
-import { crewServer, type TeamPort, type ToolCtx } from './teamTools';
+import { SessionSetups, agentCache } from './sessionSetup';
+import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, type DevDone, type Finding, type VerdictInput } from './pipeline';
+import { type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from './github';
 import { AppRunner, detectDevCommand, freeOwnPort, runSandboxed } from './apps';
-import { findBrowser, playwrightServer, type Browser } from './browser';
-import { evidenceDir, listProof, sweepProof, type ProofRole } from './evidence';
+import { findBrowser, type Browser } from './browser';
+import { evidenceDir, listProof, sweepProof } from './evidence';
 import type { SessionManager, SessionSetup } from './sessionManager';
 import type { Store } from './store';
 import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend } from '../shared/types';
-import { DEV_HOSTS, PACKAGE_REGISTRIES } from './registries';
-
-/** Websites devs and QA reach without asking, by the project's level (Hands-off answers the rest itself). */
-const hostsFor = (safety: Safety) => (safety === 'careful' ? PACKAGE_REGISTRIES : [...PACKAGE_REGISTRIES, ...DEV_HOSTS]);
-import type { Character, Feature, InboxItem, InboxKind, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
+import type { Character, Feature, InboxItem, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../shared/types';
 
 const PORT_BASE = 4100;
 const PORT_STEP = 10;
 const MAX_SLOTS = 50;
-// Claude Code's own cross-session tools reach every Claude session on the machine: crew agents talk through the crew tools only.
-// The user's personal Playwright plugin asks permission on every step; crew agents use Crewroom's own browser server.
-// browser_run_code_unsafe runs arbitrary code in the (unsandboxed) browser server: crew agents never get it.
-const NO_CROSS_SESSION = ['SendMessage', 'ListAgents', 'mcp__plugin_playwright_playwright', 'mcp__playwright__browser_run_code_unsafe'];
-const LEAD_NO_EDIT = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', ...NO_CROSS_SESSION];
 // Tickets holding a port and worktree.
 const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge', 'blocked'];
-// Tickets counted against the concurrency limit (spec §9.4: dev, review and QA work; §27: design).
-// Playwright MCP for browser testing; each session gets its own isolated profile (spec §14).
-// ponytail: browser found once per app run (see Team's constructor); restart Crewroom after installing one.
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const USER = 'you';
@@ -59,16 +43,6 @@ const USER = 'you';
 const OPEN_WORK: Ticket['status'][] = ['in_progress', 'changes_needed', 'blocked', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge'];
 const ACCOUNTS_FULL = /^All (Claude|Codex) accounts are at their cap/;
 const BROADCAST = 'all';
-
-/** Whether the project has a browser-test setup: @playwright/test in package.json. */
-function hasPlaywrightTests(projectPath: string): boolean {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'));
-    return !!(pkg.dependencies?.['@playwright/test'] || pkg.devDependencies?.['@playwright/test']);
-  } catch {
-    return false;
-  }
-}
 
 const issueBody = (t: Ticket) =>
   `${t.spec}\n\n## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}\n\n---\nTracked by Crewroom (ticket #${t.id}).`;
@@ -97,7 +71,7 @@ export class Team extends EventEmitter implements TeamPort {
   private stuckWatch = new StuckWatch();
   private stuck = new Map<number, string>();
   // ponytail: Improve runs live in memory; after an app restart their sessions resume from history without the run context.
-  private runs = new Map<number, {
+  runs = new Map<number, {
     question: string; lead: string; helpers: string[]; sessionIds: number[];
     /** Helpers who sent the lead their ideas, and helper sessions that finished a turn. */
     sent: Set<string>; done: Set<number>;
@@ -107,7 +81,9 @@ export class Team extends EventEmitter implements TeamPort {
   readonly apps: AppRunner;
 
   readonly pipeline: Pipeline;
+  private readonly setups: SessionSetups;
 
+  /** Playwright MCP's browser; each session gets its own profile (spec §14). ponytail: found once per app run, restart after installing one. */
   readonly browser: Browser | null;
   /** Long-term memory (spec §10, §22). */
   readonly memory: Memory;
@@ -123,6 +99,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.apps = o.apps ?? new AppRunner();
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
+    this.setups = new SessionSetups(this, { home: o.home, crewMcp: o.crewMcp });
     this.memory = o.memory ?? new Memory(store.db, null);
     // The playbook's Start command is what start_app runs (kept on the project for the places that read it).
     this.playbook = new Playbook(store.db, (projectId, command) => this.emit('project', this.store.updateProject(projectId, { devCommand: command })));
@@ -493,26 +470,6 @@ export class Team extends EventEmitter implements TeamPort {
         for (const t of this.store.listTickets(p.id)) if (t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, { what: t.notes || t.title, howTested: '(built before the PR flow)' });
       }
     }
-  }
-
-  /** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
-  private agentCache(): string {
-    const dir = path.join(this.o.home, 'agent-cache');
-    fs.mkdirSync(path.join(dir, 'npm'), { recursive: true });
-    return dir;
-  }
-
-  private agentCacheEnv(): Record<string, string> {
-    const dir = this.agentCache();
-    return { npm_config_cache: path.join(dir, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(dir, 'ms-playwright') };
-  }
-
-  /** The browser server for a ticket's session, saving proof to that role's folder for the current round. */
-  private browserTools(t: Ticket, role: ProofRole) {
-    if (!this.browser) return null;
-    const proofDir = evidenceDir(this.o.home, t, role);
-    fs.mkdirSync(proofDir, { recursive: true });
-    return { mcpServers: { playwright: playwrightServer(this.browser, `/tmp/crewroom-pw-${t.id}`, proofDir) }, allowedTools: ['mcp__playwright'], proofDir };
   }
 
   /** @internal Reviewer or QA for a ticket approved before those roles existed. */
@@ -968,7 +925,7 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** The end of a character's previous chat, for the next day's (8 lines). */
-  private earlierChat(s: Session): string {
+  earlierChat(s: Session): string {
     const prev = this.store.listSessions(s.projectId).filter((x) => x.role === s.role && x.character === s.character && x.id !== s.id && x.createdAt <= s.createdAt)
       .sort((a, b) => b.createdAt - a.createdAt)[0];
     if (!prev) return '';
@@ -1218,7 +1175,7 @@ export class Team extends EventEmitter implements TeamPort {
     if (!p.devCommand) throw new Error("the playbook has no Start command. Work out the one line that starts the app on $PORT and write it with update_playbook (section start); if you can't, ask the user (ask_human).");
     // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
     const scratch = path.join(this.o.home, 'tmp', String(p.id));
-    const npmCache = path.join(this.agentCache(), 'npm');
+    const npmCache = path.join(agentCache(this.o.home), 'npm');
     const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache }, ownRoots: this.ticketFolders(ctx) });
     const t = this.store.getTicket(ctx.ticketId!)!;
     if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
@@ -1272,20 +1229,6 @@ export class Team extends EventEmitter implements TeamPort {
     if (ctx.ticketId != null) this.ios.release(`${ctx.ticketId}-qa`);
   }
 
-  /** What a read-only role runs with: its sandbox, its scratch folder and the guard for its tools. */
-  private readOnly(s: Session, p: Project, cwd: string, alsoDeny: string[] = []) {
-    const tmpDir = path.join(this.o.home, 'tmp', String(p.id), `ro-${s.id}`);
-    fs.mkdirSync(tmpDir, { recursive: true });
-    return { sandbox: readOnlySandbox({ tmpDir, deny: [...new Set([cwd, p.path, ...alsoDeny])] }), env: { TMPDIR: tmpDir }, preCheck: toolGuard() };
-  }
-
-  /** The ticket's proof folder (every round and role), created so agents can be given it to read. */
-  private proofRoot(t: Ticket): string {
-    const dir = path.dirname(evidenceDir(this.o.home, t, 'dev'));
-    fs.mkdirSync(dir, { recursive: true });
-    return dir;
-  }
-
   /** Folders with a run_tests going (one at a time each). */
   private testing = new Set<string>();
 
@@ -1320,7 +1263,7 @@ export class Team extends EventEmitter implements TeamPort {
     if (!/^[\w:.-]+$/.test(script) || !Object.hasOwn(scripts, script)) throw new Error(`no script "${script}" in package.json. Scripts: ${Object.keys(scripts).join(', ') || '(none)'}`);
     this.apps.stop(key); // the tests start their own server on this port
     const busy = await freeOwnPort(port, this.ticketFolders(ctx));
-    const cache = this.agentCache();
+    const cache = agentCache(this.o.home);
     const run = `npm run ${script}`;
     const r = await runSandboxed({
       cwd, command: installBrowsers ? `npx playwright install chromium && ${run}` : run, timeoutMs: 10 * 60_000,
@@ -1352,185 +1295,9 @@ export class Team extends EventEmitter implements TeamPort {
     return this.roster(projectId).map((r) => `- ${r.name}: ${r.ticket} (${r.status})`).join('\n');
   }
 
-  /** How a session runs, with secrets out of reach whatever its role (spec: never read secrets). */
+  /** What a session runs with: folder, sandbox, prompt and tools for its role (see sessionSetup.ts). */
   sessionSetup(s: Session): SessionSetup {
-    const setup = this.roleSetup(s);
-    const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
-    // .env files in the project, this session's folder and the dev's worktree (a reviewer's or QA's copy is elsewhere).
-    const dirs = [...new Set([this.project(s.projectId).path, setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : []),
-      ...(s.role === 'chief' ? this.store.listProjects().map((x) => x.path) : [])])]; // the chief reads every project
-    const own = crewroomSecrets(this.o.home);
-    const guard = setup.preCheck;
-    const fsRules = setup.sandbox?.filesystem;
-    return {
-      ...setup,
-      ...(setup.sandbox ? { sandbox: { ...setup.sandbox, filesystem: { ...fsRules,
-        denyRead: [...(fsRules?.denyRead ?? []), ...secretDenyRead(dirs, own)],
-        denyWrite: [...(fsRules?.denyWrite ?? []), ...(setup.readOnlyDirs ?? [])] } } } : {}),
-      disallowedTools: [...(setup.disallowedTools ?? []), ...secretReadRules(undefined, own)],
-      preCheck: (tool, input) => {
-        const file = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
-        if (tool !== 'Bash' && file && isSecretPath(file, undefined, own)) return `${file} holds secrets: agents never read or change it.`;
-        return guard?.(tool, input) ?? null;
-      },
-    };
-  }
-
-  private roleSetup(s: Session): SessionSetup {
-    const p = this.project(s.projectId);
-    const ch = this.characters().find((c) => c.name === s.character);
-    if (!ch) throw new Error(`character not runnable: ${s.character}`);
-    const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
-    const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
-    const ctx: ToolCtx = { team: this, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null, playbookSeen: this.playbook.seenIds(p.id) };
-    if (s.role === 'chief') {
-      // Spec 2026-12-02: reads every project, writes none; its tools search and read all of them.
-      const folders = this.store.listProjects().map((x) => x.path).filter((d) => fs.existsSync(d));
-      const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
-      return {
-        cwd: p.path, permissionMode: 'default', disallowedTools: [...LEAD_NO_EDIT, 'WebFetch', 'WebSearch'], mcpServers: { crew: crewServer(ctx) },
-        ...this.readOnly(s, p, p.path, folders), additionalDirectories: folders,
-        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chief', project: p, devs, roster: [],
-          chief: { overview: overview(this.store, this.memory, Date.now()), earlier: this.earlierChat(s) } }),
-        codex: { sandboxMode: 'read-only', writable: [], crew },
-      };
-    }
-    const roster = this.roster(p.id).filter((r) => r.name !== s.character || !ticket || r.ticket !== `#${ticket.id} "${ticket.title}"`);
-    const run = this.runs.get(p.id);
-    const improve = (s.role === 'ideator' || s.role === 'helper') && run
-      ? { question: run.question, lead: run.lead, helpers: run.helpers, notPicked: this.notPicked(p.id) }
-      : undefined;
-    const scratchDir = ticket ? path.join(this.o.home, 'tmp', String(p.id), String(ticket.id)) : undefined;
-    const hasBrowserTests = hasPlaywrightTests(p.path);
-    // Proof is only asked for when the agent can make it: an app command and a browser (devs: on GitHub projects).
-    const canProve = !!p.devCommand && !!this.browser && (s.role !== 'dev' || !!p.githubRepo);
-    const memory = this.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
-    this.memory.recordUse([...memory.preferences, ...memory.lessons, ...memory.project].map((n) => n.id), { sessionId: s.id, ticketId: ticket?.id ?? null, how: 'prompt' });
-    const agentsMd = readAgentsMd(s.cwd ?? p.path);
-    // Dev and QA work in sandboxed copies and may try commands; chats and meetings only read the playbook.
-    const playbook = this.playbook.promptText(p.id, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain');
-    const playbookToRead = this.playbook.promptText(p.id, 'read');
-    const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
-    const phone = s.role === 'qa' && ticket?.needsNative && p.testing === 'ios' ? ('ios' as const) : undefined;
-    const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, playbook, designers, phone });
-    const mcpServers = { crew: crewServer(ctx) };
-    // Codex reaches the same crew tools over the local MCP server (spec §24).
-    const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
-    if (s.role === 'meeting') {
-      const m = this.store.getMeeting(s.meetingId ?? -1);
-      if (!m) throw new Error('this meeting no longer exists');
-      const roleOf = (n: string) => this.characters().find((c) => c.name === n)?.roles.join(', ') ?? '';
-      const meeting = `${m.title} (${m.kind}), hosted by ${m.host}. People: ${m.participants.map((n) => `${n} (${roleOf(n)})`).join(', ')}, and the user.`;
-      return {
-        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers, ...this.readOnly(s, p, p.path),
-        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'meeting', project: p, devs, roster: [], memory, agentsMd, playbook: playbookToRead,
-          chat: { work: timelineText(timeline(this.store, p.id, s.character)), runningNow: '', earlier: '' }, meeting, host: m.host === s.character }),
-        codex: { sandboxMode: 'read-only', writable: [], crew },
-      };
-    }
-    if (s.role === 'chat') {
-      const running = this.store.listSessions(p.id).filter((x) => x.character === s.character && x.role !== 'chat' && x.status === 'running');
-      const chat = {
-        work: timelineText(timeline(this.store, p.id, s.character)),
-        runningNow: running.map((x) => `- ${x.title} (${x.role}): working now. What you know of it is as of its last step.`).join('\n'),
-        earlier: this.earlierChat(s),
-      };
-      return {
-        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers, ...this.readOnly(s, p, p.path),
-        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chat', project: p, devs, roster: [], memory, agentsMd, playbook: playbookToRead, chat }),
-        codex: { sandboxMode: 'read-only', writable: [], crew },
-      };
-    }
-    if (s.role === 'designer') {
-      // The check looks at this round's screenshots from the dev and the reviewer.
-      const dirs = ticket?.status === 'in_design_check' ? (['dev', 'review'] as const).map((r) => evidenceDir(this.o.home, ticket, r)).filter((d) => fs.existsSync(d)) : [];
-      const shots = dirs.flatMap((d) => listProof(d)).filter((x) => x.kind === 'image').map((x) => `- ${x.local}`);
-      const seen = shots.length ? `\n\n## Screenshots of this round\n${shots.join('\n')}` : dirs.length || ticket?.status === 'in_design_check' ? '\n\n## Screenshots of this round\n(none: judge from the code and say what you could not see)' : '';
-      // The whole ticket's proof (every round and role) is readable: no question to the user per screenshot.
-      const proof = ticket ? [path.dirname(evidenceDir(this.o.home, ticket, 'dev'))].filter((d) => fs.existsSync(d)) : [];
-      return { cwd: s.cwd ?? p.path, systemPromptAppend: prompt + seen, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        ...this.readOnly(s, p, s.cwd ?? p.path), additionalDirectories: proof, codex: { sandboxMode: 'read-only', writable: [], crew } };
-    }
-    if (s.role === 'lead' || s.role === 'ideator' || s.role === 'helper') {
-      return { cwd: p.path, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        ...this.readOnly(s, p, p.path), codex: { sandboxMode: 'read-only', writable: [], crew } };
-    }
-    if (s.role === 'reviewer' && ticket?.worktree) {
-      const tmpDir = scratchFor(this.o.home, ticket, '-review');
-      fs.mkdirSync(tmpDir, { recursive: true });
-      const proofDir = path.dirname(evidenceDir(this.o.home, ticket, 'review'));
-      fs.mkdirSync(proofDir, { recursive: true });
-      const dev = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
-      // A reviewer from before Stage 3.5 works in the dev's worktree: it resumes read-only (no copy of its own).
-      const ownCopy = s.cwd && s.cwd !== ticket.worktree ? s.cwd : null;
-      const own = ownCopy ? gitDirsSync(ownCopy, p.defaultBranch ?? 'main') : null;
-      const review = ownCopy ? this.browserTools(ticket, 'review') : null;
-      return {
-        cwd: ownCopy ?? ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        sandbox: reviewSandbox({ worktree: ticket.worktree, ownCopy: ownCopy ?? tmpDir, ownGitDir: own?.own ?? tmpDir, tmpDir,
-          gitDir: dev.common, devGitDir: dev.own, agentCache: this.agentCache() }),
-        additionalDirectories: [tmpDir, proofDir],
-        preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
-        // A branch that never exists: the hooks then refuse every ref change from this session.
-        env: {
-          PORT: String(ticket.port! + REVIEW_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-review`,
-          ...this.agentCacheEnv(), ...(review ? { CREWROOM_PROOF_DIR: review.proofDir } : {}),
-        },
-        ...(review ? { mcpServers: { ...mcpServers, ...review.mcpServers }, allowedTools: review.allowedTools } : {}),
-        // On Codex: writes only in its own copy (cwd), its git data and scratch; an old reviewer reads only.
-        codex: ownCopy ? { sandboxMode: 'workspace-write', writable: [own!.own], crew, browser: review?.mcpServers.playwright }
-          : { sandboxMode: 'read-only', writable: [], crew },
-      };
-    }
-    if (s.role === 'qa' && ticket && s.cwd) {
-      const qaBrowser = this.browserTools(ticket, 'qa');
-      const tmpDir = scratchFor(this.o.home, ticket, '-qa');
-      fs.mkdirSync(tmpDir, { recursive: true });
-      const proofRoot = this.proofRoot(ticket);
-      const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
-      return {
-        cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: this.agentCache(), hosts: hostsFor(p.safety) }),
-        additionalDirectories: [tmpDir, proofRoot], readOnlyDirs: [proofRoot],
-        preCheck: toolGuard({ readOnly: [proofRoot] }),
-        disallowedTools: NO_CROSS_SESSION,
-        env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...this.agentCacheEnv(), ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
-        mcpServers: { ...mcpServers, ...qaBrowser?.mcpServers },
-        allowedTools: qaBrowser?.allowedTools ?? [],
-        codex: { sandboxMode: 'workspace-write', writable: [dirs.own], crew, browser: qaBrowser?.mcpServers.playwright },
-      };
-    }
-    if (s.role === 'dev' && ticket?.worktree) {
-      // A scratch folder outside the worktree, so quick checks never end up in the commit.
-      const tmpDir = scratchDir!;
-      fs.mkdirSync(tmpDir, { recursive: true });
-      const proofRoot = this.proofRoot(ticket);
-      const devBrowser = p.githubRepo ? this.browserTools(ticket, 'dev') : null;
-      const env: Record<string, string> = {
-        PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...this.agentCacheEnv(), ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
-      };
-      for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
-      const dirs = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
-      return {
-        cwd: ticket.worktree,
-        systemPromptAppend: prompt,
-        permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: this.agentCache(), hosts: hostsFor(p.safety) }),
-        // On Codex: commits need the worktree's and the repo's git data; the git hooks still refuse other branches.
-        // On Codex (no deny list, and the hooks trust an env var the agent controls): only what a commit on its own
-        // branch writes. Never the repo's config, hooks, HEAD or the user's branches (review of 5b, C1).
-        codex: { sandboxMode: 'workspace-write', crew, browser: devBrowser?.mcpServers.playwright,
-          writable: [dirs.own, `${dirs.common}/objects`, `${dirs.common}/refs/heads/swarm`, `${dirs.common}/logs`, this.agentCache()] },
-        additionalDirectories: [tmpDir, proofRoot], readOnlyDirs: [proofRoot],
-        preCheck: toolGuard({ readOnly: [proofRoot] }),
-        disallowedTools: NO_CROSS_SESSION,
-        env,
-        mcpServers: { ...mcpServers, ...devBrowser?.mcpServers },
-        allowedTools: devBrowser?.allowedTools ?? [],
-      };
-    }
-    // A plain chat session (no ticket): Stage 1 behaviour, no crew tools.
-    return { cwd: s.cwd ?? p.path, systemPromptAppend: ch.personality, codex: { sandboxMode: 'workspace-write', writable: [] } };
+    return this.setups.forSession(s);
   }
 
   /** The session a message to `name` goes to: the one on the same ticket, else their most recent one here. */
@@ -1561,7 +1328,7 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Titles of features proposed before and not picked, so ideation doesn't repeat them blindly. */
-  private notPicked(projectId: number): string[] {
+  notPicked(projectId: number): string[] {
     return this.store
       .listProposals(projectId)
       .filter((p) => p.status !== 'open')
@@ -1800,7 +1567,7 @@ export class Team extends EventEmitter implements TeamPort {
     return updated;
   }
 
-  private roster(projectId: number) {
+  roster(projectId: number) {
     return this.store
       .listTickets(projectId)
       .filter((t) => ACTIVE.includes(t.status))
