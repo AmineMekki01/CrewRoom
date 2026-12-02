@@ -172,6 +172,9 @@ function setup(): SessionManager {
   // Agents that were working when Crewroom closed pick their work back up, once their tools are available.
   // Then a step saved but never started (Crewroom closed mid-handoff, e.g. between a hand-in and its review) starts.
   void crewReady.then(async () => { team.resumeInterrupted(interrupted); await team.pipeline.restartStalled(); });
+  // The chief's map (spec 2026-12-02): summaries for tickets merged before it existed, then finished months; months again daily.
+  void crewReady.then(async () => { await team.backfillSummaries(); await team.rollUpMonths(); });
+  setInterval(() => void team.rollUpMonths(), 24 * 60 * 60_000).unref();
   const confirm = async (message: string, detail: string, ok: string) =>
     process.env.CREWROOM_SMOKE_YES === '1' || (await dialog.showMessageBox(win!, { type: 'question', buttons: [ok, 'Cancel'], defaultId: 0, cancelId: 1, message, detail })).response === 0;
 
@@ -385,6 +388,8 @@ function setup(): SessionManager {
       running: store.listSessions(projectId).filter((s) => s.character === name && s.role !== 'chat' && s.status === 'running')
         .map((s) => ({ sessionId: s.id, title: s.title, role: s.role })),
     }),
+    chiefChat: (create = true) => team.chiefChat({ create }),
+    chiefSend: (text: string) => team.chiefSend(text),
     characterChat: (projectId: number, name: string, create = true) => (create ? team.chatFor(projectId, name) : team.chatFor(projectId, name, { create: false })),
     listAccounts: () => accounts.list().map((a) => ({ ...a, usage: accounts.usage(a.id), notice: accounts.notice(a.id), ...(a.apiKey ? { spentToday: accounts.spentToday(a.id) } : {}) })),
     listModels: async () => {

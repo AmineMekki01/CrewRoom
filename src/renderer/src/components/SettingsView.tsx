@@ -9,9 +9,10 @@ import { NOTIFY_GROUPS } from '../../../shared/notify';
 
 export type AccountRow = Account & { usage: Usage | null; notice?: string | null };
 
-const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer'] as const;
+const ROLES = ['lead', 'dev', 'reviewer', 'qa', 'designer', 'chief'] as const;
 const ROLE_HELP: Record<(typeof ROLES)[number], string> = {
   lead: 'plans tickets', dev: 'builds tickets', reviewer: 'reviews pull requests', qa: 'tests in the browser', designer: 'briefs and checks what users see',
+  chief: 'answers about every project (one character)',
 };
 const TOOLS: { v: Provider; label: string }[] = [{ v: 'claude-code', label: 'Claude Code' }, { v: 'codex', label: 'Codex' }, { v: 'opencode', label: 'OpenCode' }];
 /** A model picker that shows the tool's own list, as the tool names it; older models under "More models". */

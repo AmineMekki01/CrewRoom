@@ -112,6 +112,19 @@ export const migrations: string[] = [
   `ALTER TABLE tickets ADD COLUMN packages TEXT;`,
   // How much agents ask: careful | balanced | handsoff.
   `ALTER TABLE projects ADD COLUMN safety TEXT NOT NULL DEFAULT 'balanced';`,
+  `ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE chunks ADD COLUMN at INTEGER;
+   UPDATE chunks SET at = (SELECT ts FROM events WHERE events.id = chunks.last_event);
+   CREATE TABLE summaries (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL, ref TEXT NOT NULL,
+     period_start INTEGER NOT NULL, period_end INTEGER NOT NULL, text TEXT NOT NULL, embedding BLOB, created_at INTEGER NOT NULL,
+     UNIQUE (project_id, kind, ref));
+   CREATE VIRTUAL TABLE summaries_fts USING fts5(text, content='summaries', content_rowid='id');
+   CREATE TRIGGER summaries_ai AFTER INSERT ON summaries BEGIN INSERT INTO summaries_fts(rowid, text) VALUES (new.id, new.text); END;
+   CREATE TRIGGER summaries_ad AFTER DELETE ON summaries BEGIN
+     INSERT INTO summaries_fts(summaries_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+   CREATE TRIGGER summaries_au AFTER UPDATE OF text ON summaries BEGIN
+     INSERT INTO summaries_fts(summaries_fts, rowid, text) VALUES ('delete', old.id, old.text);
+     INSERT INTO summaries_fts(rowid, text) VALUES (new.id, new.text); END;`,
 ];
 
 export function openDb(file: string): Db {

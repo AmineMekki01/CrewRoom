@@ -38,6 +38,9 @@ function setup(over: Partial<TeamPort> = {}) {
     history: () => null,
     proposeTicket: () => ({}) as any,
     tellTicket: () => undefined,
+    searchAll: async () => [],
+    page: () => ({ text: '', next: null }),
+    askFromChief: () => '',
     endMeeting: () => undefined,
     updatePlaybook: () => undefined,
     ...over,
@@ -88,7 +91,7 @@ test('crewServer exposes the crew tool names', () => {
   const { ctx } = setup();
   const s = crewServer(ctx({}));
   expect(s.name).toBe('crew');
-  expect(TOOL_NAMES).toEqual(['create_tickets', 'submit_design_brief', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features', 'submit_review', 'submit_design_check', 'run_tests', 'start_app', 'stop_app', 'app_logs', 'start_native', 'run_flow', 'native_screenshot', 'stop_native', 'remember', 'recall', 'get_history', 'propose_ticket', 'tell_ticket', 'end_meeting', 'update_playbook']);
+  expect(TOOL_NAMES).toEqual(['create_tickets', 'submit_design_brief', 'list_tickets', 'get_ticket', 'update_ticket', 'team_status', 'send_message', 'read_messages', 'ask_human', 'propose_features', 'submit_review', 'submit_design_check', 'run_tests', 'start_app', 'stop_app', 'app_logs', 'start_native', 'run_flow', 'native_screenshot', 'stop_native', 'remember', 'recall', 'get_history', 'propose_ticket', 'search', 'read_session', 'tickets', 'ticket', 'ask', 'tell_ticket', 'end_meeting', 'update_playbook']);
 });
 
 test('send_message uses the caller as sender and its ticket by default', async () => {

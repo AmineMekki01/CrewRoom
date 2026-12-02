@@ -53,7 +53,7 @@ export interface Verdict {
   consoleErrors?: (string | ConsoleError)[]; // plain strings: verdicts from before the steps were kept
 }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
-export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'designer' | 'chat' | 'meeting';
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'designer' | 'chat' | 'meeting' | 'chief';
 
 export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
 
@@ -253,6 +253,10 @@ export interface SwarmApi {
   characterTimeline(projectId: number, name: string): Promise<{ items: TimelineItem[]; running: { sessionId: number; title: string; role: Role }[] }>;
   /** Today's chat with a character in this project (created when missing). */
   characterChat(projectId: number, name: string, create?: boolean): Promise<Session | null>;
+  /** Today's chat with the chief (spec 2026-12-02); null when no character has the chief role. */
+  chiefChat(create?: boolean): Promise<Session | null>;
+  /** The user writing to the chief (starts today's chat if needed). */
+  chiefSend(text: string): Promise<Session>;
   /** Meetings (spec §26). */
   listMeetings(projectId: number): Promise<Meeting[]>;
   getMeeting(id: number): Promise<{ meeting: Meeting; messages: MeetingMessage[]; busy: boolean }>;
@@ -382,6 +386,14 @@ export interface NoteInput {
 /** A piece of a session's history: events firstEvent..lastEvent. */
 export interface HistoryHit { chunkId: number; sessionId: number; character: string; firstEvent: number; lastEvent: number; text: string }
 export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
+/** A summary (spec 2026-12-02): of a merged ticket (ref = ticket id), a chat (ref = session id) or a month (ref = YYYY-MM). */
+export type SummaryKind = 'ticket' | 'chat' | 'month';
+export interface Summary { id: number; projectId: number; kind: SummaryKind; ref: string; periodStart: number; periodEnd: number; text: string }
+/** A search hit for the chief: anything, in any project, with where and when it is from. */
+export interface ChiefHit {
+  kind: 'note' | 'summary' | 'history'; id: number; projectId: number | null; projectName: string | null; at: number;
+  sessionId: number | null; ticketId: number | null; character: string | null; firstEvent?: number; text: string;
+}
 
 /** A Claude Code login Crewroom can run agents on (spec §23). configDir null = the terminal login (~/.claude). */
 export interface Account {
