@@ -1,6 +1,7 @@
-import { ymd } from '../memory/summaries';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { appDescribe, appHandlers, appShapes } from './appTools';
+import { chiefDescribe, chiefHandlers, chiefShapes, projectNamed, ticketLine, ticketText } from './chiefTools';
 import type { Store } from '../data/store';
 import type { Character, ChiefHit, CriterionCheck, Feature, Handin, MeetingOutcome, MemoryNote, Message, NoteKind, Proposal, RecallResult, Role, Ticket, TicketDraft } from '../../shared/types';
 import type { Finding, VerdictInput } from './pipeline';
@@ -124,20 +125,7 @@ export const shapes = {
     summary: z.string().describe('One line: does the build match the brief and work for users?'),
     findings: z.array(z.object({ severity: z.enum(['blocking', 'should_fix', 'nit']), text: z.string() })).describe('Only real findings; empty when none'),
   },
-  run_tests: {
-    script: z.string().describe('A script in package.json, e.g. "test" or "test:e2e"'),
-    install_browsers: z.boolean().optional().describe('Run npx playwright install chromium first (only if the run says a browser is missing)'),
-  },
-  start_app: {},
-  stop_app: {},
-  app_logs: {},
-  start_native: {},
-  run_flow: {
-    flow: z.string().describe('Maestro steps in YAML, one "- step" per line (no appId header: Crewroom adds it), e.g. - tapOn: "New note.*" / - inputText: "Milk" / - assertVisible: "Saved"'),
-  },
-  native_screenshot: { name: z.string().optional().describe('A short name, e.g. "discard prompt"') },
-  phone_appearance: { mode: z.enum(['light', 'dark']) },
-  stop_native: {},
+  ...appShapes,
   remember: {
     text: z.string().max(300).describe('One fact, one or two short lines (under 300 characters), specific (files, values, commands)'),
     kind: z.enum(['work', 'fix', 'decision', 'convention', 'lesson']),
@@ -152,22 +140,7 @@ export const shapes = {
     project: z.string().optional().describe('Chief only: the project it is for (its name)'),
     touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
   },
-  search: {
-    query: z.string().describe('What to look for: words, names, ticket numbers, or a description'),
-    project: z.string().optional().describe('Only this project (its name)'),
-    from: z.string().optional().describe('Only from this day on, YYYY-MM-DD'),
-    to: z.string().optional().describe('Only up to this day, YYYY-MM-DD'),
-  },
-  read_session: {
-    session_id: z.number().describe('The s<id> of a hit'),
-    from_event: z.number().optional().describe('Start at this event (the e<id> of a hit, or the "more from" one)'),
-  },
-  tickets: { project: z.string().describe('The project name'), status: z.string().optional().describe('Only this status, e.g. merged or in_qa') },
-  ticket: { id: z.number() },
-  ask: {
-    character: z.string(), project: z.string().describe('The project the question is about (their chat there gets it)'),
-    question: z.string().describe('What you want to know, with enough context to answer'),
-  },
+  ...chiefShapes,
   tell_ticket: { ticket: z.number().describe('A ticket you are working on now'), text: z.string().describe('The instruction, as the user gave it') },
   end_meeting: {
     summary: z.string().describe('Two or three sentences: what was discussed and where it landed'),
@@ -200,24 +173,12 @@ export const describe: Record<keyof typeof shapes, string> = {
   propose_features: 'Lead of an Improve run only: propose the ranked features once. The user picks which to build.',
   submit_review: 'Reviewer or QA only: give your verdict on the ticket\'s PR, once. Crewroom posts it on the PR.',
   submit_design_check: 'Designer only, during a design check: your verdict on the built design, once. Crewroom posts it on the PR.',
-  run_tests: 'Run a package.json script (tests, e2e, build) in your folder. Crewroom runs it where ports and browsers work, which your shell cannot. Returns the exit code and output.',
-  start_app: 'Start the app from your folder on your own port and get its URL (open it with the browser tools).',
-  stop_app: 'Stop your app.',
-  app_logs: 'The last lines of your app\'s output (errors, build problems).',
-  start_native: 'Phone check: open your running app (start_app first) in the iPhone Simulator, in Expo Go. One ticket at a time on this Mac.',
-  run_flow: 'Phone check: run Maestro steps on the app in the simulator (tap, type, assert, screenshot). Returns each step\'s result.',
-  native_screenshot: 'Phone check: save the phone\'s screen to the ticket\'s proof.',
-  phone_appearance: 'Phone check: switch the phone to light or dark mode (as in iOS Settings), live, to check how the app follows it.',
-  stop_native: 'Phone check: free the simulator when you are done (also done after your verdict).',
+  ...appDescribe,
   remember: 'Save a memory note for future work: a fact about this project, or a lesson for yourself. Use replaces to correct a wrong or outdated note.',
   recall: 'Search the team\'s memory notes and past history (by keyword and meaning).',
   get_history: 'Read the full history behind a recall hit: a session\'s events from_event..to_event.',
   propose_ticket: 'Chat only: when the user agrees on new work, put it on the Board as a planned ticket for them to approve.',
-  search: 'Search everything in every project, all time: notes, summaries and conversations, by keyword and meaning. Each hit says where and when it is from.',
-  read_session: 'Read a conversation as it happened, page by page, from an event on.',
-  tickets: "A project's tickets with status and assignee.",
-  ticket: 'One ticket in full: spec, reviews and QA, PR, summary, and its sessions.',
-  ask: 'Ask a character something only they know. It goes to their chat in that project; their answer comes back to you here.',
+  ...chiefDescribe,
   tell_ticket: 'Chat only: pass the user\'s instruction to your live work on a ticket (it gets it at its next step).',
   end_meeting: 'Meeting host only, when asked to wrap up: the summary, decisions, open questions and action items. The user picks what to keep.',
   update_playbook: 'Fix or fill in the project playbook (how this project is set up, run and checked). Use it whenever a step was wrong or you had to work something out, so the next agent does not hit it again.',
@@ -234,30 +195,7 @@ export function toolNamesFor(ctx: ToolCtx): (keyof typeof shapes)[] {
   return TOOL_NAMES.filter((n) => (!PHONE_TOOLS.includes(n) || ctx.team.nativeFor(ctx)) && (n === 'propose_ticket' || !CHIEF_TOOLS.includes(n)));
 }
 
-/** A local day YYYY-MM-DD as ms: its start, or with end its last ms. */
-const parseDay = (s: string | undefined, end = false): number | undefined => {
-  const m = s && /^(\d{4})-(\d{2})-(\d{2})$/.exec(s.trim());
-  return m ? new Date(+m[1], +m[2] - 1, +m[3] + (end ? 1 : 0)).getTime() - (end ? 1 : 0) : undefined;
-};
-/** A project by name, any case; or an error listing the names. */
-const projectNamed = (ctx: ToolCtx, name: string) => {
-  const all = ctx.team.store.listProjects();
-  const p = all.find((x) => x.name.toLowerCase() === name.trim().toLowerCase());
-  return p ?? `Error: no project called ${name}. Projects: ${all.map((x) => x.name).join(', ') || '(none)'}.`;
-};
-const hitLine = (h: ChiefHit) => {
-  const where = [h.projectName ?? 'every project', ymd(h.at), ...(h.ticketId != null ? [`#${h.ticketId}`] : [])].join(' · ');
-  const text = h.text.replace(/\s+/g, ' ').slice(0, 400);
-  if (h.kind === 'note') return `[n${h.id}] note · ${where}: ${text}`;
-  if (h.kind === 'summary') return `[summary${h.sessionId != null ? ` s${h.sessionId}` : ''}] ${where}: ${text}`;
-  return `[s${h.sessionId} e${h.firstEvent}] ${where}: ${text}`; // history lines already name who spoke
-};
-
-const ticketLine = (t: Ticket) => `#${t.id} [${t.status}] ${t.title} — ${t.assignee}${t.dependsOn.length ? ` (needs ${t.dependsOn.map((d) => `#${d}`).join(', ')})` : ''}`;
-const ticketText = (t: Ticket) =>
-  `${ticketLine(t)}\n\n${t.spec}\n\nAcceptance criteria:\n${t.acceptance.map((a) => `- ${a}`).join('\n')}${t.designBrief ? `\n\nDesign brief (${t.designer}):\n${t.designBrief}` : ''}${t.notes ? `\n\nNotes: ${t.notes}` : ''}`;
-
-type Handler = (ctx: ToolCtx, args: any) => Promise<string>;
+export type Handler = (ctx: ToolCtx, args: any) => Promise<string>;
 
 /** The crew tools as plain functions. Errors come back as text starting with "Error:" so the agent can fix them. */
 export const handlers: Record<keyof typeof shapes, Handler> = {
@@ -355,45 +293,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
       return `Error: ${(e as Error).message}`;
     }
   },
-  async run_tests(ctx, { script, install_browsers }: { script: string; install_browsers?: boolean }) {
-    try {
-      return await ctx.team.runTests(ctx, script, install_browsers);
-    } catch (e) {
-      return `Error: ${(e as Error).message}`;
-    }
-  },
-  async start_native(ctx) {
-    try { return await ctx.team.startNative(ctx); } catch (e) { return `Error: ${(e as Error).message}`; }
-  },
-  async run_flow(ctx, i: { flow: string }) {
-    try { return await ctx.team.runFlow(ctx, i.flow); } catch (e) { return `Error: ${(e as Error).message}`; }
-  },
-  async native_screenshot(ctx, i: { name?: string }) {
-    try { return await ctx.team.nativeScreenshot(ctx, i.name); } catch (e) { return `Error: ${(e as Error).message}`; }
-  },
-  async phone_appearance(ctx, i: { mode: 'light' | 'dark' }) {
-    try { return await ctx.team.phoneAppearance(ctx, i.mode); } catch (e) { return `Error: ${(e as Error).message}`; }
-  },
-  async stop_native(ctx) {
-    ctx.team.stopNative(ctx);
-    return 'Stopped: the simulator is free for the next ticket.';
-  },
-  async start_app(ctx) {
-    if (ctx.role !== 'dev' && ctx.role !== 'qa' && ctx.role !== 'reviewer') return 'Error: only devs, reviewers and QA run the app.';
-    try {
-      const url = await ctx.team.startApp(ctx);
-      return `The app is running at ${url}. Open it with the browser tools. Call stop_app when you're done.`;
-    } catch (e) {
-      return `Error: ${(e as Error).message}`;
-    }
-  },
-  async stop_app(ctx) {
-    ctx.team.stopApp(ctx);
-    return 'Stopped.';
-  },
-  async app_logs(ctx) {
-    return ctx.team.appLogs(ctx) || '(no output yet)';
-  },
+  ...appHandlers,
   async remember(ctx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }) {
     if (ctx.role === 'meeting') return 'Error: in a meeting, say it in the room; the user keeps what matters at wrap-up.';
     try {
@@ -411,46 +311,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
       'Use get_history(session_id, from_event, to_event) for the full detail.',
     ].join('\n');
   },
-  async search(ctx, { query, project, from, to }: { query: string; project?: string; from?: string; to?: string }) {
-    const p = project ? projectNamed(ctx, project) : undefined;
-    if (typeof p === 'string') return p;
-    const hits = await ctx.team.searchAll(query, { projectId: p?.id, from: parseDay(from), to: parseDay(to, true) });
-    if (!hits.length) return 'Nothing found.';
-    return [...hits.map(hitLine), 'Read a conversation with read_session(session_id, from_event); a ticket in full with ticket(id).'].join('\n');
-  },
-  async read_session(ctx, { session_id, from_event }: { session_id: number; from_event?: number }) {
-    const s = ctx.team.store.getSession(session_id);
-    if (!s) return `Error: no session s${session_id}.`;
-    const p = ctx.team.store.getProject(s.projectId);
-    const pg = ctx.team.page(session_id, from_event);
-    const head = `Session s${s.id}: ${s.character} (${s.role})${s.ticketId != null ? ` on #${s.ticketId}` : ''} in ${p?.name ?? '?'}, started ${ymd(s.createdAt)}.`;
-    return `${head}\n\n${pg.text || '(nothing from there)'}\n\n${pg.next != null ? `(more from e${pg.next}: read_session with from_event ${pg.next})` : '(end of session)'}`;
-  },
-  async tickets(ctx, { project, status }: { project: string; status?: string }) {
-    const p = projectNamed(ctx, project);
-    if (typeof p === 'string') return p;
-    const list = ctx.team.store.listTickets(p.id).filter((t) => !status || t.status === status);
-    return list.length ? list.map((t) => `${ticketLine(t)} · changed ${ymd(t.updatedAt)}`).join('\n') : 'No tickets.';
-  },
-  async ticket(ctx, { id }: { id: number }) {
-    const t = ctx.team.store.getTicket(id);
-    if (!t) return `Error: no ticket #${id}.`;
-    const p = ctx.team.store.getProject(t.projectId);
-    const verdicts = t.verdicts.map((v) => `- ${ymd(v.at)} ${v.step} by ${v.by}: ${v.ok ? 'passed' : 'changes needed'}${v.summary ? `: ${v.summary}` : ''}`).join('\n');
-    const sessions = ctx.team.store.listSessions(t.projectId).filter((s) => s.ticketId === t.id).map((s) => `- s${s.id} ${s.character} (${s.role}), ${ymd(s.createdAt)}`).join('\n');
-    return [`In ${p?.name ?? '?'}, created ${ymd(t.createdAt)}, last changed ${ymd(t.updatedAt)}${t.pr ? `, PR #${t.pr}` : ''}.`, ticketText(t),
-      `Reviews and QA:\n${verdicts || '(none)'}`, `Sessions:\n${sessions || '(none)'}`].join('\n\n');
-  },
-  async ask(ctx, { character, project, question }: { character: string; project: string; question: string }) {
-    if (ctx.role !== 'chief') return 'Error: only the chief asks characters this way; use send_message.';
-    const p = projectNamed(ctx, project);
-    if (typeof p === 'string') return p;
-    try {
-      return ctx.team.askFromChief(ctx, p.id, character, question);
-    } catch (e) {
-      return `Error: ${(e as Error).message}`;
-    }
-  },
+  ...chiefHandlers,
   async propose_ticket(ctx, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[]; project?: string }) {
     if (ctx.role !== 'chat' && ctx.role !== 'chief') return 'Error: only a chat proposes single tickets; the lead plans with create_tickets.';
     let projectId = ctx.projectId;
