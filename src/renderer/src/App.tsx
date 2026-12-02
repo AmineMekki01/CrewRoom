@@ -3,6 +3,7 @@ import type { TicketSpend } from '../../shared/types';
 import type { Character, CharacterError, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, Meeting } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar, type Place } from './components/Sidebar';
+import { ChiefView } from './components/ChiefView';
 import { TopBar } from './components/TopBar';
 import { SearchPalette } from './components/SearchPalette';
 import { SettingsView, type AccountRow, type SettingsSection } from './components/SettingsView';
@@ -26,7 +27,7 @@ import { ProposalView } from './components/ProposalView';
 import { useTheme } from './theme';
 import './styles.css';
 
-export type View = 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings' | 'character' | 'meeting' | 'new-meeting' | 'crew' | 'activity' | 'meetings';
+export type View = 'chief' | 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings' | 'character' | 'meeting' | 'new-meeting' | 'crew' | 'activity' | 'meetings';
 
 /** IPC errors arrive as "Error invoking remote method 'swarm:x': Error: <message>"; keep the message. */
 const message = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
@@ -240,6 +241,19 @@ export function App() {
     return () => clearTimeout(t);
   }, [projectId, tickets]);
 
+  /** The chief (spec 2026-12-02): today's chat, outside any project. */
+  const [chiefSession, setChiefSession] = useState<Session | null>(null);
+  const openChief = async () => {
+    setView('chief'); setPanel(null);
+    const s = await attempt(() => swarm.chiefChat(false));
+    setChiefSession(s ?? null); setSessionId(s?.id ?? null);
+  };
+  const startChief = async (text: string) => {
+    const s = await attempt(() => swarm.chiefSend(text));
+    if (s) { setChiefSession(s); setSessionId(s.id); }
+  };
+  useEffect(() => swarm.onSession((s) => { if (s.role === 'chief') setChiefSession((cur) => (cur?.id === s.id ? s : cur)); }), []);
+
   const openSession = (id: number) => { setSessionId(id); setFocusEventId(null); setView('session'); };
   /** Opens the session an event belongs to, scrolled to that event (a memory note's source). */
   const openEvent = async (eventId: number) => {
@@ -309,6 +323,9 @@ export function App() {
     body = <SettingsView section={settingsSection} onSection={setSettingsSection} onLogin={(t) => { setTakeOvers((list) => [...list, t]); setTerminalOpen(true); }}
       themeChoice={themeChoice} onTheme={setTheme} projects={projects} onAddProject={addProject} onRemoveProject={removeProject}
       onSetMax={(id, n) => attempt(() => swarm.setMaxConcurrent(id, n))} />;
+  } else if (view === 'chief') {
+    body = <ChiefView chief={characters.find((c) => c.roles.includes('chief'))} session={chiefSession} events={chiefSession ? events : []}
+      permissions={permissions.filter((p) => p.sessionId === chiefSession?.id)} onStart={startChief} onCrew={() => (project ? setView('crew') : openSettings('projects'))} />;
   } else if (!project) {
     body = (
       <div className="empty">
@@ -425,7 +442,7 @@ export function App() {
         <Sidebar view={view} onPlace={openPlace} hasProject={!!project}
           openTickets={tickets.filter((t) => t.status !== 'merged').length} running={sessions.filter((s) => s.status === 'running' && s.role !== 'chat' && s.role !== 'meeting').length}
           characters={characters} characterErrors={characterErrors} status={status} characterName={characterName} onCharacter={(n) => openCharacter(n)}
-          accounts={accounts} onAccounts={() => openSettings('accounts')}
+          accounts={accounts} onAccounts={() => openSettings('accounts')} chiefOn={view === 'chief'} onChief={openChief}
           terminalOpen={terminalOpen || takeOvers.length > 0} terminalLocked={takeOvers.length > 0} onTerminal={toggleTerminal}
           open={navOpen} onNavigate={() => setNavOpen(false)} />
         {navOpen && <div className="nav-backdrop" onMouseDown={() => setNavOpen(false)} />}
