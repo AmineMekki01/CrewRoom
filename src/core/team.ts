@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { loadCharacters } from './characters';
+import { chiefOf, loadCharacters } from './characters';
 import { GitLock, MergeConflictError, gitDirsSync, addedDiff, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from './git';
 import { deniedGitCommand, devSandbox, readOnlySandbox, reviewSandbox, toolGuard } from './guard';
 import { Playbook, SECTIONS } from './playbook';
@@ -21,6 +21,7 @@ import { timeline, timelineText } from './timeline';
 import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
 import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
+import { overview } from './overview';
 import { chatSummaryPrompt, monthRange, monthSummaryPrompt, monthsToRollUp, ticketSummaryPrompt } from './summaries';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, scratchDir as scratchFor, type DevDone, type Finding, type VerdictInput } from './pipeline';
 import { buildSystemPrompt, readAgentsMd } from './prompts';
@@ -685,7 +686,7 @@ export class Team extends EventEmitter implements TeamPort {
    */
   async learnFromChat(sessionId: number): Promise<MemoryNote[]> {
     const s = this.store.getSession(sessionId);
-    if (!s || s.role !== 'chat' || !this.o.complete) return [];
+    if (!s || (s.role !== 'chat' && s.role !== 'chief') || !this.o.complete) return [];
     const after = s.learnedEvent; // kept in the database: a restart doesn't learn the same part twice
     const events = this.store.listEvents(sessionId).filter((e) => e.id > after);
     const userWords = events.flatMap(({ event: e }) => (e.kind === 'user_text' ? [e.text] : []));
@@ -695,7 +696,7 @@ export class Team extends EventEmitter implements TeamPort {
       const existing = [...this.memory.keywordNotes(userWords.join(' '), s.projectId, undefined, 20),
         ...this.memory.listNotes({ scope: 'character', character: s.character }).slice(0, 5)];
       const input: LearnInput = { projectId: s.projectId, userWords, participants: [s.character],
-        transcript: [{ sessionId, character: s.character, role: 'chat', events }], existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
+        transcript: [{ sessionId, character: s.character, role: s.role, events }], existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
       const notes = applyOps(this.memory, parseOps(await this.o.complete(notePrompt(input))), input);
       if (notes.length) {
         this.addItem({ projectId: s.projectId, kind: 'memory', sessionIds: [sessionId],
@@ -773,7 +774,7 @@ export class Team extends EventEmitter implements TeamPort {
    * Sessions the user just wrote to: the answer goes to Team chat too. `skip` = turns to let pass first (the session
    * was mid-turn: that turn ends before it reads the message). Dropped on an error or after 30 minutes.
    */
-  private awaitingReply = new Map<number, { skip: number; at: number }>();
+  private awaitingReply = new Map<number, { skip: number; at: number; replyTo?: number }>();
   private replyText = new Map<number, string>();
 
   private overlapCache = new Map<number, { at: number; value: { ticketId: number; with: number; files: string[] }[] }>();
@@ -912,9 +913,60 @@ export class Team extends EventEmitter implements TeamPort {
     return s;
   }
 
+  /** The chief's home (spec 2026-12-02): a hidden project whose folder holds nothing but its sessions' cwd. */
+  private home(): Project {
+    return this.store.homeProject(path.join(this.o.home, 'chief'));
+  }
+
+  /** Today's chat with the chief (one per day, like a character's chat); null when no character has the role. */
+  chiefChat(o: { create?: boolean } = {}): Session | null {
+    const ch = chiefOf(this.characters());
+    if (!ch) return null;
+    const p = this.home();
+    const last = this.store.listSessions(p.id).filter((s) => s.role === 'chief' && s.character === ch.name).sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (last && new Date(last.createdAt).toDateString() === new Date().toDateString()) return last;
+    if (o.create === false) return null;
+    const s = this.store.createSession({ projectId: p.id, character: ch.name, title: `Chat with ${ch.name}`, role: 'chief', cwd: p.path, provider: ch.tool === 'codex' ? 'codex' : 'claude-code' });
+    this.mgr.emit('session', s);
+    return s;
+  }
+
+  /** The user writing to the chief. */
+  chiefSend(text: string): Session {
+    const s = this.chiefChat();
+    if (!s) throw new Error('No character has the chief role. Give one the chief role in Settings.');
+    this.mgr.send(s.id, text);
+    return s;
+  }
+
+  searchAll(query: string, o: { projectId?: number; from?: number; to?: number }) {
+    return this.memory.searchAll(query, o);
+  }
+
+  page(sessionId: number, fromEvent?: number) {
+    return this.memory.page(sessionId, fromEvent);
+  }
+
+  /** The chief asks a character (spec 2026-12-02): to their chat in that project; the answer comes back to the chief. */
+  askFromChief(ctx: ToolCtx, projectId: number, character: string, question: string): string {
+    const all = this.characters().filter((c) => !c.unsupported && !c.roles.includes('chief'));
+    const ch = all.find((c) => c.name.toLowerCase() === character.trim().toLowerCase());
+    if (!ch) throw new Error(`no character called ${character}. Characters: ${all.map((c) => c.name).join(', ')}.`);
+    const s = this.chatFor(projectId, ch.name);
+    this.awaitingReply.set(s.id, { skip: s.status === 'running' ? 1 : 0, at: Date.now(), replyTo: ctx.sessionId });
+    try {
+      this.emit('message', this.store.addMessage({ projectId, ticketId: null, from: ctx.character, to: ch.name, text: question }));
+      this.mgr.send(s.id, `${ctx.character} (the chief, who answers the user about every project) asks: ${question}`);
+    } catch (e) {
+      this.awaitingReply.delete(s.id);
+      throw e;
+    }
+    return `Asked ${ch.name} in ${this.project(projectId).name}; their answer will come to you here.`;
+  }
+
   /** The end of a character's previous chat, for the next day's (8 lines). */
   private earlierChat(s: Session): string {
-    const prev = this.store.listSessions(s.projectId).filter((x) => x.role === 'chat' && x.character === s.character && x.id !== s.id && x.createdAt <= s.createdAt)
+    const prev = this.store.listSessions(s.projectId).filter((x) => x.role === s.role && x.character === s.character && x.id !== s.id && x.createdAt <= s.createdAt)
       .sort((a, b) => b.createdAt - a.createdAt)[0];
     if (!prev) return '';
     return this.store.listEvents(prev.id).flatMap(({ event: e }) =>
@@ -1212,10 +1264,10 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** What a read-only role runs with: its sandbox, its scratch folder and the guard for its tools. */
-  private readOnly(s: Session, p: Project, cwd: string) {
+  private readOnly(s: Session, p: Project, cwd: string, alsoDeny: string[] = []) {
     const tmpDir = path.join(this.o.home, 'tmp', String(p.id), `ro-${s.id}`);
     fs.mkdirSync(tmpDir, { recursive: true });
-    return { sandbox: readOnlySandbox({ tmpDir, deny: [...new Set([cwd, p.path])] }), env: { TMPDIR: tmpDir }, preCheck: toolGuard() };
+    return { sandbox: readOnlySandbox({ tmpDir, deny: [...new Set([cwd, p.path, ...alsoDeny])] }), env: { TMPDIR: tmpDir }, preCheck: toolGuard() };
   }
 
   /** The ticket's proof folder (every round and role), created so agents can be given it to read. */
@@ -1321,6 +1373,18 @@ export class Team extends EventEmitter implements TeamPort {
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
     const ctx: ToolCtx = { team: this, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null, playbookSeen: this.playbook.seenIds(p.id) };
+    if (s.role === 'chief') {
+      // Spec 2026-12-02: reads every project, writes none; its tools search and read all of them.
+      const folders = this.store.listProjects().map((x) => x.path).filter((d) => fs.existsSync(d));
+      const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
+      return {
+        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers: { crew: crewServer(ctx) },
+        ...this.readOnly(s, p, p.path, folders), additionalDirectories: folders,
+        systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chief', project: p, devs, roster: [],
+          chief: { overview: overview(this.store, this.memory, Date.now()), earlier: this.earlierChat(s) } }),
+        codex: { sandboxMode: 'read-only', writable: [], crew },
+      };
+    }
     const roster = this.roster(p.id).filter((r) => r.name !== s.character || !ticket || r.ticket !== `#${ticket.id} "${ticket.title}"`);
     const run = this.runs.get(p.id);
     const improve = (s.role === 'ideator' || s.role === 'helper') && run
@@ -1591,6 +1655,8 @@ export class Team extends EventEmitter implements TeamPort {
     if (waiting && (e.kind === 'error' || (e.kind === 'turn_done' && e.isError) || Date.now() - waiting.at > 30 * 60_000)) {
       this.awaitingReply.delete(se.sessionId); // no answer is coming: never post a later, unrelated turn
       this.replyText.delete(se.sessionId);
+      const asker = waiting.replyTo != null ? this.store.getSession(se.sessionId)?.character : undefined;
+      if (asker) this.mgr.deliver(waiting.replyTo!, 'Crewroom', `${asker} couldn't answer your question (their chat stopped with an error or took over 30 minutes).`, { wake: true });
     } else if (waiting && e.kind === 'assistant_text') {
       this.replyText.set(se.sessionId, e.text);
     } else if (waiting && e.kind === 'turn_done') {
@@ -1601,12 +1667,15 @@ export class Team extends EventEmitter implements TeamPort {
         // The answer to the user's message: its last words of that turn, in Team chat too (spec §25).
         this.awaitingReply.delete(se.sessionId);
         const s = this.store.getSession(se.sessionId);
-        if (s && text) this.emit('message', this.store.addMessage({ projectId: s.projectId, ticketId: s.ticketId, from: s.character, to: USER, text }));
+        const chief = waiting.replyTo != null ? this.store.getSession(waiting.replyTo)?.character : undefined;
+        if (s && text) this.emit('message', this.store.addMessage({ projectId: s.projectId, ticketId: s.ticketId, from: s.character, to: chief ?? USER, text }));
+        // The chief asked (spec 2026-12-02): the answer goes back to it too.
+        if (s && chief) this.mgr.deliver(waiting.replyTo!, s.character, text || '(answered nothing)', { wake: true });
       }
     }
     if (e.kind === 'turn_done') {
       const s = this.store.getSession(se.sessionId);
-      if (s?.role === 'chat') {
+      if (s?.role === 'chat' || s?.role === 'chief') {
         // Read the chat for memory once it has been quiet for a while (each turn restarts the wait).
         clearTimeout(this.chatTimers.get(s.id));
         this.chatTimers.set(s.id, setTimeout(() => { this.chatTimers.delete(s.id); void this.learnFromChat(s.id); void this.summarizeChat(s.id); }, this.chatQuietMs));
