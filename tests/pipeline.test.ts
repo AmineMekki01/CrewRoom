@@ -684,10 +684,19 @@ describe('the crew learns at merge', () => {
     await c.team.pipeline.closeOut(t.id);
     await c.team.pipeline.closeOut(t.id);
     await vi.waitFor(() => expect(c.team.memory.listNotes({ projectId: c.projectId })).toHaveLength(1));
-    expect(c.complete).toHaveBeenCalledTimes(1);
-    expect(c.complete.mock.calls[0][0]).toContain('Please keep it to one file.');
+    const notes = c.complete.mock.calls.filter(([p]) => !p.startsWith('Summarize'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0][0]).toContain('Please keep it to one file.');
     expect(c.team.memory.listNotes({ projectId: c.projectId })[0].ticketId).toBe(t.id);
     expect(c.store.openInbox(c.projectId).map((i) => [i.kind, i.text])).toContainEqual(['memory', `The crew learned 1 thing from #${t.id}: Ticket a`]);
+  });
+
+  test('a PR merged on GitHub gets its summary for the chief', async () => {
+    const c = await ghCrew();
+    const t = await c.done();
+    c.complete.mockImplementation(async (p: string) => (p.startsWith('Summarize') ? 'Built ticket a.' : '{"ops":[]}'));
+    await c.team.pipeline.closeOut(t.id);
+    await vi.waitFor(() => expect(c.team.memory.getSummary(c.projectId, 'ticket', String(t.id))?.text).toBe('Built ticket a.'));
   });
 
   test('learning failing never affects the merge', async () => {
@@ -856,7 +865,7 @@ test('the dev says why, what to check and what was decided: on the PR, on the re
   await c.team.merge(t.id);
   // The note writer sees them as already known, so it doesn't write them a second time.
   await vi.waitFor(() => expect(c.complete).toHaveBeenCalled());
-  expect(c.complete.mock.calls.at(-1)![0]).toContain('Drafts stay in localStorage, not on the server');
+  expect(c.complete.mock.calls.filter(([p]) => !p.startsWith('Summarize')).at(-1)![0]).toContain('Drafts stay in localStorage, not on the server');
   expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'project' })).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: 'decision', text: 'Drafts stay in localStorage, not on the server', ticketId: t.id, author: 'Amine' }),
   ]));

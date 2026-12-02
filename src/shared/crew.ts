@@ -1,5 +1,8 @@
 import type { Provider, Role, Session, Ticket } from './types';
 
+/** How the user is named in messages and inbox items. */
+export const USER = 'you';
+
 export type CrewState = 'working' | 'waiting' | 'idle';
 export interface CrewStatus { state: CrewState; doing: string; sessionId: number | null }
 
