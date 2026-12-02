@@ -20,7 +20,7 @@ import type { Complete } from './noteWriter';
 import { Learning } from './learning';
 import { Chats } from './chats';
 import { Guards } from './guards';
-import { USER } from '../shared/crew';
+import { BROADCAST, USER } from '../shared/crew';
 import { SessionSetups, agentCache } from './sessionSetup';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, type DevDone, type Finding, type VerdictInput } from './pipeline';
 import { type TeamPort, type ToolCtx } from './teamTools';
@@ -41,7 +41,6 @@ const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review'
 /** Tickets with a branch whose work isn't merged yet. */
 const OPEN_WORK: Ticket['status'][] = ['in_progress', 'changes_needed', 'blocked', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge'];
 const ACCOUNTS_FULL = /^All (Claude|Codex) accounts are at their cap/;
-const BROADCAST = 'all';
 
 const issueBody = (t: Ticket) =>
   `${t.spec}\n\n## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}\n\n---\nTracked by Crewroom (ticket #${t.id}).`;
