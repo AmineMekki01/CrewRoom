@@ -95,7 +95,7 @@ describe('written by the crew', () => {
   test("a chat's summary is rewritten as it grows, never duplicated", async () => {
     const c = await crew();
     c.complete.mockImplementation(async (p: string) => (p.startsWith('Summarize') ? `sum ${p.length}` : '{"ops":[]}'));
-    const chat = c.team.chatFor(c.projectId, 'Amine');
+    const chat = c.team.chats.chatFor(c.projectId, 'Amine');
     c.store.appendEvent(chat.id, { kind: 'user_text', text: 'how does sync work?' });
     await c.team.learning.summarizeChat(chat.id);
     c.store.appendEvent(chat.id, { kind: 'assistant_text', text: 'It uses CRDTs.' });

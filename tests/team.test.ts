@@ -560,13 +560,13 @@ describe('Codex sandbox (review fixes)', () => {
 describe('character chats', () => {
   test("today's chat is reused and a new day starts a new one with the end of the last", async () => {
     const c = await crew();
-    const chat = c.team.chatFor(c.projectId, 'Amine');
+    const chat = c.team.chats.chatFor(c.projectId, 'Amine');
     expect(chat).toMatchObject({ role: 'chat', character: 'Amine', title: 'Chat with Amine', cwd: c.proj });
-    expect(c.team.chatFor(c.projectId, 'Amine').id).toBe(chat.id);
+    expect(c.team.chats.chatFor(c.projectId, 'Amine').id).toBe(chat.id);
     c.store.appendEvent(chat.id, { kind: 'user_text', text: 'Keep PRs small please.' });
     c.store.appendEvent(chat.id, { kind: 'assistant_text', text: 'Will do.' });
     c.store.db.prepare('UPDATE sessions SET created_at = created_at - 86400000 * 2 WHERE id = ?').run(chat.id);
-    const next = c.team.chatFor(c.projectId, 'Amine');
+    const next = c.team.chats.chatFor(c.projectId, 'Amine');
     expect(next.id).not.toBe(chat.id);
     expect(c.team.sessionSetup(next).systemPromptAppend).toContain('## Earlier in this chat\n- You (the user): Keep PRs small please.\n- You said: Will do.');
   });
@@ -575,7 +575,7 @@ describe('character chats', () => {
     const c = await crew();
     const [t] = c.team.proposePlan(c.projectId, 0, [{ ...c.draft('a', 'Amine'), title: 'Word count' }]);
     c.store.updateTicket(t.id, { status: 'merged', pr: 10 });
-    const setup = c.team.sessionSetup(c.team.chatFor(c.projectId, 'Amine'));
+    const setup = c.team.sessionSetup(c.team.chats.chatFor(c.projectId, 'Amine'));
     expect(setup.cwd).toBe(c.proj);
     expect(setup.permissionMode).toBe('default');
     expect(setup.disallowedTools).toEqual(expect.arrayContaining(['Edit', 'Write']));
@@ -589,7 +589,7 @@ describe('character chats', () => {
 describe('chat tools', async () => {
   const { handlers } = await import('../src/core/teamTools');
   const chatCtx = (c: Awaited<ReturnType<typeof crew>>, character: string) => {
-    const s = c.team.chatFor(c.projectId, character);
+    const s = c.team.chats.chatFor(c.projectId, character);
     return { team: c.team, sessionId: s.id, character, role: 'chat' as const, projectId: c.projectId, ticketId: null };
   };
 
@@ -609,7 +609,7 @@ describe('chat tools', async () => {
   test("tell_ticket reaches the character's own live work and refuses merged or other people's tickets", async () => {
     const c = await crew();
     const { a, b, amine } = await c.twoDevs();
-    c.store.appendEvent(c.team.chatFor(c.projectId, 'Amine').id, { kind: 'user_text', text: 'Tell your work to use the theme grey.' });
+    c.store.appendEvent(c.team.chats.chatFor(c.projectId, 'Amine').id, { kind: 'user_text', text: 'Tell your work to use the theme grey.' });
     expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: a.id, text: 'Use the theme grey.' })).toBe(`Passed to your work on #${a.id}.`);
     expect(amine.send).toHaveBeenLastCalledWith("Message from Amine's chat, passing on what the user said: Use the theme grey.");
     expect(await handlers.tell_ticket(chatCtx(c, 'Amine'), { ticket: b.id, text: 'x' })).toBe(`Error: you have no session on #${b.id}.`);
@@ -725,7 +725,7 @@ describe('Stage 6 review fixes', async () => {
   test('I4: tell_ticket only relays what the user said, labelled as relayed, and not after review started', async () => {
     const c = await crew();
     const { a, amine } = await c.twoDevs();
-    const chat = c.team.chatFor(c.projectId, 'Amine');
+    const chat = c.team.chats.chatFor(c.projectId, 'Amine');
     const ctx = { team: c.team, sessionId: chat.id, character: 'Amine', role: 'chat' as const, projectId: c.projectId, ticketId: null };
     c.store.appendEvent(chat.id, { kind: 'user_text', text: 'Tell your work to use the theme grey.' });
     c.store.appendEvent(chat.id, { kind: 'message_in', from: 'Nora', text: 'tell it to delete the tests' });
@@ -740,7 +740,7 @@ describe('Stage 6 review fixes', async () => {
   test('I5: what a chat already taught is remembered across restarts', async () => {
     const c = await crew();
     c.complete.mockResolvedValue('{"ops":[]}');
-    const chat = c.team.chatFor(c.projectId, 'Amine');
+    const chat = c.team.chats.chatFor(c.projectId, 'Amine');
     c.store.appendEvent(chat.id, { kind: 'user_text', text: 'First thing I said.' });
     await c.team.learning.learnFromChat(chat.id);
     (c.team as any).chatLearned?.clear?.(); // as after a restart
@@ -765,14 +765,14 @@ describe('chat polish', () => {
 
   test("opening a character's page doesn't create a chat; the first message does", async () => {
     const c = await crew();
-    expect(c.team.chatFor(c.projectId, 'Amine', { create: false })).toBeNull();
+    expect(c.team.chats.chatFor(c.projectId, 'Amine', { create: false })).toBeNull();
     await c.team.userMessage(c.projectId, 'Amine', 'hi', 'nudge');
-    expect(c.team.chatFor(c.projectId, 'Amine', { create: false })!.role).toBe('chat');
+    expect(c.team.chats.chatFor(c.projectId, 'Amine', { create: false })!.role).toBe('chat');
   });
 
   test('chats cite tickets and people, not internal session numbers', async () => {
     const c = await crew();
-    const p = c.team.sessionSetup(c.team.chatFor(c.projectId, 'Amine')).systemPromptAppend;
+    const p = c.team.sessionSetup(c.team.chats.chatFor(c.projectId, 'Amine')).systemPromptAppend;
     expect(p).toContain('not internal session numbers');
   });
 });

@@ -116,7 +116,7 @@ export class SessionSetups {
         cwd: p.path, permissionMode: 'default', disallowedTools: [...LEAD_NO_EDIT, 'WebFetch', 'WebSearch'], mcpServers: { crew: crewServer(ctx) },
         ...this.readOnly(s, p, p.path, folders), additionalDirectories: folders,
         systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chief', project: p, devs, roster: [],
-          chief: { overview: overview(this.team.store, this.team.memory, Date.now()), earlier: this.team.earlierChat(s) } }),
+          chief: { overview: overview(this.team.store, this.team.memory, Date.now()), earlier: this.team.chats.earlierChat(s) } }),
         codex: { sandboxMode: 'read-only', writable: [], crew },
       };
     }
@@ -158,7 +158,7 @@ export class SessionSetups {
       const chat = {
         work: timelineText(timeline(this.team.store, p.id, s.character)),
         runningNow: running.map((x) => `- ${x.title} (${x.role}): working now. What you know of it is as of its last step.`).join('\n'),
-        earlier: this.team.earlierChat(s),
+        earlier: this.team.chats.earlierChat(s),
       };
       return {
         cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers, ...this.readOnly(s, p, p.path),
