@@ -188,6 +188,8 @@ export interface PromptInput {
   playbook?: string;
   /** Chats (spec §25): the character's work timeline, what is running now, and the end of the previous chat. */
   chat?: { work: string; runningNow: string; earlier: string };
+  /** The chief (spec 2026-12-02): every project at a glance, and the end of its previous chat. */
+  chief?: { overview: string; earlier: string };
   /** Meetings (spec §26): one line about the meeting, and whether this character hosts it. */
   meeting?: string;
   host?: boolean;
@@ -220,8 +222,12 @@ export function buildSystemPrompt(o: PromptInput): string {
   const parts = [
     o.character.personality.trim(),
     `## Your role\n${roleText(o.role, o.canProve ?? true)}`,
-    `## Project\n${o.project.name} (${o.project.path})`,
+    ...(o.chief ? [] : [`## Project\n${o.project.name} (${o.project.path})`]),
   ];
+  if (o.chief) {
+    parts.push(`## What you know now\n${o.chief.overview}`);
+    if (o.chief.earlier) parts.push(`## Earlier in this chat\n${o.chief.earlier}`);
+  }
   if (o.improve) {
     const i = o.improve;
     parts.push(`## The question\n${i.question}`);
@@ -237,7 +243,7 @@ export function buildSystemPrompt(o: PromptInput): string {
   if (remembered) parts.push(remembered);
   if (o.role === 'lead' && o.hasBrowserTests === false) parts.push(NO_BROWSER_TESTS);
   if (o.role === 'dev' && o.hasBrowserTests) parts.push(WRITE_BROWSER_TESTS);
-  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'designer' || o.role === 'chat' || o.role === 'meeting') parts.push(STYLE);
+  if (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'designer' || o.role === 'chat' || o.role === 'meeting' || o.role === 'chief') parts.push(STYLE);
   if (o.ticket && (o.role === 'dev' || o.role === 'reviewer' || o.role === 'qa' || o.role === 'designer')) parts.push(machine(o.canProve ?? true));
   if (o.meeting) {
     parts.push(`## This meeting\n${o.meeting}`);
