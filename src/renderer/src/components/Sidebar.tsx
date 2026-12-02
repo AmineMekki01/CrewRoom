@@ -48,7 +48,7 @@ export function Sidebar(p: {
       ))}
 
       <div className="nav-label">Crew</div>
-      {p.characters.filter((c) => !c.roles.includes('chief')).map((c) => {
+      {p.characters.filter((c) => c.roles.some((r) => r !== 'chief')).map((c) => {
         const st = p.status[c.name];
         return (
           <button key={c.name} className={`crew-link ${p.view === 'character' && p.characterName === c.name ? 'on' : ''}`} disabled={!p.hasProject}

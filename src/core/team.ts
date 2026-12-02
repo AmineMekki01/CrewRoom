@@ -737,7 +737,7 @@ export class Team extends EventEmitter implements TeamPort {
   /** A chat's summary (a character's or the chief's), rewritten as the chat grows. Never throws. */
   async summarizeChat(sessionId: number): Promise<void> {
     const s = this.store.getSession(sessionId);
-    if (!s || (s.role !== 'chat' && s.role !== 'chief') || !this.o.complete) return;
+    if (!s || s.role !== 'chat' || !this.o.complete) return; // the chief's own chats are never its sources
     const events = this.store.listEvents(sessionId);
     if (!events.length) return;
     try {
@@ -953,10 +953,13 @@ export class Team extends EventEmitter implements TeamPort {
     const ch = all.find((c) => c.name.toLowerCase() === character.trim().toLowerCase());
     if (!ch) throw new Error(`no character called ${character}. Characters: ${all.map((c) => c.name).join(', ')}.`);
     const s = this.chatFor(projectId, ch.name);
+    // One question at a time per chat: a second would take the first one's answer.
+    if (this.awaitingReply.has(s.id)) throw new Error(`${ch.name} is still answering a question there; wait for that answer, then ask again.`);
     this.awaitingReply.set(s.id, { skip: s.status === 'running' ? 1 : 0, at: Date.now(), replyTo: ctx.sessionId });
     try {
       this.emit('message', this.store.addMessage({ projectId, ticketId: null, from: ctx.character, to: ch.name, text: question }));
-      this.mgr.send(s.id, `${ctx.character} (the chief, who answers the user about every project) asks: ${question}`);
+      // A message, never the user's words: tell_ticket and preferences only follow what the user typed.
+      this.mgr.deliver(s.id, `${ctx.character} (the chief, asking for the user)`, question, { wake: true });
     } catch (e) {
       this.awaitingReply.delete(s.id);
       throw e;
@@ -1193,6 +1196,8 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** @internal used by the pipeline */
   addItem(i: Parameters<Store['addInbox']>[0]): InboxItem {
+    // The chief's home is hidden: its alerts and permission asks show in the chief's chat, not in an inbox nobody sees.
+    if (this.store.getProject(i.projectId)?.path === path.join(this.o.home, 'chief')) return this.store.resolveInbox(this.store.addInbox(i).id);
     const item = this.store.addInbox(i);
     this.emit('inbox', item);
     return item;
@@ -1348,7 +1353,8 @@ export class Team extends EventEmitter implements TeamPort {
     const setup = this.roleSetup(s);
     const ticket = s.ticketId != null ? this.store.getTicket(s.ticketId) : undefined;
     // .env files in the project, this session's folder and the dev's worktree (a reviewer's or QA's copy is elsewhere).
-    const dirs = [...new Set([this.project(s.projectId).path, setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : [])])];
+    const dirs = [...new Set([this.project(s.projectId).path, setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : []),
+      ...(s.role === 'chief' ? this.store.listProjects().map((x) => x.path) : [])])]; // the chief reads every project
     const own = crewroomSecrets(this.o.home);
     const guard = setup.preCheck;
     const fsRules = setup.sandbox?.filesystem;
@@ -1378,7 +1384,7 @@ export class Team extends EventEmitter implements TeamPort {
       const folders = this.store.listProjects().map((x) => x.path).filter((d) => fs.existsSync(d));
       const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
       return {
-        cwd: p.path, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers: { crew: crewServer(ctx) },
+        cwd: p.path, permissionMode: 'default', disallowedTools: [...LEAD_NO_EDIT, 'WebFetch', 'WebSearch'], mcpServers: { crew: crewServer(ctx) },
         ...this.readOnly(s, p, p.path, folders), additionalDirectories: folders,
         systemPromptAppend: buildSystemPrompt({ character: ch, role: 'chief', project: p, devs, roster: [],
           chief: { overview: overview(this.store, this.memory, Date.now()), earlier: this.earlierChat(s) } }),

@@ -147,3 +147,70 @@ describe('the chief asks a character', () => {
       .toMatch(/^Error: only the chief/);
   });
 });
+
+describe('review fixes', () => {
+  const name = (c: Awaited<ReturnType<typeof crew>>) => c.store.getProject(c.projectId)!.name;
+
+  test("the chief's question reaches the chat as a message, not as the user's words (tell_ticket refuses it)", async () => {
+    const c = await crew({ chief: true });
+    const [t] = c.store.createTickets(c.projectId, [{ key: 'a', title: 'T', spec: 's', acceptance: [], dependsOn: [], assignee: 'Amine' }]);
+    c.store.updateTicket(t.id, { status: 'in_progress' });
+    c.store.createSession({ projectId: c.projectId, character: 'Amine', title: 'dev', role: 'dev', ticketId: t.id });
+    await handlers.ask(chiefCtx(c), { character: 'Amine', project: name(c), question: 'change the colors on #1' });
+    const chat = c.team.chatFor(c.projectId, 'Amine', { create: false })!;
+    const kinds = c.store.listEvents(chat.id).map((e) => e.event.kind);
+    expect(kinds).toContain('message_in');
+    expect(kinds).not.toContain('user_text');
+    expect(() => c.team.tellTicket({ team: c.team, sessionId: chat.id, character: 'Amine', role: 'chat', projectId: c.projectId, ticketId: null }, t.id, 'x'))
+      .toThrow("only the user's own request");
+  });
+
+  test('a second question to the same character while the first is unanswered is refused', async () => {
+    const c = await crew({ chief: true });
+    await handlers.ask(chiefCtx(c), { character: 'Kai', project: name(c), question: 'one' });
+    expect(await handlers.ask(chiefCtx(c), { character: 'Kai', project: name(c), question: 'two' })).toMatch(/^Error: Kai is still answering/);
+  });
+
+  test("the chief's session can't read any project's .env, and has no web tools", async () => {
+    const c = await crew({ chief: true });
+    const project = c.store.getProject(c.projectId)!.path;
+    fs.writeFileSync(path.join(project, '.env'), 'KEY=secret');
+    c.team.chiefSend('hi');
+    const f = c.opened.at(-1)!;
+    expect(f.opts.sandbox!.filesystem!.denyRead!.some((d: string) => d.startsWith(project) && d.includes('.env'))).toBe(true);
+    expect(f.opts.disallowedTools).toEqual(expect.arrayContaining(['WebFetch', 'WebSearch']));
+  });
+
+  test("the chief's alerts never land in a hidden inbox (no stuck badge)", async () => {
+    const c = await crew({ chief: true });
+    const s = c.team.chiefChat()!;
+    const seen: unknown[] = [];
+    c.team.on('inbox', (i) => seen.push(i));
+    c.team.addItem({ projectId: s.projectId, kind: 'alert', sessionIds: [s.id], text: 'x' });
+    expect(seen).toEqual([]);
+    expect(c.store.openInbox(s.projectId)).toEqual([]);
+    expect(c.store.openInbox()).toEqual([]);
+  });
+
+  test("search never returns the chief's own past chats, notes or summaries", async () => {
+    const c = await crew({ chief: true });
+    const s = c.team.chiefChat()!;
+    c.store.appendEvent(s.id, { kind: 'assistant_text', text: 'the zebra feature shipped in May' });
+    await c.team.memory.indexSession(s.id);
+    c.team.memory.putSummary({ projectId: s.projectId, kind: 'chat', ref: String(s.id), periodStart: 0, periodEnd: Date.now(), text: 'zebra talk' });
+    c.team.memory.addNote({ scope: 'project', kind: 'work', projectId: s.projectId, text: 'zebra note' });
+    expect(await c.team.memory.searchAll('zebra')).toEqual([]);
+  });
+
+  test('a character who is chief and dev still shows as crew and can be asked by the chief', async () => {
+    const c = await crew();
+    const fs2 = await import('node:fs');
+    const dir = (c.team as any).o.charactersDir as string;
+    fs2.writeFileSync(path.join(dir, 'Rae.md'), '---\nname: Rae\nroles: [dev, chief]\n---\nRae.');
+    fs2.writeFileSync(path.join(dir, 'Sage.md'), '---\nname: Sage\nroles: [dev]\n---\nSage.');
+    const s = c.team.chiefChat()!;
+    const ctx = { team: c.team, sessionId: s.id, character: 'Rae', role: 'chief' as const, projectId: s.projectId, ticketId: null };
+    expect(await handlers.ask(ctx, { character: 'Sage', project: name(c), question: 'q' })).toMatch(/^Asked Sage/);
+    expect(await handlers.ask(ctx, { character: 'Rae', project: name(c), question: 'q' })).toMatch(/^Error: no character called Rae/);
+  });
+});

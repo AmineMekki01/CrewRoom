@@ -16,7 +16,8 @@ export const monthRange = (m: string): [number, number] => {
 /** Finished months that have ticket or chat summaries but no month summary yet, per project. */
 export function monthsToRollUp(db: Db, now: number): { projectId: number; ym: string }[] {
   const current = ym(now);
-  const rows = db.prepare("SELECT project_id AS projectId, period_end AS at FROM summaries WHERE kind != 'month' ORDER BY project_id, period_end").all() as { projectId: number; at: number }[];
+  const rows = db.prepare(`SELECT project_id AS projectId, period_end AS at FROM summaries WHERE kind != 'month'
+    AND project_id NOT IN (SELECT id FROM projects WHERE hidden = 1) ORDER BY project_id, period_end`).all() as { projectId: number; at: number }[];
   const done = new Set((db.prepare("SELECT project_id AS projectId, ref FROM summaries WHERE kind = 'month'").all() as { projectId: number; ref: string }[]).map((r) => `${r.projectId}/${r.ref}`));
   const out = new Map<string, { projectId: number; ym: string }>();
   for (const r of rows) {

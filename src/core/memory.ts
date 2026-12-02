@@ -240,8 +240,10 @@ export class Memory {
     const qv = await this.queryVector(query);
     const q = ftsQuery(query);
     const names = new Map((this.db.prepare('SELECT id, name FROM projects').all() as { id: number; name: string }[]).map((r) => [r.id, r.name]));
+    // Never the chief's own home: it must not cite its own earlier answers as sources.
+    const visible = 'NOT IN (SELECT id FROM projects WHERE hidden = 1)';
     // Notes: user and character notes have no project; a project filter keeps only that project's.
-    const noteWhere = `n.superseded_by IS NULL AND n.updated_at BETWEEN @from AND @to AND (@projectId IS NULL OR n.project_id = @projectId)`;
+    const noteWhere = `(n.project_id IS NULL OR n.project_id ${visible}) AND n.superseded_by IS NULL AND n.updated_at BETWEEN @from AND @to AND (@projectId IS NULL OR n.project_id = @projectId)`;
     const kwNotes = q ? (this.db.prepare(`SELECT n.id FROM memory_notes_fts f JOIN memory_notes n ON n.id = f.rowid
       WHERE memory_notes_fts MATCH @q AND ${noteWhere} ORDER BY bm25(memory_notes_fts) LIMIT 50`).all({ ...params, q }) as { id: number }[]).map((r) => r.id) : [];
     const vecNotes = this.nearest(qv, `SELECT n.id, n.embedding FROM memory_notes n WHERE n.embedding IS NOT NULL AND ${noteWhere}`, params);
@@ -250,7 +252,7 @@ export class Memory {
       return { kind: 'note', id, projectId: n.projectId, projectName: n.projectId == null ? null : names.get(n.projectId) ?? null, at: n.updatedAt,
         sessionId: null, ticketId: n.ticketId, character: n.character, text: n.text };
     });
-    const sumWhere = `s.period_end BETWEEN @from AND @to AND (@projectId IS NULL OR s.project_id = @projectId)`;
+    const sumWhere = `s.project_id ${visible} AND s.period_end BETWEEN @from AND @to AND (@projectId IS NULL OR s.project_id = @projectId)`;
     const kwSums = q ? (this.db.prepare(`SELECT s.id FROM summaries_fts f JOIN summaries s ON s.id = f.rowid
       WHERE summaries_fts MATCH @q AND ${sumWhere} ORDER BY bm25(summaries_fts) LIMIT 50`).all({ ...params, q }) as { id: number }[]).map((r) => r.id) : [];
     const vecSums = this.nearest(qv, `SELECT s.id, s.embedding FROM summaries s WHERE s.embedding IS NOT NULL AND ${sumWhere}`, params);
@@ -261,7 +263,7 @@ export class Memory {
         sessionId: r.kind === 'chat' ? Number(r.ref) : null, ticketId: r.kind === 'ticket' ? Number(r.ref) : null, character: null,
         text: r.kind === 'month' ? `${r.ref}: ${r.text}` : r.text };
     });
-    const chunkWhere = `c.at BETWEEN @from AND @to AND (@projectId IS NULL OR c.project_id = @projectId)`;
+    const chunkWhere = `c.project_id ${visible} AND c.at BETWEEN @from AND @to AND (@projectId IS NULL OR c.project_id = @projectId)`;
     const kwChunks = q ? (this.db.prepare(`SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid
       WHERE chunks_fts MATCH @q AND ${chunkWhere} ORDER BY bm25(chunks_fts) LIMIT 50`).all({ ...params, q }) as { id: number }[]).map((r) => r.id) : [];
     const vecChunks = this.nearest(qv, `SELECT c.id, c.embedding FROM chunks c WHERE c.embedding IS NOT NULL AND ${chunkWhere}`, params);
