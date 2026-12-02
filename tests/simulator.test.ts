@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { IosRunner } from '../src/core/simulator';
+import { IosRunner } from '../src/core/workspace/simulator';
 
 const ready = { maestro: '/bin/maestro', ios: { ready: true, developerDir: '/X/Developer', simulator: { name: 'iPhone 17 Pro', udid: 'U1' }, missing: [] }, android: { ready: false, device: null, missing: [] } };
 
@@ -108,7 +108,7 @@ describe('the phone tools for QA', () => {
   };
   const qaOn = async (o: { needsNative: boolean; testing: 'web' | 'ios' }) => {
     const { crew } = await import('./harness');
-    const { toolNamesFor, handlers } = await import('../src/core/teamTools');
+    const { toolNamesFor, handlers } = await import('../src/core/crew/teamTools');
     const f = fakeIos();
     const c = await crew({ ios: f.ios as any });
     fs.writeFileSync(path.join(c.proj, 'package.json'), JSON.stringify({ dependencies: { expo: '^51.0.0' } }));
@@ -155,7 +155,7 @@ test("QA's verdict frees the simulator for the next ticket", async () => {
 });
 
 describe('flows QA writes are checked step by step (review fixes)', () => {
-  const steps = async () => (await import('../src/core/simulator')).cleanFlow;
+  const steps = async () => (await import('../src/core/workspace/simulator')).cleanFlow;
   const bad = [
     '- runFlow: { file: /Users/me/evil.yaml }',
     '- runFlow:\n    file: /abs/evil.yaml',

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { NOTIFY_GROUPS, shouldNotify } from '../src/shared/notify';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
 
 test('by default you hear about what needs you; learned notes and playbook changes never notify', () => {
   expect(NOTIFY_GROUPS.map((g) => g.id)).toEqual(['asks', 'merge', 'plans', 'problems', 'meetings']);

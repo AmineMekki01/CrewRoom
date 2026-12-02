@@ -279,7 +279,6 @@ export interface SwarmApi {
   listModels(): Promise<Record<Provider, ModelChoice[]>>;
   /** Claude accounts with their latest usage (spec §23). */
   listAccounts(): Promise<(Account & { usage: Usage | null; notice?: string | null })[]>;
-  /** Adds an account and opens a terminal tab running `claude` in its own config folder, to log in once. */
   /** OpenCode: a terminal tab to sign the agents' OpenCode in. Claude Code and Codex: the browser sign-in (see signIn). */
   addAccount(provider?: Provider, o?: { sso?: boolean; email?: string; terminal?: boolean }): Promise<{ account: Account; ptyId?: string; title?: string }>;
   /** The tool's own browser sign-in for one of Crewroom's accounts, in its own folder; progress through onSignIn. */
@@ -369,9 +368,9 @@ export type ClaudeAccount = { email?: string; subscriptionType?: string } | { er
 export type NoteScope = 'project' | 'character' | 'user';
 export type NoteKind = 'work' | 'fix' | 'decision' | 'convention' | 'preference' | 'lesson';
 
-/** A memory note (spec §22): one fact, where it came from, and whether a newer note replaced it. */
 /** How a note was made: written by Crewroom after the work, saved by an agent, decided in a meeting, or added by you. */
 export type NoteOrigin = 'auto' | 'agent' | 'meeting' | 'you';
+/** A memory note (spec §22): one fact, where it came from, and whether a newer note replaced it. */
 export interface MemoryNote {
   id: number; projectId: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
   sources: number[]; ticketId: number | null; supersededBy: number | null; createdAt: number; updatedAt: number;

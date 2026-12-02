@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { migrations, openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
+import { migrations, openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
 
 const mem = () => new Store(openDb(':memory:'));
 

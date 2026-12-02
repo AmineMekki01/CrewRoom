@@ -1,5 +1,5 @@
 import { crew } from './harness';
-import { StuckWatch, REPEAT_LIMIT, CALL_LIMIT, CHECK_CALL_LIMIT } from '../src/core/stuck';
+import { StuckWatch, REPEAT_LIMIT, CALL_LIMIT, CHECK_CALL_LIMIT } from '../src/core/guards/stuck';
 
 describe('StuckWatch', () => {
   test('the same call with the same input 5 times in a row looks stuck; a different call in between resets it', () => {

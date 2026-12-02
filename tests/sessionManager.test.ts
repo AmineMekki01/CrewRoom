@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { vi } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { SessionManager } from '../src/core/sessionManager';
-import type { ClaudeSessionOpts } from '../src/core/claudeSession';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { SessionManager } from '../src/core/agents/sessionManager';
+import type { ClaudeSessionOpts } from '../src/core/agents/claudeSession';
 
 function setup() {
   const chars = fs.mkdtempSync(path.join(os.tmpdir(), 'chars-'));

@@ -2,27 +2,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { crew } from './harness';
-import { handlers, toolNamesFor, type ToolCtx } from '../src/core/teamTools';
+import { handlers, toolNamesFor, type ToolCtx } from '../src/core/crew/teamTools';
 
 const chiefCtx = (c: Awaited<ReturnType<typeof crew>>): ToolCtx => {
-  const s = c.team.chiefChat()!;
+  const s = c.team.chats.chiefChat()!;
   return { team: c.team, sessionId: s.id, character: 'Sage', role: 'chief', projectId: s.projectId, ticketId: null };
 };
 
 describe('the chief', () => {
   test('no chief: chiefChat is null; with one: a chief session in the hidden home project', async () => {
-    expect((await crew()).team.chiefChat()).toBeNull();
+    expect((await crew()).team.chats.chiefChat()).toBeNull();
     const c = await crew({ chief: true });
-    const s = c.team.chiefChat()!;
+    const s = c.team.chats.chiefChat()!;
     expect(s).toMatchObject({ role: 'chief', character: 'Sage', cwd: path.join(c.home, 'chief') });
-    expect(c.team.chiefChat()!.id).toBe(s.id);
+    expect(c.team.chats.chiefChat()!.id).toBe(s.id);
     expect(c.store.listProjects().map((p) => p.id)).not.toContain(s.projectId);
-    expect(c.team.chiefChat({ create: false })!.id).toBe(s.id);
+    expect(c.team.chats.chiefChat({ create: false })!.id).toBe(s.id);
   });
 
   test('its session reads every project folder, writes none, and knows the overview and how to answer', async () => {
     const c = await crew({ chief: true });
-    c.team.chiefSend('What is going on?');
+    c.team.chats.chiefSend('What is going on?');
     const f = c.opened.at(-1)!;
     const project = c.store.getProject(c.projectId)!.path;
     expect(f.opts.cwd).toBe(path.join(c.home, 'chief'));
@@ -37,11 +37,11 @@ describe('the chief', () => {
 
   test('the next day it starts a new chat that knows the end of yesterday', async () => {
     const c = await crew({ chief: true });
-    const y = c.team.chiefChat()!;
+    const y = c.team.chats.chiefChat()!;
     c.store.appendEvent(y.id, { kind: 'user_text', text: 'remind me about the export bug' });
     c.store.db.prepare('UPDATE sessions SET created_at = ? WHERE id = ?').run(Date.now() - 86_400_000, y.id);
-    c.team.chiefSend('morning');
-    expect(c.team.chiefChat()!.id).not.toBe(y.id);
+    c.team.chats.chiefSend('morning');
+    expect(c.team.chats.chiefChat()!.id).not.toBe(y.id);
     expect(c.opened.at(-1)!.opts.systemPromptAppend).toContain('remind me about the export bug');
   });
 
@@ -102,7 +102,7 @@ describe('the chief', () => {
 
   test("the chief's home folder is made at startup", async () => {
     const c = await crew({ chief: true });
-    c.team.chiefChat();
+    c.team.chats.chiefChat();
     expect(fs.existsSync(path.join(c.home, 'chief'))).toBe(true);
   });
 });
@@ -114,7 +114,7 @@ describe('the chief asks a character', () => {
     const name = c.store.getProject(c.projectId)!.name;
     const out = await handlers.ask(ctx, { character: 'kai', project: name, question: 'why stuck on #38?' });
     expect(out).toBe(`Asked Kai in ${name}; their answer will come to you here.`);
-    const kaiChat = c.team.chatFor(c.projectId, 'Kai', { create: false })!;
+    const kaiChat = c.team.chats.chatFor(c.projectId, 'Kai', { create: false })!;
     expect(kaiChat).toBeTruthy();
     const chief = c.opened.find((f) => f.opts.systemPromptAppend.startsWith('Sage knows'));
     // The chief's session was not started by the test, so the answer is delivered to it (waking it).
@@ -157,7 +157,7 @@ describe('review fixes', () => {
     c.store.updateTicket(t.id, { status: 'in_progress' });
     c.store.createSession({ projectId: c.projectId, character: 'Amine', title: 'dev', role: 'dev', ticketId: t.id });
     await handlers.ask(chiefCtx(c), { character: 'Amine', project: name(c), question: 'change the colors on #1' });
-    const chat = c.team.chatFor(c.projectId, 'Amine', { create: false })!;
+    const chat = c.team.chats.chatFor(c.projectId, 'Amine', { create: false })!;
     const kinds = c.store.listEvents(chat.id).map((e) => e.event.kind);
     expect(kinds).toContain('message_in');
     expect(kinds).not.toContain('user_text');
@@ -175,7 +175,7 @@ describe('review fixes', () => {
     const c = await crew({ chief: true });
     const project = c.store.getProject(c.projectId)!.path;
     fs.writeFileSync(path.join(project, '.env'), 'KEY=secret');
-    c.team.chiefSend('hi');
+    c.team.chats.chiefSend('hi');
     const f = c.opened.at(-1)!;
     expect(f.opts.sandbox!.filesystem!.denyRead!.some((d: string) => d.startsWith(project) && d.includes('.env'))).toBe(true);
     expect(f.opts.disallowedTools).toEqual(expect.arrayContaining(['WebFetch', 'WebSearch']));
@@ -183,7 +183,7 @@ describe('review fixes', () => {
 
   test("the chief's alerts never land in a hidden inbox (no stuck badge)", async () => {
     const c = await crew({ chief: true });
-    const s = c.team.chiefChat()!;
+    const s = c.team.chats.chiefChat()!;
     const seen: unknown[] = [];
     c.team.on('inbox', (i) => seen.push(i));
     c.team.addItem({ projectId: s.projectId, kind: 'alert', sessionIds: [s.id], text: 'x' });
@@ -194,7 +194,7 @@ describe('review fixes', () => {
 
   test("search never returns the chief's own past chats, notes or summaries", async () => {
     const c = await crew({ chief: true });
-    const s = c.team.chiefChat()!;
+    const s = c.team.chats.chiefChat()!;
     c.store.appendEvent(s.id, { kind: 'assistant_text', text: 'the zebra feature shipped in May' });
     await c.team.memory.indexSession(s.id);
     c.team.memory.putSummary({ projectId: s.projectId, kind: 'chat', ref: String(s.id), periodStart: 0, periodEnd: Date.now(), text: 'zebra talk' });
@@ -208,7 +208,7 @@ describe('review fixes', () => {
     const dir = (c.team as any).o.charactersDir as string;
     fs2.writeFileSync(path.join(dir, 'Rae.md'), '---\nname: Rae\nroles: [dev, chief]\n---\nRae.');
     fs2.writeFileSync(path.join(dir, 'Sage.md'), '---\nname: Sage\nroles: [dev]\n---\nSage.');
-    const s = c.team.chiefChat()!;
+    const s = c.team.chats.chiefChat()!;
     const ctx = { team: c.team, sessionId: s.id, character: 'Rae', role: 'chief' as const, projectId: s.projectId, ticketId: null };
     expect(await handlers.ask(ctx, { character: 'Sage', project: name(c), question: 'q' })).toMatch(/^Asked Sage/);
     expect(await handlers.ask(ctx, { character: 'Rae', project: name(c), question: 'q' })).toMatch(/^Error: no character called Rae/);

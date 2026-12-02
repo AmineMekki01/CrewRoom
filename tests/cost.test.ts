@@ -1,5 +1,5 @@
 import { crew } from './harness';
-import { addTurns } from '../src/core/cost';
+import { addTurns } from '../src/core/crew/cost';
 
 const turn = (ts: number, costUsd: number, inputTokens = 0, outputTokens = 0) => ({ ts, costUsd, inputTokens, outputTokens });
 

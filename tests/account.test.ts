@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { claudeAccount } from '../src/core/account';
+import { claudeAccount } from '../src/core/accounts/terminalLogin';
 
 test('claudeAccount reads account info without sending a prompt, then closes', async () => {
   let prompted = false;

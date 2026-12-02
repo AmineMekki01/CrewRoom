@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { TicketSpend } from '../../shared/types';
-import type { Character, CharacterError, GitState, InboxItem, Message, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, Meeting } from '../../shared/types';
+import type { Character, CharacterError, PermissionRequest, Project, Proposal, Session } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar, type Place } from './components/Sidebar';
 import { ChiefView } from './components/ChiefView';
@@ -25,6 +24,7 @@ import { TeamChat } from './components/TeamChat';
 import { Inbox } from './components/Inbox';
 import { ProposalView } from './components/ProposalView';
 import { useTheme } from './theme';
+import { useProjectData, useSessionEvents } from './projectData';
 import './styles.css';
 
 export type View = 'chief' | 'board' | 'plan' | 'new-session' | 'session' | 'proposal' | 'memory' | 'settings' | 'character' | 'meeting' | 'new-meeting' | 'crew' | 'activity' | 'meetings';
@@ -37,13 +37,11 @@ export function App() {
   const [projectId, setProjectId] = useState<number | null>(null);
   const [characters, setCharacters] = useState<Character[]>([]);
   const [characterErrors, setCharacterErrors] = useState<CharacterError[]>([]);
-  const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionId, setSessionId] = useState<number | null>(null);
-  const [events, setEvents] = useState<StoredEvent[]>([]);
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
-  const [tickets, setTickets] = useState<Ticket[]>([]);
   const [ticketId, setTicketId] = useState<number | null>(null);
-  const [git, setGit] = useState<GitState | null>(null);
+  const { sessions, setSessions, tickets, git, refreshGit, messages, inbox, proposals, costs, meetings, overlaps } = useProjectData(projectId);
+  const events = useSessionEvents(sessionId);
   const [view, setView] = useState<View>('board');
   const [focusEventId, setFocusEventId] = useState<number | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
@@ -82,26 +80,8 @@ export function App() {
   const toggleTerminal = () => setTerminalOpen((o) => { localStorage.setItem('crewroom.terminalOpen', o ? '0' : '1'); return !o; });
   const [characterName, setCharacterName] = useState<string | null>(null);
   const [meetingId, setMeetingId] = useState<number | null>(null);
-  const [meetings, setMeetings] = useState<Meeting[]>([]);
-  useEffect(() => {
-    if (!projectId) { setMeetings([]); return; }
-    swarm.listMeetings(projectId).then(setMeetings);
-    return swarm.onMeeting((m) => { if (m.projectId === projectId) setMeetings((l) => [m, ...l.filter((x) => x.id !== m.id)].sort((a, b) => b.id - a.id)); });
-  }, [projectId]);
-  const [overlaps, setOverlaps] = useState<{ ticketId: number; with: number; files: string[] }[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [inbox, setInbox] = useState<InboxItem[]>([]);
-  // What each ticket cost so far: read again whenever a ticket changes (a hand-in, a verdict, a merge).
-  const [costs, setCosts] = useState<Record<number, TicketSpend>>({});
-  useEffect(() => {
-    if (projectId == null) return;
-    let live = true;
-    swarm.ticketCosts(projectId).then((c) => { if (live) setCosts(c); }).catch((e) => console.error('ticket costs:', e));
-    return () => { live = false; };
-  }, [projectId, tickets]);
-  const [proposals, setProposals] = useState<Proposal[]>([]);
   const [takeOvers, setTakeOvers] = useState<TakeOver[]>([]);
   const [openTarget, setOpenTarget] = useState<{ projectId: number; ticketId: number | null; sessionId: number | null } | null>(null);
   const { choice: themeChoice, theme, set: setTheme } = useTheme();
@@ -137,62 +117,7 @@ export function App() {
     return () => { offs.forEach((f) => f()); window.removeEventListener('focus', reloadCharacters); };
   }, [reloadCharacters]);
 
-  useEffect(() => {
-    setTickets([]);
-    setGit(null);
-    setMessages([]);
-    setInbox([]);
-    setProposals([]);
-    if (projectId == null) return;
-    swarm.listProposals(projectId).then(setProposals);
-    swarm.listSessions(projectId).then(setSessions);
-    swarm.listMessages(projectId).then(setMessages);
-    swarm.inbox(projectId).then(setInbox);
-    swarm.listTickets(projectId).then(setTickets);
-    swarm.projectGit(projectId).then(setGit);
-    const offs = [
-      swarm.onSession((s) => {
-        if (s.projectId !== projectId) return;
-        setSessions((list) => [s, ...list.filter((x) => x.id !== s.id)].sort((a, b) => b.updatedAt - a.updatedAt));
-      }),
-      swarm.onTicket((t) => {
-        if (t.projectId !== projectId) return;
-        setTickets((list) => [...list.filter((x) => x.id !== t.id), t].sort((a, b) => a.id - b.id));
-      }),
-      swarm.onTicketDeleted((id) => setTickets((list) => list.filter((x) => x.id !== id))),
-      swarm.onMessage((m) => {
-        if (m.projectId === projectId) setMessages((list) => [...list.filter((x) => x.id !== m.id), m]);
-      }),
-      swarm.onProposal((p) => {
-        if (p.projectId !== projectId) return;
-        setProposals((list) => (p.status === 'open' ? [...list.filter((x) => x.id !== p.id), p] : list.filter((x) => x.id !== p.id)));
-      }),
-      swarm.onInbox((i) => {
-        if (i.projectId !== projectId) return;
-        setInbox((list) => (i.resolvedAt ? list.filter((x) => x.id !== i.id) : [i, ...list.filter((x) => x.id !== i.id)]));
-      }),
-    ];
-    return () => offs.forEach((f) => f());
-  }, [projectId]);
 
-  useEffect(() => {
-    setEvents([]);
-    if (sessionId == null) return;
-    let buffered: StoredEvent[] = [];
-    let loaded = false;
-    const off = swarm.onEvent((e) => {
-      if (e.sessionId !== sessionId) return;
-      if (loaded) setEvents((list) => [...list, e]);
-      else buffered.push(e);
-    });
-    swarm.listEvents(sessionId).then((list) => {
-      const last = list.at(-1)?.id ?? 0;
-      setEvents([...list, ...buffered.filter((e) => e.id > last)]);
-      loaded = true;
-      buffered = [];
-    });
-    return off;
-  }, [sessionId]);
 
   // A clicked notification or inbox item: go to its project, then its session or ticket.
   useEffect(() => {
@@ -235,11 +160,6 @@ export function App() {
     const chat = await attempt(() => swarm.characterChat(project.id, name, false));
     if (chat) { setSessions((list) => (list.some((s) => s.id === chat.id) ? list : [chat, ...list])); setSessionId(chat.id); }
   };
-  useEffect(() => {
-    if (!projectId) return;
-    const t = setTimeout(() => swarm.overlaps(projectId).then(setOverlaps).catch(() => setOverlaps([])), 500);
-    return () => clearTimeout(t);
-  }, [projectId, tickets]);
 
   /** The chief (spec 2026-12-02): today's chat, outside any project. */
   const [chiefSession, setChiefSession] = useState<Session | null>(null);
@@ -315,7 +235,7 @@ export function App() {
   const setupGit = async () => {
     const r = await attempt(() => swarm.setupProject(projectId!));
     if (r?.hookNote) setError(r.hookNote);
-    swarm.projectGit(projectId!).then(setGit);
+    refreshGit();
   };
 
   let body;

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { timeline, timelineText } from '../src/core/timeline';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { timeline, timelineText } from '../src/core/crew/timeline';
 
 test("timeline lists a character's tickets newest first with role, status, PR and result", async () => {
   const store = new Store(openDb(':memory:'));

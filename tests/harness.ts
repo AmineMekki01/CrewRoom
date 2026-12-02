@@ -3,16 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { vi } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { SessionManager } from '../src/core/sessionManager';
-import { Team } from '../src/core/team';
-import type { ClaudeSessionOpts } from '../src/core/claudeSession';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { SessionManager } from '../src/core/agents/sessionManager';
+import { Team } from '../src/core/crew/team';
+import type { ClaudeSessionOpts } from '../src/core/agents/claudeSession';
 import type { TicketDraft } from '../src/shared/types';
-import type { GitHub, PrState } from '../src/core/github';
-import { AppRunner } from '../src/core/apps';
-import { Accounts } from '../src/core/accounts';
-import { CrewMcpHttp } from '../src/core/crewMcpHttp';
+import type { GitHub, PrState } from '../src/core/workspace/github';
+import { AppRunner } from '../src/core/workspace/apps';
+import { Accounts } from '../src/core/accounts/accounts';
+import { CrewMcpHttp } from '../src/core/crew/crewMcpHttp';
 
 /** A recording GitHub. repo null = a project without a GitHub remote. */
 export function fakeGitHub(o: { repo?: string | null } = {}) {
@@ -52,9 +52,9 @@ export interface Fake { opts: ClaudeSessionOpts; send: ReturnType<typeof vi.fn>;
 /** Who a fake session is, from the personality line every prompt starts with. */
 const WHO: Record<string, string> = { 'Lea plans': 'Lea', 'Amine builds': 'Amine', 'Nora builds': 'Nora', 'Kai tests': 'Kai', 'Maya designs': 'Maya', 'Sage knows': 'Sage' };
 export async function crew(o: {
-  github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/browser').Browser | null; codexCharacter?: boolean;
-  ios?: import('../src/core/simulator').IosRunner;
-  npm?: import('../src/core/deps').FetchJson;
+  github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/workspace/browser').Browser | null; codexCharacter?: boolean;
+  ios?: import('../src/core/workspace/simulator').IosRunner;
+  npm?: import('../src/core/safety/deps').FetchJson;
   /** Adds Maya, a designer. */
   designer?: boolean;
   /** Adds Sage, the chief (knows every project). */
@@ -82,9 +82,9 @@ export async function crew(o: {
   if (o.designer) fs.writeFileSync(path.join(chars, 'Maya.md'), '---\nname: Maya\nroles: [designer]\n---\nMaya designs the product.');
   if (o.codexCharacter) fs.writeFileSync(path.join(chars, 'Lina.md'), '---\nname: Lina\ntool: codex\nroles: [dev, lead]\n---\nLina is quick.');
   /** Codex sessions opened (a fake: no Codex runs in tests). */
-  const codexOpened: { opts: import('../src/core/codexSession').CodexSessionOpts; send: any; interrupt: any; close: any }[] = [];
+  const codexOpened: { opts: import('../src/core/agents/codexSession').CodexSessionOpts; send: any; interrupt: any; close: any }[] = [];
   /** OpenCode sessions opened (a fake). */
-  const opencodeOpened: { opts: import('../src/core/opencodeSession').OpencodeSessionOpts; send: any; interrupt: any; close: any }[] = [];
+  const opencodeOpened: { opts: import('../src/core/agents/opencodeSession').OpencodeSessionOpts; send: any; interrupt: any; close: any }[] = [];
   const crewMcp = new CrewMcpHttp();
   const store = new Store(openDb(':memory:'));
   /** Usage per account config dir (null = the terminal login); unknown = empty. */

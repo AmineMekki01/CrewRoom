@@ -1,4 +1,4 @@
-import { ghCli, numberFromUrl, type Exec } from '../src/core/github';
+import { ghCli, numberFromUrl, type Exec } from '../src/core/workspace/github';
 
 function fake(out: (cmd: string, args: string[]) => string | Error = () => '') {
   const calls: { cmd: string; args: string[]; cwd: string }[] = [];
@@ -57,7 +57,7 @@ test('numberFromUrl reads the last path segment', () => {
 });
 
 test('a hung command is killed after the time limit', async () => {
-  const { makeExec } = await import('../src/core/github');
+  const { makeExec } = await import('../src/core/workspace/github');
   const t0 = Date.now();
   await expect(makeExec(300)('sleep', ['5'], '/tmp')).rejects.toThrow(/took too long/);
   expect(Date.now() - t0).toBeLessThan(3000);

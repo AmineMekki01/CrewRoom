@@ -76,7 +76,7 @@ describe('step 1: "Always for this project"', () => {
   });
 
   test('a rule never covers secrets', async () => {
-    const { ruleFor } = await import('../src/core/rules');
+    const { ruleFor } = await import('../src/core/safety/rules');
     expect(ruleFor('Read', { file_path: path.join(os.homedir(), '.ssh/id_ed25519') })).toBeNull();
     expect(ruleFor('Read', { file_path: '/Volumes/backup/home/.aws/credentials' })).toBeNull();
     expect(ruleFor('Read', { file_path: '/Users/me/app/.env' })).toBeNull();
@@ -157,7 +157,7 @@ describe('step 3: how much agents ask, per project', () => {
 
 describe('review fixes', () => {
   test('C1: a folder rule covers only that folder (no .., no links out), and broad folders never become rules', async () => {
-    const { ruleFor, covers } = await import('../src/core/rules');
+    const { ruleFor, covers } = await import('../src/core/safety/rules');
     const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rule-')));
     fs.mkdirSync(path.join(base, 'designs'));
     fs.mkdirSync(path.join(base, 'other'));
@@ -173,7 +173,7 @@ describe('review fixes', () => {
   });
 
   test('C2: logins of Crewroom and the agent tools, shell history and browser data count as secrets', async () => {
-    const { isSecretPath } = await import('../src/core/secrets');
+    const { isSecretPath } = await import('../src/core/safety/secrets');
     for (const p of ['.codex/auth.json', '.claude/.credentials.json', '.config/opencode/x', '.local/share/opencode/auth.json', '.zsh_history',
       'Library/Application Support/Google/Chrome/Default/Cookies', 'Library/Cookies/Cookies.binarycookies']) {
       expect(isSecretPath(path.join(os.homedir(), p))).toBe(true);

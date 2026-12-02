@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
-import { openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { Memory } from '../src/core/memory';
-import { monthsToRollUp, ym } from '../src/core/summaries';
+import { openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { Memory } from '../src/core/memory/memory';
+import { monthsToRollUp, ym } from '../src/core/memory/summaries';
 import { crew } from './harness';
 
 function setup() {
@@ -59,8 +59,8 @@ describe('written by the crew', () => {
     c.complete.mockImplementation(async (p: string) => (p.startsWith('Summarize') ? 'Built the export screen.' : '{"ops":[]}'));
     const t = mk(c, 'Export', 'Export notes');
     c.store.updateTicket(t.id, { status: 'merged' });
-    await c.team.summarizeTicket(t.id);
-    await c.team.summarizeTicket(t.id);
+    await c.team.learning.summarizeTicket(t.id);
+    await c.team.learning.summarizeTicket(t.id);
     expect(summaryCalls(c)).toHaveLength(1);
     expect(summaryCalls(c)[0][0]).toContain('Export notes');
     expect(c.team.memory.getSummary(c.projectId, 'ticket', String(t.id))?.text).toBe('Built the export screen.');
@@ -75,7 +75,7 @@ describe('written by the crew', () => {
     });
     const ids = [1, 2, 3].map((i) => mk(c, `T${i}`, 's').id);
     for (const id of ids.slice(0, 2)) c.store.updateTicket(id, { status: 'merged' });
-    await c.team.backfillSummaries();
+    await c.team.learning.backfillSummaries();
     expect(summaryCalls(c)).toHaveLength(2);
     expect(most).toBe(1);
     expect(c.team.memory.getSummary(c.projectId, 'ticket', String(ids[2]))).toBeUndefined();
@@ -87,7 +87,7 @@ describe('written by the crew', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const t = mk(c, 'X', 's');
     c.store.updateTicket(t.id, { status: 'merged' });
-    await expect(c.team.summarizeTicket(t.id)).resolves.toBeUndefined();
+    await expect(c.team.learning.summarizeTicket(t.id)).resolves.toBeUndefined();
     expect(err).toHaveBeenCalled();
     err.mockRestore();
   });
@@ -95,11 +95,11 @@ describe('written by the crew', () => {
   test("a chat's summary is rewritten as it grows, never duplicated", async () => {
     const c = await crew();
     c.complete.mockImplementation(async (p: string) => (p.startsWith('Summarize') ? `sum ${p.length}` : '{"ops":[]}'));
-    const chat = c.team.chatFor(c.projectId, 'Amine');
+    const chat = c.team.chats.chatFor(c.projectId, 'Amine');
     c.store.appendEvent(chat.id, { kind: 'user_text', text: 'how does sync work?' });
-    await c.team.summarizeChat(chat.id);
+    await c.team.learning.summarizeChat(chat.id);
     c.store.appendEvent(chat.id, { kind: 'assistant_text', text: 'It uses CRDTs.' });
-    await c.team.summarizeChat(chat.id);
+    await c.team.learning.summarizeChat(chat.id);
     expect(c.store.db.prepare("SELECT COUNT(*) AS n FROM summaries WHERE kind = 'chat'").get()).toEqual({ n: 1 });
     expect(summaryCalls(c).at(-1)![0]).toContain('It uses CRDTs.');
   });
@@ -108,10 +108,10 @@ describe('written by the crew', () => {
     const c = await crew();
     c.complete.mockImplementation(async (p: string) => (p.startsWith('Summarize') ? 'November: export shipped.' : '{"ops":[]}'));
     c.team.memory.putSummary({ projectId: c.projectId, kind: 'ticket', ref: '1', periodStart: 0, periodEnd: new Date(2026, 10, 5).getTime(), text: 'Built export' });
-    await c.team.rollUpMonths(new Date(2026, 11, 2).getTime());
+    await c.team.learning.rollUpMonths(new Date(2026, 11, 2).getTime());
     expect(summaryCalls(c)[0][0]).toContain('Built export');
     expect(c.team.memory.getSummary(c.projectId, 'month', '2026-11')?.text).toBe('November: export shipped.');
-    await c.team.rollUpMonths(new Date(2026, 11, 2).getTime());
+    await c.team.learning.rollUpMonths(new Date(2026, 11, 2).getTime());
     expect(summaryCalls(c)).toHaveLength(1);
   });
 });

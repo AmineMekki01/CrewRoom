@@ -1,4 +1,4 @@
-import { AsyncQueue } from '../src/core/asyncQueue';
+import { AsyncQueue } from '../src/core/agents/asyncQueue';
 
 async function drain<T>(q: AsyncIterable<T>): Promise<T[]> {
   const out: T[] = [];

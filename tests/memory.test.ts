@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { migrations, openDb } from '../src/core/db';
-import { Store } from '../src/core/store';
-import { Memory, ftsQuery } from '../src/core/memory';
+import { migrations, openDb } from '../src/core/data/db';
+import { Store } from '../src/core/data/store';
+import { Memory, ftsQuery } from '../src/core/memory/memory';
 import { fakeEmbedder } from './harness';
 
 function setup() {
