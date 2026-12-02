@@ -12,7 +12,6 @@ const TERM_THEME = {
 
 const HEIGHT_KEY = 'crewroom.terminalHeight';
 
-/** An agent session you took over: its Claude session runs in a terminal tab until you hand back. */
 /** A terminal tab: a taken-over session, or a login for a new account. */
 export interface TakeOver { sessionId?: number; accountId?: number; ptyId: string; title: string }
 

@@ -131,7 +131,6 @@ export class SessionManager extends EventEmitter {
     return this.opts.accounts;
   }
 
-  /** Sends to the live session, opening it if needed; parks the text when no account has room. */
   /** A session is no longer waiting for an account (closed, stopped, taken over, removed): drop its queue. */
   private unparkSession(sessionId: number, projectId?: number): void {
     if (!this.parked.delete(sessionId)) return;
@@ -235,6 +234,7 @@ export class SessionManager extends EventEmitter {
     return this.store.getSession(s.id)!;
   }
 
+  /** Sends to the live session, opening it if needed; parks the text when no account has room. */
   send(sessionId: number, text: string): void {
     if (this.takenOver.has(sessionId)) throw new Error('You took over this session in the terminal. Hand back first.');
     this.stopping.delete(sessionId);
