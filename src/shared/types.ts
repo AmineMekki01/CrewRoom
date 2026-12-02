@@ -382,6 +382,9 @@ export interface NoteInput {
 /** A piece of a session's history: events firstEvent..lastEvent. */
 export interface HistoryHit { chunkId: number; sessionId: number; character: string; firstEvent: number; lastEvent: number; text: string }
 export interface RecallResult { notes: MemoryNote[]; history: HistoryHit[] }
+/** A summary (spec 2026-12-02): of a merged ticket (ref = ticket id), a chat (ref = session id) or a month (ref = YYYY-MM). */
+export type SummaryKind = 'ticket' | 'chat' | 'month';
+export interface Summary { id: number; projectId: number; kind: SummaryKind; ref: string; periodStart: number; periodEnd: number; text: string }
 /** A search hit for the chief: anything, in any project, with where and when it is from. */
 export interface ChiefHit {
   kind: 'note' | 'summary' | 'history'; id: number; projectId: number | null; projectName: string | null; at: number;

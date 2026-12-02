@@ -673,7 +673,7 @@ test('a quiet chat teaches the crew, only once per part', async () => {
   expect(c.complete.mock.calls[0][0]).toContain('A conversation with the user');
   const chat = c.store.listSessions(c.projectId).find((s) => s.role === 'chat')!;
   expect(await c.team.learnFromChat(chat.id)).toEqual([]);
-  expect(c.complete).toHaveBeenCalledTimes(1);
+  expect(c.complete.mock.calls.filter(([p]) => !p.startsWith('Summarize'))).toHaveLength(1); // the chat's summary is its own call
   expect(c.store.openInbox(c.projectId).some((i) => i.kind === 'memory' && i.text === 'The crew learned 1 thing from your chat with Amine')).toBe(true);
 });
 

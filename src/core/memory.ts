@@ -1,6 +1,6 @@
 import type { Db } from './db';
 import type { Embedder } from './embedder';
-import type { ChiefHit, HistoryHit, MemoryNote, NoteInput, NoteKind, NoteOrigin, NoteScope, RecallResult, StoredEvent } from '../shared/types';
+import type { ChiefHit, HistoryHit, Summary, SummaryKind, MemoryNote, NoteInput, NoteKind, NoteOrigin, NoteScope, RecallResult, StoredEvent } from '../shared/types';
 
 interface NoteRow {
   id: number; project_id: number | null; character: string | null; scope: NoteScope; kind: NoteKind; text: string;
@@ -39,6 +39,7 @@ function fuse(lists: number[][], tie: (id: number) => number): number[] {
 const CHUNK = 2000; // ~500 tokens (spec §10)
 const MAX_LINE = 4000;
 const PAGE = 8000;
+const SUMMARY_COLUMNS = 'id, project_id AS projectId, kind, ref, period_start AS periodStart, period_end AS periodEnd, text';
 
 /** One readable line per event, or null for events that aren't history (usage, permissions, turn ends). */
 export function eventLine(se: StoredEvent, character: string): string | null {
@@ -178,7 +179,7 @@ export class Memory {
 
   private async embedAll(): Promise<number> {
     let done = 0;
-    for (const table of ['memory_notes', 'chunks']) {
+    for (const table of ['memory_notes', 'summaries', 'chunks']) {
       for (;;) {
         const rows = this.db.prepare(`SELECT id, text FROM ${table} WHERE embedding IS NULL LIMIT ${BATCH}`).all() as { id: number; text: string }[];
         if (!rows.length) break;
@@ -249,6 +250,17 @@ export class Memory {
       return { kind: 'note', id, projectId: n.projectId, projectName: n.projectId == null ? null : names.get(n.projectId) ?? null, at: n.updatedAt,
         sessionId: null, ticketId: n.ticketId, character: n.character, text: n.text };
     });
+    const sumWhere = `s.period_end BETWEEN @from AND @to AND (@projectId IS NULL OR s.project_id = @projectId)`;
+    const kwSums = q ? (this.db.prepare(`SELECT s.id FROM summaries_fts f JOIN summaries s ON s.id = f.rowid
+      WHERE summaries_fts MATCH @q AND ${sumWhere} ORDER BY bm25(summaries_fts) LIMIT 50`).all({ ...params, q }) as { id: number }[]).map((r) => r.id) : [];
+    const vecSums = this.nearest(qv, `SELECT s.id, s.embedding FROM summaries s WHERE s.embedding IS NOT NULL AND ${sumWhere}`, params);
+    const sumRow = this.db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM summaries WHERE id = ?`);
+    const summaries = fuse([kwSums, vecSums], (id) => id).slice(0, limit).map((id): ChiefHit => {
+      const r = sumRow.get(id) as Summary;
+      return { kind: 'summary', id, projectId: r.projectId, projectName: names.get(r.projectId) ?? null, at: r.periodEnd,
+        sessionId: r.kind === 'chat' ? Number(r.ref) : null, ticketId: r.kind === 'ticket' ? Number(r.ref) : null, character: null,
+        text: r.kind === 'month' ? `${r.ref}: ${r.text}` : r.text };
+    });
     const chunkWhere = `c.at BETWEEN @from AND @to AND (@projectId IS NULL OR c.project_id = @projectId)`;
     const kwChunks = q ? (this.db.prepare(`SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid
       WHERE chunks_fts MATCH @q AND ${chunkWhere} ORDER BY bm25(chunks_fts) LIMIT 50`).all({ ...params, q }) as { id: number }[]).map((r) => r.id) : [];
@@ -259,7 +271,26 @@ export class Memory {
       const r = hit.get(id) as Omit<ChiefHit, 'kind' | 'projectName'>;
       return { kind: 'history', ...r, projectName: names.get(r.projectId!) ?? null };
     });
-    return [...notes, ...history];
+    return [...notes, ...summaries, ...history];
+  }
+
+  /** Writes a summary, or rewrites the one for the same (project, kind, ref) in place (its vector is redone). */
+  putSummary(x: Omit<Summary, 'id'>): Summary {
+    this.db.prepare(`INSERT INTO summaries (project_id, kind, ref, period_start, period_end, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (project_id, kind, ref) DO UPDATE SET period_start = excluded.period_start, period_end = excluded.period_end,
+      text = excluded.text, embedding = NULL`).run(x.projectId, x.kind, x.ref, x.periodStart, x.periodEnd, x.text.trim(), Date.now());
+    void this.embedPending();
+    return this.getSummary(x.projectId, x.kind, x.ref)!;
+  }
+
+  getSummary(projectId: number, kind: SummaryKind, ref: string): Summary | undefined {
+    return this.db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM summaries WHERE project_id = ? AND kind = ? AND ref = ?`).get(projectId, kind, ref) as Summary | undefined;
+  }
+
+  /** A project's ticket and chat summaries that ended in [from, to), oldest first. */
+  summariesBetween(projectId: number, from: number, to: number): Summary[] {
+    return this.db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM summaries WHERE project_id = ? AND kind != 'month' AND period_end >= ? AND period_end < ?
+      ORDER BY period_end`).all(projectId, from, to) as Summary[];
   }
 
   addNote(n: NoteInput): MemoryNote {

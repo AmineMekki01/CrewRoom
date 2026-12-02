@@ -37,7 +37,7 @@ const PER_SESSION = 12_000;
 
 const flat = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
-function lines(t: LearnInput['transcript'][number]): string {
+export function lines(t: LearnInput['transcript'][number]): string {
   const out = t.events.map((se) => {
     const e = se.event;
     if (e.kind === 'assistant_text') return `[e${se.id}] ${t.character}: ${e.text}`;
