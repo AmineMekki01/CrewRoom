@@ -1,3 +1,4 @@
+import { ymd } from './summaries';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { Store } from './store';
@@ -233,7 +234,6 @@ export function toolNamesFor(ctx: ToolCtx): (keyof typeof shapes)[] {
   return TOOL_NAMES.filter((n) => (!PHONE_TOOLS.includes(n) || ctx.team.nativeFor(ctx)) && (n === 'propose_ticket' || !CHIEF_TOOLS.includes(n)));
 }
 
-const day = (at: number) => { const d = new Date(at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 /** A local day YYYY-MM-DD as ms: its start, or with end its last ms. */
 const parseDay = (s: string | undefined, end = false): number | undefined => {
   const m = s && /^(\d{4})-(\d{2})-(\d{2})$/.exec(s.trim());
@@ -246,7 +246,7 @@ const projectNamed = (ctx: ToolCtx, name: string) => {
   return p ?? `Error: no project called ${name}. Projects: ${all.map((x) => x.name).join(', ') || '(none)'}.`;
 };
 const hitLine = (h: ChiefHit) => {
-  const where = [h.projectName ?? 'every project', day(h.at), ...(h.ticketId != null ? [`#${h.ticketId}`] : [])].join(' · ');
+  const where = [h.projectName ?? 'every project', ymd(h.at), ...(h.ticketId != null ? [`#${h.ticketId}`] : [])].join(' · ');
   const text = h.text.replace(/\s+/g, ' ').slice(0, 400);
   if (h.kind === 'note') return `[n${h.id}] note · ${where}: ${text}`;
   if (h.kind === 'summary') return `[summary${h.sessionId != null ? ` s${h.sessionId}` : ''}] ${where}: ${text}`;
@@ -423,22 +423,22 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     if (!s) return `Error: no session s${session_id}.`;
     const p = ctx.team.store.getProject(s.projectId);
     const pg = ctx.team.page(session_id, from_event);
-    const head = `Session s${s.id}: ${s.character} (${s.role})${s.ticketId != null ? ` on #${s.ticketId}` : ''} in ${p?.name ?? '?'}, started ${day(s.createdAt)}.`;
+    const head = `Session s${s.id}: ${s.character} (${s.role})${s.ticketId != null ? ` on #${s.ticketId}` : ''} in ${p?.name ?? '?'}, started ${ymd(s.createdAt)}.`;
     return `${head}\n\n${pg.text || '(nothing from there)'}\n\n${pg.next != null ? `(more from e${pg.next}: read_session with from_event ${pg.next})` : '(end of session)'}`;
   },
   async tickets(ctx, { project, status }: { project: string; status?: string }) {
     const p = projectNamed(ctx, project);
     if (typeof p === 'string') return p;
     const list = ctx.team.store.listTickets(p.id).filter((t) => !status || t.status === status);
-    return list.length ? list.map((t) => `${ticketLine(t)} · changed ${day(t.updatedAt)}`).join('\n') : 'No tickets.';
+    return list.length ? list.map((t) => `${ticketLine(t)} · changed ${ymd(t.updatedAt)}`).join('\n') : 'No tickets.';
   },
   async ticket(ctx, { id }: { id: number }) {
     const t = ctx.team.store.getTicket(id);
     if (!t) return `Error: no ticket #${id}.`;
     const p = ctx.team.store.getProject(t.projectId);
-    const verdicts = t.verdicts.map((v) => `- ${day(v.at)} ${v.step} by ${v.by}: ${v.ok ? 'passed' : 'changes needed'}${v.summary ? `: ${v.summary}` : ''}`).join('\n');
-    const sessions = ctx.team.store.listSessions(t.projectId).filter((s) => s.ticketId === t.id).map((s) => `- s${s.id} ${s.character} (${s.role}), ${day(s.createdAt)}`).join('\n');
-    return [`In ${p?.name ?? '?'}, created ${day(t.createdAt)}, last changed ${day(t.updatedAt)}${t.pr ? `, PR #${t.pr}` : ''}.`, ticketText(t),
+    const verdicts = t.verdicts.map((v) => `- ${ymd(v.at)} ${v.step} by ${v.by}: ${v.ok ? 'passed' : 'changes needed'}${v.summary ? `: ${v.summary}` : ''}`).join('\n');
+    const sessions = ctx.team.store.listSessions(t.projectId).filter((s) => s.ticketId === t.id).map((s) => `- s${s.id} ${s.character} (${s.role}), ${ymd(s.createdAt)}`).join('\n');
+    return [`In ${p?.name ?? '?'}, created ${ymd(t.createdAt)}, last changed ${ymd(t.updatedAt)}${t.pr ? `, PR #${t.pr}` : ''}.`, ticketText(t),
       `Reviews and QA:\n${verdicts || '(none)'}`, `Sessions:\n${sessions || '(none)'}`].join('\n\n');
   },
   async ask(ctx, { character, project, question }: { character: string; project: string; question: string }) {

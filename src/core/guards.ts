@@ -1,10 +1,9 @@
 import { StuckWatch } from './stuck';
 import type { Team } from './team';
 import type { InboxItem, Session, StoredEvent } from '../shared/types';
-import { USER } from '../shared/crew';
+import { BROADCAST, USER } from '../shared/crew';
 
 const LOOP_LIMIT = 6;
-const BROADCAST = 'all';
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
 
 /**

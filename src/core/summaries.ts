@@ -7,6 +7,8 @@ import type { Summary, Ticket } from '../shared/types';
 const pad = (n: number) => String(n).padStart(2, '0');
 /** The local month of a time, as YYYY-MM. */
 export const ym = (at: number) => { const d = new Date(at); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+/** The local day of a time, as YYYY-MM-DD. */
+export const ymd = (at: number) => `${ym(at)}-${pad(new Date(at).getDate())}`;
 /** The local month YYYY-MM as [start, end) in ms. */
 export const monthRange = (m: string): [number, number] => {
   const [y, mo] = m.split('-').map(Number);
