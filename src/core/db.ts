@@ -112,6 +112,7 @@ export const migrations: string[] = [
   `ALTER TABLE tickets ADD COLUMN packages TEXT;`,
   // How much agents ask: careful | balanced | handsoff.
   `ALTER TABLE projects ADD COLUMN safety TEXT NOT NULL DEFAULT 'balanced';`,
+  `ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDb(file: string): Db {

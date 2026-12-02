@@ -53,7 +53,7 @@ export interface Verdict {
   consoleErrors?: (string | ConsoleError)[]; // plain strings: verdicts from before the steps were kept
 }
 /** lead: plans tickets · dev: builds a ticket · ideator: leads an Improve run · helper: explores ideas for the ideator. */
-export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'designer' | 'chat' | 'meeting';
+export type Role = 'lead' | 'dev' | 'ideator' | 'helper' | 'reviewer' | 'qa' | 'designer' | 'chat' | 'meeting' | 'chief';
 
 export interface Feature { title: string; problem: string; approach: string; effort: 'S' | 'M' | 'L'; risks: string }
 
