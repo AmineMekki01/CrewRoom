@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadCharacters, ensureDefaultCharacter } from '../src/core/characters';
+import { loadCharacters, ensureDefaultCharacter, chiefOf } from '../src/core/characters';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'chars-'));
 const write = (dir: string, file: string, text: string) => fs.writeFileSync(path.join(dir, file), text);
@@ -83,10 +83,17 @@ describe('characters from the app', async () => {
       [{ name: 'Sa/ra', roles: ['dev'], personality: 'x' }, 'Use letters, digits, spaces, - or _ in the name.'],
       [{ name: 'sara', roles: ['dev'], personality: 'x' }, 'There is already a character called Sara.'],
       [{ name: 'Tom', roles: [], personality: 'x' }, 'Pick at least one role.'],
-      [{ name: 'Tom', roles: ['boss'], personality: 'x' }, 'Unknown role "boss" (use lead, dev, reviewer, qa, designer).'],
+      [{ name: 'Tom', roles: ['boss'], personality: 'x' }, 'Unknown role "boss" (use lead, dev, reviewer, qa, designer, chief).'],
       [{ name: 'Tom', roles: ['dev'], personality: '  ' }, 'Describe the personality in a line or two.'],
     ];
     for (const [input, msg] of bad) expect(() => saveCharacter(dir, input as any)).toThrow(msg);
+  });
+
+  test('only one character can have the chief role', () => {
+    const dir = dirOf();
+    saveCharacter(dir, { name: 'Sara', roles: ['chief'], personality: 'x' });
+    expect(() => saveCharacter(dir, { name: 'Tom', roles: ['dev', 'chief'], personality: 'x' })).toThrow('Sara already has the chief role.');
+    saveCharacter(dir, { name: 'Sara', roles: ['chief', 'dev'], personality: 'y' }, 'Sara');
   });
 
   test("names can't change once created", () => {
@@ -129,4 +136,14 @@ test('a chat model is saved and loaded with the character', async () => {
   const d = tmp();
   saveCharacter(d, { name: 'Sara', model: 'sonnet', chatModel: 'opus', roles: ['dev'], personality: 'Sara.' });
   expect(loadCharacters(d).characters[0]).toMatchObject({ model: 'sonnet', chatModel: 'opus' });
+});
+
+test('a second character with the chief role is an error naming its file; the first keeps it', () => {
+  const d = tmp();
+  write(d, 'A.md', '---\nname: A\nroles: [chief]\n---\nA.\n');
+  write(d, 'B.md', '---\nname: B\nroles: [dev, chief]\n---\nB.\n');
+  const { characters, errors } = loadCharacters(d);
+  expect(chiefOf(characters)?.name).toBe('A');
+  expect(characters.find((c) => c.name === 'B')?.roles).toEqual(['dev']);
+  expect(errors).toEqual([{ file: path.join(d, 'B.md'), message: expect.stringContaining('A already has the chief role') }]);
 });

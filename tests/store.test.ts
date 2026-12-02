@@ -63,7 +63,7 @@ test('reopening a file db keeps data and user_version', () => {
   new Store(db1).addProject('/tmp/keep');
   db1.close();
   const db2 = openDb(file);
-  expect(db2.pragma('user_version', { simple: true })).toBe(28);
+  expect(db2.pragma('user_version', { simple: true })).toBe(migrations.length);
   expect(new Store(db2).listProjects()[0].path).toBe('/tmp/keep');
 });
 
@@ -177,4 +177,15 @@ test("projects' App commands move into their playbook's Start command", () => {
   const again = db;
   expect(again.prepare("SELECT text, author FROM playbook_revisions WHERE project_id = ? AND section = 'start'").get(p.id))
     .toEqual({ text: 'npx expo start --web --port $PORT', author: 'Crewroom' });
+});
+
+test('homeProject is created once, hidden from listProjects, readable by id', () => {
+  const s = mem();
+  s.addProject('/tmp/p');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'home-')) + '/chief';
+  const h = s.homeProject(dir);
+  expect(s.homeProject(dir).id).toBe(h.id);
+  expect(fs.existsSync(dir)).toBe(true);
+  expect(s.listProjects().map((p) => p.path)).toEqual(['/tmp/p']);
+  expect(s.getProject(h.id)?.path).toBe(dir);
 });
