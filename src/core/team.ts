@@ -17,8 +17,9 @@ import { Memory } from './memory';
 import { Meetings } from './meeting';
 import { changedFiles, findOverlaps } from './overlap';
 import type { CrewMcpHttp } from './crewMcpHttp';
-import { applyOps, notePrompt, parseOps, type Complete, type LearnInput } from './noteWriter';
-import { chatSummaryPrompt, monthRange, monthSummaryPrompt, monthsToRollUp, ticketSummaryPrompt } from './summaries';
+import type { Complete } from './noteWriter';
+import { Learning } from './learning';
+import { USER } from '../shared/crew';
 import { SessionSetups, agentCache } from './sessionSetup';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, type DevDone, type Finding, type VerdictInput } from './pipeline';
 import { type TeamPort, type ToolCtx } from './teamTools';
@@ -38,7 +39,6 @@ const MAX_SLOTS = 50;
 const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge', 'blocked'];
 const LOOP_LIMIT = 6;
 const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
-const USER = 'you';
 /** Tickets with a branch whose work isn't merged yet. */
 const OPEN_WORK: Ticket['status'][] = ['in_progress', 'changes_needed', 'blocked', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge'];
 const ACCOUNTS_FULL = /^All (Claude|Codex) accounts are at their cap/;
@@ -81,6 +81,7 @@ export class Team extends EventEmitter implements TeamPort {
   readonly apps: AppRunner;
 
   readonly pipeline: Pipeline;
+  readonly learning: Learning;
   private readonly setups: SessionSetups;
 
   /** Playwright MCP's browser; each session gets its own profile (spec §14). ponytail: found once per app run, restart after installing one. */
@@ -99,6 +100,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.apps = o.apps ?? new AppRunner();
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
+    this.learning = new Learning(this, o.complete);
     this.setups = new SessionSetups(this, { home: o.home, crewMcp: o.crewMcp });
     this.memory = o.memory ?? new Memory(store.db, null);
     // The playbook's Start command is what start_app runs (kept on the project for the places that read it).
@@ -532,13 +534,6 @@ export class Team extends EventEmitter implements TeamPort {
     return project;
   }
 
-  /** A merged ticket's decisions (from the dev's hand-in) become project notes: the team and you can find them later. */
-  keepDecisions(t: Ticket): void {
-    for (const d of t.handin?.decisions ?? []) {
-      if (d.trim()) this.memory.addNote({ scope: 'project', projectId: t.projectId, kind: 'decision', text: d, ticketId: t.id, origin: 'agent', author: t.assignee });
-    }
-  }
-
   /** Called by a dev through update_ticket. in_review requires committed work on the ticket branch. */
   async setTicketStatus(ticketId: number, status: 'in_review' | 'blocked', notes: string, _by: string, done?: DevDone): Promise<Ticket> {
     const t = this.ticket(ticketId);
@@ -613,9 +608,7 @@ export class Team extends EventEmitter implements TeamPort {
       const done = this.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
       this.emit('ticket', done);
       this.resolveTicketItems(t.id);
-      this.keepDecisions(t);
-      void this.learnFrom(t.id);
-      void this.summarizeTicket(t.id);
+      this.learning.afterMerge(t);
       const s = this.store.sessionForTicket(t.id);
       try {
         if (s) this.mgr.close(s.id);
@@ -629,102 +622,6 @@ export class Team extends EventEmitter implements TeamPort {
     });
     void this.tick(p.id);
     return merged;
-  }
-
-  private learned = new Set<number>();
-
-  /** Quiet time after which a chat is read for memory notes (spec §25). */
-  chatQuietMs = 10 * 60_000;
-  private chatTimers = new Map<number, ReturnType<typeof setTimeout>>();
-
-  /**
-   * Spec §25: the new part of a chat (after what was already learned) becomes memory notes. The user's chat
-   * messages are their own words, so preferences may come from them (quote rule, §22). Never throws.
-   */
-  async learnFromChat(sessionId: number): Promise<MemoryNote[]> {
-    const s = this.store.getSession(sessionId);
-    if (!s || (s.role !== 'chat' && s.role !== 'chief') || !this.o.complete) return [];
-    const after = s.learnedEvent; // kept in the database: a restart doesn't learn the same part twice
-    const events = this.store.listEvents(sessionId).filter((e) => e.id > after);
-    const userWords = events.flatMap(({ event: e }) => (e.kind === 'user_text' ? [e.text] : []));
-    if (!events.length || !userWords.length) return [];
-    this.store.updateSession(sessionId, { learnedEvent: events[events.length - 1].id });
-    try {
-      const existing = [...this.memory.keywordNotes(userWords.join(' '), s.projectId, undefined, 20),
-        ...this.memory.listNotes({ scope: 'character', character: s.character }).slice(0, 5)];
-      const input: LearnInput = { projectId: s.projectId, userWords, participants: [s.character],
-        transcript: [{ sessionId, character: s.character, role: s.role, events }], existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
-      const notes = applyOps(this.memory, parseOps(await this.o.complete(notePrompt(input))), input);
-      if (notes.length) {
-        this.addItem({ projectId: s.projectId, kind: 'memory', sessionIds: [sessionId],
-          text: `The crew learned ${notes.length} thing${notes.length === 1 ? '' : 's'} from your chat with ${s.character}` });
-      }
-      return notes;
-    } catch (e) {
-      console.error(`memory: learning from the chat with ${s.character} failed:`, (e as Error).message);
-      return [];
-    }
-  }
-
-  /** Chats still waiting for their quiet-time learning (app quit). */
-  async learnFromChats(): Promise<void> {
-    const ids = [...this.chatTimers.keys()];
-    for (const id of ids) clearTimeout(this.chatTimers.get(id)!);
-    this.chatTimers.clear();
-    await Promise.all(ids.flatMap((id) => [this.learnFromChat(id), this.summarizeChat(id)]));
-  }
-
-  /** Spec 2026-12-02: a merged ticket's summary, written once. Never throws; no model configured = none. */
-  async summarizeTicket(ticketId: number): Promise<void> {
-    const t = this.store.getTicket(ticketId);
-    if (!t || !this.o.complete || this.memory.getSummary(t.projectId, 'ticket', String(t.id))) return;
-    try {
-      const transcript = (['dev', 'reviewer', 'qa'] as const).flatMap((role) => {
-        const s = this.store.sessionForTicket(t.id, role);
-        return s ? [{ sessionId: s.id, character: s.character, role, events: this.store.listEvents(s.id) }] : [];
-      });
-      const userWords = this.store.listMessages(t.projectId).filter((m) => m.ticketId === t.id && m.from === USER).map((m) => m.text);
-      const text = await this.o.complete(ticketSummaryPrompt(t, transcript, userWords));
-      this.memory.putSummary({ projectId: t.projectId, kind: 'ticket', ref: String(t.id), periodStart: t.createdAt, periodEnd: t.updatedAt, text });
-    } catch (e) {
-      console.error(`memory: summarizing #${ticketId} failed:`, (e as Error).message);
-    }
-  }
-
-  /** A chat's summary (a character's or the chief's), rewritten as the chat grows. Never throws. */
-  async summarizeChat(sessionId: number): Promise<void> {
-    const s = this.store.getSession(sessionId);
-    if (!s || s.role !== 'chat' || !this.o.complete) return; // the chief's own chats are never its sources
-    const events = this.store.listEvents(sessionId);
-    if (!events.length) return;
-    try {
-      const text = await this.o.complete(chatSummaryPrompt(s.character, { sessionId, character: s.character, role: s.role, events }));
-      this.memory.putSummary({ projectId: s.projectId, kind: 'chat', ref: String(s.id), periodStart: s.createdAt, periodEnd: events[events.length - 1].ts, text });
-    } catch (e) {
-      console.error(`memory: summarizing the chat with ${s.character} failed:`, (e as Error).message);
-    }
-  }
-
-  /** Merged tickets from before summaries existed, one at a time (each is one cheap-model call). */
-  async backfillSummaries(): Promise<void> {
-    if (!this.o.complete) return;
-    for (const p of this.store.listProjects()) {
-      for (const t of this.store.listTickets(p.id)) if (t.status === 'merged') await this.summarizeTicket(t.id);
-    }
-  }
-
-  /** Each finished month with ticket or chat summaries gets one month summary per project. Never throws. */
-  async rollUpMonths(now = Date.now()): Promise<void> {
-    if (!this.o.complete) return;
-    for (const { projectId, ym: month } of monthsToRollUp(this.store.db, now)) {
-      const [from, to] = monthRange(month);
-      try {
-        const text = await this.o.complete(monthSummaryPrompt(this.store.getProject(projectId)?.name ?? '', month, this.memory.summariesBetween(projectId, from, to)));
-        this.memory.putSummary({ projectId, kind: 'month', ref: month, periodStart: from, periodEnd: to - 1, text });
-      } catch (e) {
-        console.error(`memory: summarizing ${month} failed:`, (e as Error).message);
-      }
-    }
   }
 
   /**
@@ -968,39 +865,6 @@ export class Team extends EventEmitter implements TeamPort {
   history(ctx: ToolCtx, sessionId: number, from: number, to: number): string | null {
     const s = this.store.getSession(sessionId);
     return s && s.projectId === ctx.projectId ? this.memory.history(sessionId, from, to) : null;
-  }
-
-  /**
-   * Spec §22: after a merge, the note writer turns the ticket's sessions, verdicts and the user's words into memory
-   * notes. Once per ticket; never throws (a merge must not depend on it). No model configured = no learning.
-   */
-  async learnFrom(ticketId: number): Promise<MemoryNote[]> {
-    if (!this.o.complete || this.learned.has(ticketId)) return [];
-    this.learned.add(ticketId);
-    try {
-      const t = this.store.getTicket(ticketId)!;
-      const participants = [t.assignee, t.reviewer, t.qa].filter((x): x is string => !!x);
-      const transcript = (['dev', 'reviewer', 'qa'] as const).flatMap((role) => {
-        const s = this.store.sessionForTicket(t.id, role);
-        return s ? [{ sessionId: s.id, character: s.character, role, events: this.store.listEvents(s.id) }] : [];
-      });
-      // The user's answers to questions are stored as their messages too.
-      const userWords = this.store.listMessages(t.projectId).filter((m) => m.ticketId === t.id && m.from === USER).map((m) => m.text);
-      const existing = [...this.memory.keywordNotes(`${t.title} ${t.spec}`, t.projectId, undefined, 20),
-        ...this.memory.listNotes({ projectId: t.projectId, ticketId: t.id }), // e.g. its decisions, kept at merge
-        ...participants.flatMap((c) => this.memory.listNotes({ scope: 'character', character: c }).slice(0, 5))];
-      const input: LearnInput = { projectId: t.projectId, ticket: t, userWords, participants, transcript,
-        existing: existing.filter((n, i) => existing.findIndex((x) => x.id === n.id) === i) };
-      const notes = applyOps(this.memory, parseOps(await this.o.complete(notePrompt(input))), input);
-      if (notes.length) {
-        this.addItem({ projectId: t.projectId, kind: 'memory', ticketId: t.id,
-          text: `The crew learned ${notes.length} thing${notes.length === 1 ? '' : 's'} from #${t.id}: ${t.title}` });
-      }
-      return notes;
-    } catch (e) {
-      console.error(`memory: learning from #${ticketId} failed:`, (e as Error).message);
-      return [];
-    }
   }
 
   /** Spec §9: a ticket that conflicts with main goes back to its dev to rebase, then comes back for review. */
@@ -1453,9 +1317,7 @@ export class Team extends EventEmitter implements TeamPort {
     if (e.kind === 'turn_done') {
       const s = this.store.getSession(se.sessionId);
       if (s?.role === 'chat' || s?.role === 'chief') {
-        // Read the chat for memory once it has been quiet for a while (each turn restarts the wait).
-        clearTimeout(this.chatTimers.get(s.id));
-        this.chatTimers.set(s.id, setTimeout(() => { this.chatTimers.delete(s.id); void this.learnFromChat(s.id); void this.summarizeChat(s.id); }, this.chatQuietMs));
+        this.learning.chatTurnEnded(s.id);
       }
       if (s?.role === 'helper') this.runs.get(s.projectId)?.done.add(s.id);
       // A stopped turn was ended on purpose (the verdict is in and the session closed, or you stopped it): not a miss.

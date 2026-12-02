@@ -662,7 +662,7 @@ describe('Team chat and chats', () => {
 
 test('a quiet chat teaches the crew, only once per part', async () => {
   const c = await crew();
-  (c.team as any).chatQuietMs = 30;
+  (c.team.learning as any).chatQuietMs = 30;
   c.complete.mockResolvedValue(JSON.stringify({ ops: [{ op: 'add', scope: 'user', kind: 'preference', text: 'x', quote: 'never add new dependencies without asking' }] }));
   await c.team.userMessage(c.projectId, 'Amine', 'Please never add new dependencies without asking me.', 'nudge');
   const f = c.opened.find((o) => o.opts.systemPromptAppend.includes('## Your work'))!;
@@ -672,7 +672,7 @@ test('a quiet chat teaches the crew, only once per part', async () => {
   expect(c.team.memory.listNotes({ projectId: c.projectId, scope: 'user' })[0].text).toBe('never add new dependencies without asking');
   expect(c.complete.mock.calls[0][0]).toContain('A conversation with the user');
   const chat = c.store.listSessions(c.projectId).find((s) => s.role === 'chat')!;
-  expect(await c.team.learnFromChat(chat.id)).toEqual([]);
+  expect(await c.team.learning.learnFromChat(chat.id)).toEqual([]);
   expect(c.complete.mock.calls.filter(([p]) => !p.startsWith('Summarize'))).toHaveLength(1); // the chat's summary is its own call
   expect(c.store.openInbox(c.projectId).some((i) => i.kind === 'memory' && i.text === 'The crew learned 1 thing from your chat with Amine')).toBe(true);
 });
@@ -742,10 +742,10 @@ describe('Stage 6 review fixes', async () => {
     c.complete.mockResolvedValue('{"ops":[]}');
     const chat = c.team.chatFor(c.projectId, 'Amine');
     c.store.appendEvent(chat.id, { kind: 'user_text', text: 'First thing I said.' });
-    await c.team.learnFromChat(chat.id);
+    await c.team.learning.learnFromChat(chat.id);
     (c.team as any).chatLearned?.clear?.(); // as after a restart
     c.store.appendEvent(chat.id, { kind: 'user_text', text: 'Second thing.' });
-    await c.team.learnFromChat(chat.id);
+    await c.team.learning.learnFromChat(chat.id);
     const second = c.complete.mock.calls[1][0] as string;
     expect(second).toContain('Second thing.');
     expect(second).not.toContain('First thing I said.');

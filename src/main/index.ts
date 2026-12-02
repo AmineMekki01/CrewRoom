@@ -163,7 +163,7 @@ function setup(): SessionManager {
     team.apps.stopAll();
     team.ios.shutdownNow();
     crewMcp.stop();
-    void Promise.race([team.learnFromChats(), new Promise((r) => setTimeout(r, 8000))]).finally(() => app.quit());
+    void Promise.race([team.learning.learnFromChats(), new Promise((r) => setTimeout(r, 8000))]).finally(() => app.quit());
   });
   for (const p of store.listProjects()) {
     if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
@@ -173,8 +173,8 @@ function setup(): SessionManager {
   // Then a step saved but never started (Crewroom closed mid-handoff, e.g. between a hand-in and its review) starts.
   void crewReady.then(async () => { team.resumeInterrupted(interrupted); await team.pipeline.restartStalled(); });
   // The chief's map (spec 2026-12-02): summaries for tickets merged before it existed, then finished months; months again daily.
-  void crewReady.then(async () => { await team.backfillSummaries(); await team.rollUpMonths(); });
-  setInterval(() => void team.rollUpMonths(), 24 * 60 * 60_000).unref();
+  void crewReady.then(async () => { await team.learning.backfillSummaries(); await team.learning.rollUpMonths(); });
+  setInterval(() => void team.learning.rollUpMonths(), 24 * 60 * 60_000).unref();
   const confirm = async (message: string, detail: string, ok: string) =>
     process.env.CREWROOM_SMOKE_YES === '1' || (await dialog.showMessageBox(win!, { type: 'question', buttons: [ok, 'Cancel'], defaultId: 0, cancelId: 1, message, detail })).response === 0;
 
