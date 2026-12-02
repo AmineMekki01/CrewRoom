@@ -90,4 +90,3 @@ export function SearchPalette({ projectId, projects, tickets, characters, sessio
   );
 }
 
-export type SearchItem = Item;

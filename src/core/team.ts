@@ -892,8 +892,7 @@ export class Team extends EventEmitter implements TeamPort {
       text: `#${t.id} "${t.title}" is blocked: ${t.notes}` });
   }
 
-  /** A ticket's state changed: its open review and alert items no longer apply. */
-  /** @internal used by the pipeline */
+  /** @internal used by the pipeline. A ticket's state changed: its open review and alert items no longer apply. */
   resolveTicketItems(ticketId: number): void {
     this.resolveWhere((i) => i.ticketId === ticketId && (i.kind === 'review' || i.kind === 'alert'));
     this.guards.dropStuck(ticketId);
@@ -1216,8 +1215,7 @@ export class Team extends EventEmitter implements TeamPort {
     }
   }
 
-  /** The ticket's designer if still available, else the designer with the fewest open design tickets; ties by name. */
-  /** @internal */
+  /** @internal The ticket's designer if still available, else the designer with the fewest open design tickets; ties by name. */
   designerFor(t: Ticket): string | null {
     const designers = this.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
     if (t.designer && designers.includes(t.designer)) return t.designer;

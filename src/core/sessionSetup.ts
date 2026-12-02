@@ -16,7 +16,7 @@ import type { SessionSetup } from './sessionManager';
 import type { Team } from './team';
 import type { Project, Safety, Session, Ticket } from '../shared/types';
 
-/** Where agents' npm and Playwright caches live, outside every worktree. */
+/** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
 export function agentCache(home: string): string {
   const dir = path.join(home, 'agent-cache');
   fs.mkdirSync(path.join(dir, 'npm'), { recursive: true });
@@ -54,7 +54,6 @@ function hasPlaywrightTests(projectPath: string): boolean {
 export class SessionSetups {
   constructor(private team: Team, private o: { home: string; crewMcp?: CrewMcpHttp }) {}
 
-  /** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
   /** The browser server for a ticket's session, saving proof to that role's folder for the current round. */
   private browserTools(t: Ticket, role: ProofRole) {
     if (!this.team.browser) return null;
