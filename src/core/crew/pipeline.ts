@@ -355,7 +355,7 @@ export class Pipeline {
     try {
       team.mgr.start({
         projectId: p.id, character: t.reviewer, role: 'reviewer', ticketId: t.id, cwd: wt,
-        title: `Review #${t.id} ${t.title}`, prompt: `Review PR #${t.pr} for ticket #${t.id}: ${t.title}${sizeNote(t)}`,
+        title: `Review #${t.id} ${t.title}`, prompt: `Review PR #${t.pr} for ticket #${t.id}: ${t.title}${sizeNote(t)}${t.handin?.checks ? `\nCrewroom already ran the project's checks on this branch: ${t.handin.checks}. Spend your time on what they can't catch.` : ''}`,
       });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't start the reviewer ${t.reviewer}: ${(e as Error).message}`);
@@ -443,6 +443,7 @@ export class Pipeline {
     const unverified = [review, qa].flatMap((v) => (v?.unverified ?? []).map((u) => `${u} (${v!.by})`));
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
     if (t.size) parts.push(t.size.added + t.size.removed > LARGE_CHANGE ? `⚠ large change: ${sizeText(t.size)}` : sizeText(t.size));
+    if (t.handin?.checks) parts.push(t.handin.checks);
     if (t.handin?.check?.trim()) parts.push(`check: ${t.handin.check.trim()}`);
     const pkgs = packagesNote(t.packages, p.safety);
     if (pkgs) parts.push(pkgs);
@@ -495,6 +496,7 @@ function prBody(t: Ticket, done: DevDone, proofs: Proof[]): string {
     `## What changed\n${done.what.trim()}`,
     ...(done.why?.trim() ? [`## Why\n${done.why.trim()}`] : []),
     `## How I tested\n${done.howTested.trim() || '(not described)'}`,
+    ...(done.checks ? [`## Checked by Crewroom\n${done.checks}`] : []),
     ...(done.check?.trim() ? [`## What to check\n${done.check.trim()}`] : []),
     ...(done.decisions?.length ? [`## Decisions\n${done.decisions.map((d) => `- ${d}`).join('\n')}`] : []),
     ...(proofs.length ? [`## Proof\n${proofMarkdown(proofs)}`] : []),

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { runSandboxed, freeOwnPort } from '../src/core/workspace/apps';
-import { crew } from './harness';
+import { crew, git } from './harness';
 import { handlers } from '../src/core/crew/teamTools';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'run-'));
@@ -110,3 +110,44 @@ test('an app started before run_tests is running again after it, and the result 
     expect(await listening(t.port!)).toBe(true);
   } finally { c.team.stopApp(ctx); }
 }, 60000);
+
+describe('Crewroom checks the work at hand-in', () => {
+  const handIn = async (scripts: Record<string, string>, extra: Record<string, unknown> = {}) => {
+    const c = await crew();
+    const { a } = await c.twoDevs();
+    const t = c.store.getTicket(a.id)!;
+    fs.writeFileSync(path.join(t.worktree!, 'package.json'), JSON.stringify({ scripts }));
+    git(t.worktree!, ['add', '-A']); git(t.worktree!, ['commit', '-qm', 'work']);
+    const dev = c.store.listSessions(c.projectId).find((s) => s.ticketId === t.id && s.role === 'dev')!;
+    const ctx = { team: c.team, sessionId: dev.id, character: 'Amine', role: 'dev' as const, projectId: c.projectId, ticketId: t.id };
+    const out = await handlers.update_ticket(ctx, { id: t.id, status: 'in_review', what: 'x', how_tested: 'y', ...extra });
+    return { out, t: c.store.getTicket(t.id)! };
+  };
+
+  test('typecheck, build and test run in order; the result is kept for the reviewer and the user', async () => {
+    const { out, t } = await handIn({ build: 'echo b >> order', typecheck: 'echo t >> order', test: 'echo x >> order', lint: 'exit 1' });
+    expect(out).toMatch(/is now in_review/);
+    expect(fs.readFileSync(path.join(t.worktree!, 'order'), 'utf8')).toBe('t\nb\nx\n');
+    expect(t.handin?.checks).toBe('typecheck, build and test passed');
+  }, 60000);
+
+  test('a failing check sends the work back with its output, and nothing moves', async () => {
+    const { out, t } = await handIn({ typecheck: 'echo ok', build: 'echo "src/a.ts(3,1): error TS2304"; exit 2', test: 'echo never > ran' });
+    expect(out).toMatch(/^Error: .*npm run build failed \(exit 2\)/s);
+    expect(out).toContain('error TS2304');
+    expect(t.status).toBe('in_progress');
+    expect(fs.existsSync(path.join(t.worktree!, 'ran'))).toBe(false);
+  }, 60000);
+
+  test("npm's placeholder test script doesn't count; no scripts means no check", async () => {
+    const { out, t } = await handIn({ test: 'echo "Error: no test specified" && exit 1' });
+    expect(out).toMatch(/is now in_review/);
+    expect(t.handin?.checks).toBeUndefined();
+  }, 60000);
+
+  test('a check that also fails without the change can be skipped, with the reason shown', async () => {
+    const { out, t } = await handIn({ build: 'exit 1', test: 'echo ok' }, { skip_checks: [{ script: 'build', why: 'fails on main too (missing env)' }] });
+    expect(out).toMatch(/is now in_review/);
+    expect(t.handin?.checks).toBe('test passed · ⚠ build skipped: fails on main too (missing env)');
+  }, 60000);
+});

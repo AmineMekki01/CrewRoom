@@ -82,6 +82,8 @@ export const shapes = {
     why: z.string().optional().describe('in_review: why it was needed, one line'),
     check: z.string().optional().describe('in_review: what the user should look at themselves before merging, one line'),
     decisions: z.array(z.string()).optional().describe('in_review: choices you made that others should know later, one line each'),
+    skip_checks: z.array(z.object({ script: z.string(), why: z.string() })).optional()
+      .describe('in_review: only for a check that fails without your change too (Crewroom runs typecheck, build and test before review): the script and why'),
   },
   team_status: {},
   send_message: {
@@ -223,10 +225,10 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     const t = ctx.team.store.getTicket(id);
     return t && t.projectId === ctx.projectId ? ticketText(t) : `Error: no ticket #${id} in this project.`;
   },
-  async update_ticket(ctx, { id, status, notes, what, how_tested, why, check, decisions }: { id: number; status: 'in_review' | 'blocked'; notes?: string; what?: string; how_tested?: string; why?: string; check?: string; decisions?: string[] }) {
+  async update_ticket(ctx, { id, status, notes, what, how_tested, why, check, decisions, skip_checks }: { id: number; status: 'in_review' | 'blocked'; notes?: string; what?: string; how_tested?: string; why?: string; check?: string; decisions?: string[]; skip_checks?: { script: string; why: string }[] }) {
     if (ctx.ticketId !== id) return `Error: you can only update your own ticket${ctx.ticketId ? ` (#${ctx.ticketId})` : ''}.`;
     try {
-      const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested || why || check || decisions ? { what: what ?? '', howTested: how_tested ?? '', why, check, decisions } : undefined);
+      const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested || why || check || decisions || skip_checks ? { what: what ?? '', howTested: how_tested ?? '', why, check, decisions, skipChecks: skip_checks } : undefined);
       return `Ticket #${t.id} is now ${t.status}.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
