@@ -25,7 +25,7 @@ import { SessionSetups, agentCache } from '../agents/sessionSetup';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, type DevDone, type Finding, type VerdictInput } from './pipeline';
 import { type TeamPort, type ToolCtx } from './teamTools';
 import { ghCli, type GitHub } from '../workspace/github';
-import { AppRunner, detectDevCommand, freeOwnPort, runSandboxed } from '../workspace/apps';
+import { AppRunner, checkScripts, detectDevCommand, freeOwnPort, runSandboxed } from '../workspace/apps';
 import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
@@ -567,9 +567,12 @@ export class Team extends EventEmitter implements TeamPort {
             throw new Error('Attach proof: take at least one screenshot of the feature working with browser_take_screenshot (no filename); for UI changes also record a short video (browser_start_video / browser_stop_video).');
           }
         }
+        done.checks = await this.checkHandIn(t, done);
         await keep();
         return this.pipeline.devDone(ticketId, done);
       }
+      const checks = await this.checkHandIn(t, done);
+      if (checks) done = { what: '', howTested: '', ...done, checks };
       await keep();
     }
     const updated = this.store.updateTicket(ticketId, { status, notes });
@@ -578,7 +581,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.resolveTicketItems(ticketId);
     if (status === 'blocked') this.alertBlocked(updated);
     else this.addItem({ projectId: t.projectId, kind: 'review', sessionIds: s ? [s.id] : [], ticketId,
-      text: [`#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.`, packagesNote(updated.packages, this.project(t.projectId).safety)].filter(Boolean).join(' · ') });
+      text: [`#${t.id} "${t.title}" is ready to merge. Built by ${t.assignee}.`, updated.handin?.checks, packagesNote(updated.packages, this.project(t.projectId).safety)].filter(Boolean).join(' · ') });
     void this.tick(t.projectId);
     return updated;
   }
@@ -1008,17 +1011,51 @@ export class Team extends EventEmitter implements TeamPort {
     let scripts: Record<string, string> = {};
     try { scripts = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package.json */ }
     if (!/^[\w:.-]+$/.test(script) || !Object.hasOwn(scripts, script)) throw new Error(`no script "${script}" in package.json. Scripts: ${Object.keys(scripts).join(', ') || '(none)'}`);
-    this.apps.stop(key); // the tests start their own server on this port
-    const busy = await freeOwnPort(port, this.ticketFolders(ctx));
+    const r = await this.runScript({ projectId: ctx.projectId, key, cwd, port, roots: this.ticketFolders(ctx), script, installBrowsers, timeoutMs: 10 * 60_000 });
+    return `${r.head}\n\n${r.output.split('\n').slice(-150).join('\n')}`;
+  }
+
+  /** One package.json script under the app sandbox, on the folder's port (its app is stopped for the run). */
+  private async runScript(o: { projectId: number; key: string; cwd: string; port: number; roots: string[]; script: string; installBrowsers?: boolean; timeoutMs: number }) {
+    this.apps.stop(o.key); // the tests start their own server on this port
+    const busy = await freeOwnPort(o.port, o.roots);
     const cache = agentCache(this.o.home);
-    const run = `npm run ${script}`;
+    const run = `npm run ${o.script}`;
     const r = await runSandboxed({
-      cwd, command: installBrowsers ? `npx playwright install chromium && ${run}` : run, timeoutMs: 10 * 60_000,
-      writable: [path.join(this.o.home, 'tmp', String(ctx.projectId)), cache],
-      env: { PORT: String(port), npm_config_cache: path.join(cache, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(cache, 'ms-playwright') },
+      cwd: o.cwd, command: o.installBrowsers ? `npx playwright install chromium && ${run}` : run, timeoutMs: o.timeoutMs,
+      writable: [path.join(this.o.home, 'tmp', String(o.projectId)), cache],
+      env: { PORT: String(o.port), npm_config_cache: path.join(cache, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(cache, 'ms-playwright') },
     });
-    const head = `${run} → ${r.timedOut ? 'stopped after 10 minutes' : `exit ${r.code}`}${busy.others.length ? ` (port ${port} is used by another program: tests that need it can fail)` : ''}`;
-    return `${head}\n\n${r.output.split('\n').slice(-150).join('\n')}`;
+    const head = `${run} → ${r.timedOut ? `stopped after ${Math.round(o.timeoutMs / 60_000)} minutes` : `exit ${r.code}`}${busy.others.length ? ` (port ${o.port} is used by another program: tests that need it can fail)` : ''}`;
+    return { ...r, head };
+  }
+
+  /**
+   * Crewroom's own check before review: the project's typecheck, build and test scripts in the dev's folder. A failure
+   * sends the work straight back with its output, so a reviewer never spends a turn on work that doesn't build.
+   * Returns what to show the reviewer and the user, or undefined when the project has none of these scripts.
+   */
+  private async checkHandIn(t: Ticket, done?: DevDone): Promise<string | undefined> {
+    const all = checkScripts(t.worktree!);
+    const skipped = (done?.skipChecks ?? []).filter((x) => all.includes(x.script) && x.why?.trim());
+    const scripts = all.filter((s) => !skipped.some((x) => x.script === s));
+    const key = `${t.id}-dev`;
+    if (this.testing.has(key)) throw new Error('a run_tests run is still going in your folder: wait for its result, then hand in.');
+    this.testing.add(key);
+    // ponytail: one budget for all checks, under Codex's 11-minute tool limit; a slow suite belongs in run_tests.
+    const deadline = Date.now() + 9 * 60_000;
+    try {
+      for (const script of scripts) {
+        const r = await this.runScript({ projectId: t.projectId, key, cwd: t.worktree!, port: t.port!, roots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)], script, timeoutMs: Math.max(1000, deadline - Date.now()) });
+        if (r.code === 0 && !r.timedOut) continue;
+        throw new Error(`before review Crewroom runs ${all.map((s) => `npm run ${s}`).join(', ')}, and npm run ${script} failed (${r.timedOut ? 'out of time' : `exit ${r.code}`}). Nothing was handed in. Fix it, commit, and hand in again. If it fails without your change too (check on ${this.project(t.projectId).defaultBranch}), hand in with skip_checks: [{ script: "${script}", why }] and the user will see why.\n\n${r.output.split('\n').slice(-60).join('\n')}`);
+      }
+    } finally {
+      this.testing.delete(key);
+    }
+    const parts = scripts.length ? [`${scripts.length > 1 ? `${scripts.slice(0, -1).join(', ')} and ${scripts.at(-1)}` : scripts[0]} passed`] : [];
+    parts.push(...skipped.map((x) => `⚠ ${x.script} skipped: ${x.why.trim()}`));
+    return parts.length ? parts.join(' · ') : undefined;
   }
 
   stopApp(ctx: ToolCtx): void {

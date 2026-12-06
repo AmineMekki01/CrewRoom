@@ -203,3 +203,13 @@ export function detectDevCommand(projectPath: string): string | null {
   if (pkg.scripts?.start) return 'PORT=$PORT npm start';
   return null;
 }
+
+/** The package.json scripts Crewroom runs itself before review, in this order: typecheck, build, test. */
+export function checkScripts(dir: string): string[] {
+  let scripts: Record<string, string> = {};
+  try { scripts = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).scripts ?? {}; } catch { return []; }
+  const typecheck = ['typecheck', 'type-check', 'check-types', 'tsc'].find((s) => Object.hasOwn(scripts, s));
+  // npm init's placeholder test script always fails: it isn't a test.
+  const test = Object.hasOwn(scripts, 'test') && !/no test specified/.test(scripts.test) ? 'test' : undefined;
+  return [typecheck, Object.hasOwn(scripts, 'build') ? 'build' : undefined, test].filter((s): s is string => !!s);
+}

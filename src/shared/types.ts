@@ -113,7 +113,13 @@ export interface Ticket {
 }
 
 export interface ChangeSize { files: number; added: number; removed: number }
-export interface Handin { what: string; howTested: string; why?: string; check?: string; decisions?: string[] }
+export interface Handin {
+  what: string; howTested: string; why?: string; check?: string; decisions?: string[];
+  /** Checks the dev says fail without the change too, with why: Crewroom doesn't run them and shows the reason. */
+  skipChecks?: { script: string; why: string }[];
+  /** What Crewroom's own check at hand-in found, e.g. "typecheck, build and test passed". */
+  checks?: string;
+}
 /** A reviewer's check of one acceptance criterion, with what proves it. */
 export interface CriterionCheck { criterion: string; met: boolean | 'unverified'; proof: string }
 

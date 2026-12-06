@@ -113,6 +113,7 @@ export function TicketPanel(p: {
                   <dt>What changed</dt><dd>{t.handin.what}</dd>
                   {t.handin.why && <><dt>Why</dt><dd>{t.handin.why}</dd></>}
                   <dt>How it was tested</dt><dd>{t.handin.howTested}</dd>
+                  {t.handin.checks && <><dt>Checked by Crewroom</dt><dd>{t.handin.checks}</dd></>}
                   {t.handin.check && <><dt>What to check</dt><dd>{t.handin.check}</dd></>}
                   {!!t.handin.decisions?.length && <><dt>Decisions</dt><dd><ul>{t.handin.decisions.map((d, i) => <li key={i}>{d}</li>)}</ul></dd></>}
                   {!!t.packages?.length && <><dt>New packages</dt><dd><ul>{t.packages.map((x) => (

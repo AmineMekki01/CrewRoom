@@ -1015,3 +1015,12 @@ describe('a step that never started because Crewroom closed mid-handoff starts w
     expect(c.store.getTicket(t.id)!.status).toBe('in_review');
   });
 });
+
+test("Crewroom's own checks reach the PR and the reviewer", async () => {
+  const c = await ghCrew();
+  const t = await c.done('a', 'Amine', { files: { 'package.json': JSON.stringify({ scripts: { typecheck: 'true', test: 'true' } }) } });
+  expect(t.handin?.checks).toBe('typecheck and test passed');
+  expect((c.github.called('createPr')[0].args[1] as any).body).toContain('## Checked by Crewroom\ntypecheck and test passed');
+  const r = c.sessionOf(t.id, 'reviewer')!;
+  expect(JSON.stringify(c.fakeOf(r.id).send.mock.calls)).toContain('Crewroom already ran the project\'s checks on this branch: typecheck and test passed');
+}, 60000);

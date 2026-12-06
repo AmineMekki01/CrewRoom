@@ -119,14 +119,18 @@ script, one smoke test that opens the app), and make the other tickets depend on
 const WRITE_BROWSER_TESTS = `## Browser tests
 Write Playwright tests for the acceptance criteria (in the repo's existing browser-test setup), and run them.`;
 
+const CHECKED = `- When you hand in, Crewroom itself runs the project's typecheck, build and test scripts (package.json) in your
+  folder; if one fails, your work comes straight back with its output. Run them first with run_tests.
+`;
+
 const PROOF: Partial<Record<Role, [string, string]>> = {
   dev: [
     `- Before handing in, prove it works: start_app, try your change in the browser, take at least one screenshot of it
   working with browser_take_screenshot (no filename), and for UI changes record a short video of your change being used
   (browser_start_video, then use the change, then browser_stop_video: not just the page loading).
-`,
+${CHECKED}`,
     `- Before handing in, run the tests and check your change works.
-`,
+${CHECKED}`,
   ],
   reviewer: [
     'start_app and look at the change in the browser (required before your verdict). ',
