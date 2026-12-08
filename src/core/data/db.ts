@@ -137,6 +137,9 @@ export const migrations: string[] = [
    INSERT INTO repos (project_id, name, path, default_branch, github_repo, start_command, testing)
      SELECT id, name, path, default_branch, github_repo, dev_command, testing FROM projects;
    INSERT INTO ticket_repos (ticket_id, repo_id) SELECT t.id, r.id FROM tickets t JOIN repos r ON r.project_id = t.project_id;`,
+  // A playbook page per repo: what was the project's playbook is its repo's page. No repo = the project page (what spans repos).
+  `ALTER TABLE playbook_revisions ADD COLUMN repo_id INTEGER;
+   UPDATE playbook_revisions SET repo_id = (SELECT id FROM repos WHERE project_id = playbook_revisions.project_id ORDER BY position, id LIMIT 1);`,
 ];
 
 export function openDb(file: string): Db {

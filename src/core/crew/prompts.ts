@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Character, MemoryNote, Project, Role, Ticket } from '../../shared/types';
-import { onlyRepo } from '../../shared/repos';
 
 const ROLE_TEXT: Record<Role, string> = {
   chief: `You are the chief: the one the user asks about anything in any of their projects, now or years back. You
@@ -229,6 +228,15 @@ export function buildSystemPrompt(o: PromptInput): string {
     `## Your role\n${roleText(o.role, o.canProve ?? true)}`,
     ...(o.chief ? [] : [`## Project\n${o.project.name} (${o.project.path})`]),
   ];
+  if (!o.chief && o.project.repos.length > 1) {
+    const list = o.project.repos.map((r) => `- ${r.name} (${r.kind}): ${r.path}, ${r.githubRepo ? `GitHub ${r.githubRepo}` : 'no GitHub remote'}`).join('\n');
+    const mine = o.ticket ? o.project.repos.find((r) => r.id === o.ticket!.repoId) : undefined;
+    const rule = mine ? `Your ticket is in the ${mine.name} repo: that is the only one you change. Read the others when you need to look something up (an API, a config key).`
+      : o.role === 'lead' ? 'Every ticket names the one repo it changes (repo). Work that needs two repos is two tickets: the one that uses the other\'s change depends on it. In touches, paths start at the ticket\'s repo.'
+      : o.role === 'chat' ? 'You can read every repo. A ticket you propose names the one repo it changes (repo).'
+      : 'You can read every repo.';
+    parts.push(`## Repos\nThis project is made of several git repos.\n${list}\n${rule}`);
+  }
   if (o.chief) {
     parts.push(`## What you know now\n${o.chief.overview}`);
     if (o.chief.earlier) parts.push(`## Earlier in this chat\n${o.chief.earlier}`);
@@ -276,7 +284,7 @@ This ticket also needs a check on a phone. Do your web checks first, then:
 The simulator runs hidden: never ask the user to touch it. phone_appearance switches it to dark or light (it starts in light); for anything else you can't do on the phone, mark it unverified and say why.
 Report each phone scenario like the others, named "On iPhone: ...". Native behaviour you checked here is not "unverified".`);
   }
-  const testing = onlyRepo(o.project).testing;
+  const testing = o.project.repos.find((r) => r.testing !== 'web')?.testing ?? 'web';
   if (o.role === 'lead' && testing !== 'web') {
     const where = testing === 'ios' ? 'the iPhone Simulator' : 'an Android phone or emulator';
     parts.push(`## Phone checks\nQA tests the web build at phone size, and can also check a ticket in ${where}: slower, one at a time. Set needsNative on a ticket only when it touches what behaves differently on a phone than in a browser: the keyboard, the back button or gestures, screen readers, the clipboard, notifications, safe areas, permissions, or native modules. Leave it off for everything else; the user can change it before approving.`);

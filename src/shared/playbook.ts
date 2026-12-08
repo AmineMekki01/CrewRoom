@@ -9,4 +9,5 @@ export const SECTIONS = [
 ] as const;
 export type SectionId = (typeof SECTIONS)[number]['id'];
 
-export interface PlaybookRevision { id: number; projectId: number; section: SectionId; text: string; author: string; reason: string; at: number }
+/** repoId: the repo whose page it is on; null = the project page (what spans repos). */
+export interface PlaybookRevision { id: number; projectId: number; repoId: number | null; section: SectionId; text: string; author: string; reason: string; at: number }

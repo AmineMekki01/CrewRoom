@@ -279,3 +279,56 @@ describe('repos', () => {
     expect(fs.existsSync(`${file}.before-update`)).toBe(false);
   });
 });
+
+describe('several repos in a project', () => {
+  const draft = (key: string, repo?: string) => ({ key, title: key, spec: '', acceptance: [], dependsOn: [], assignee: 'Amine', ...(repo ? { repo } : {}) });
+  const two = () => {
+    const s = mem();
+    const p = s.addProject('/w/acme', [{ path: '/w/acme/api', name: 'api', kind: 'service' }, { path: '/w/acme/web', name: 'web', kind: 'app' }]);
+    return { s, p };
+  };
+
+  test('a project made from a parent folder holds the repos picked, in order', () => {
+    const { p } = two();
+    expect(p).toMatchObject({ path: '/w/acme', name: 'acme' });
+    expect(p.repos.map((r) => [r.name, r.path, r.kind, r.position])).toEqual([['api', '/w/acme/api', 'service', 0], ['web', '/w/acme/web', 'app', 1]]);
+  });
+
+  test('a repo is added later, renamed and given a kind; names stay unique in the project', () => {
+    const { s, p } = two();
+    const after = s.addRepo(p.id, { path: '/elsewhere/deploy', name: 'deploy', kind: 'config' });
+    expect(after.repos.map((r) => r.name)).toEqual(['api', 'web', 'deploy']);
+    expect(() => s.addRepo(p.id, { path: '/x/web', name: 'web', kind: 'app' })).toThrow(/already has a repo named web/);
+    expect(() => s.addRepo(p.id, { path: '/w/acme/api', name: 'api2', kind: 'app' })).toThrow(/already in this project/);
+    expect(s.updateRepo(after.repos[2].id, { name: 'argo', kind: 'config' }).repos[2]).toMatchObject({ name: 'argo', kind: 'config' });
+    expect(() => s.updateRepo(after.repos[2].id, { name: 'api' })).toThrow(/already has a repo named api/);
+    expect(() => s.updateRepo(after.repos[2].id, { name: 'my repo' })).toThrow(/letters, digits/);
+  });
+
+  test("a ticket goes to the repo its draft names; with one repo the name isn't needed", () => {
+    const { s, p } = two();
+    const [a, b] = s.createTickets(p.id, [draft('a', 'web'), draft('b', 'API')]);
+    expect([a.repoId, b.repoId]).toEqual([p.repos[1].id, p.repos[0].id]);
+    expect(() => s.createTickets(p.id, [draft('c')])).toThrow(/ticket "c": name its repo \(repo\): api or web/);
+    expect(() => s.createTickets(p.id, [draft('d', 'mobile')])).toThrow(/ticket "d": no repo "mobile" in this project: api or web/);
+    expect(s.listTickets(p.id)).toHaveLength(2); // a refused plan adds nothing
+    const one = s.addProject('/w/solo');
+    expect(s.createTickets(one.id, [draft('x')])[0].repoId).toBe(one.repos[0].id);
+  });
+
+  test("a planned ticket's repo can be changed", () => {
+    const { s, p } = two();
+    const [a] = s.createTickets(p.id, [draft('a', 'web')]);
+    expect(s.setTicketRepo(a.id, p.repos[0].id).repoId).toBe(p.repos[0].id);
+    expect(() => s.setTicketRepo(a.id, 999)).toThrow(/not in this project/);
+  });
+
+  test('a repo with tickets stays; one without can be removed, but never the last', () => {
+    const { s, p } = two();
+    s.createTickets(p.id, [draft('a', 'web')]);
+    expect(() => s.removeRepo(p.repos[1].id)).toThrow(/has tickets/);
+    expect(s.removeRepo(p.repos[0].id).repos.map((r) => r.name)).toEqual(['web']);
+    const solo = s.addProject('/w/solo');
+    expect(() => s.removeRepo(solo.repos[0].id)).toThrow(/only repo/);
+  });
+});

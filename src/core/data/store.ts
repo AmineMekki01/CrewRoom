@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Db } from './db';
-import { onlyRepo } from '../../shared/repos';
 import { turnRows, type TurnRow } from '../crew/cost';
-import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Repo, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../../shared/types';
+import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Repo, RepoDraft, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../../shared/types';
 
 type Row = Record<string, any>;
 
@@ -11,7 +10,7 @@ const toRepo = (r: Row): Repo => ({
   id: r.id, projectId: r.project_id, name: r.name, path: r.path, kind: r.kind, defaultBranch: r.default_branch,
   githubRepo: r.github_repo, startCommand: r.start_command, testing: r.testing, position: r.position,
 });
-const repoColumns = { defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing' } as const;
+const repoColumns = { name: 'name', kind: 'kind', defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing' } as const;
 /** Tickets with the repo each belongs to. */
 const TICKETS = 'SELECT *, (SELECT repo_id FROM ticket_repos WHERE ticket_id = tickets.id ORDER BY position LIMIT 1) AS repo_id FROM tickets';
 const toTicket = (r: Row): Ticket => ({
@@ -75,18 +74,19 @@ export class Store {
     repos: (this.db.prepare('SELECT * FROM repos WHERE project_id = ? ORDER BY position, id').all(r.id) as Row[]).map(toRepo),
   });
 
-  /** The project at this folder, made with one repo (the folder itself) if it's new. */
-  private projectAt(dir: string, name: string, hidden: 0 | 1): Project {
+  /** The project at this folder, made with its repos (the folder itself when none are given) if it's new. */
+  private projectAt(dir: string, name: string, hidden: 0 | 1, repos?: RepoDraft[]): Project {
     return this.db.transaction(() => {
       const made = this.db.prepare('INSERT OR IGNORE INTO projects (path, name, created_at, hidden) VALUES (?, ?, ?, ?)').run(dir, name, Date.now(), hidden);
       const row = this.db.prepare('SELECT * FROM projects WHERE path = ?').get(dir) as Row;
-      if (made.changes) this.db.prepare('INSERT INTO repos (project_id, name, path) VALUES (?, ?, ?)').run(row.id, name, dir);
+      if (made.changes) for (const r of repos?.length ? repos : [{ path: dir, name, kind: 'app' as const }]) this.addRepo(row.id, r);
       return this.toProject(row);
     })();
   }
 
-  addProject(dir: string): Project {
-    return this.projectAt(dir, path.basename(dir), 0);
+  /** `repos`: the git folders inside `dir` to work on; without them the folder itself is the one repo. */
+  addProject(dir: string, repos?: RepoDraft[]): Project {
+    return this.projectAt(dir, path.basename(dir), 0, repos);
   }
 
   getProject(id: number): Project | undefined {
@@ -133,12 +133,59 @@ export class Store {
     return this.getProject(id)!;
   }
 
+  private repoRow(id: number): Row {
+    const r = this.db.prepare('SELECT * FROM repos WHERE id = ?').get(id) as Row | undefined;
+    if (!r) throw new Error(`No repo #${id}.`);
+    return r;
+  }
+
+  /** A repo's name goes into folders, chips and PR titles: short, and one of a kind in its project. */
+  private checkRepoName(projectId: number, name: string, exceptId?: number): void {
+    if (!/^[\w.-]{1,40}$/.test(name)) throw new Error('A repo name is letters, digits, dots, dashes or underscores (up to 40).');
+    const taken = this.db.prepare('SELECT id FROM repos WHERE project_id = ? AND LOWER(name) = LOWER(?)').get(projectId, name) as Row | undefined;
+    if (taken && taken.id !== exceptId) throw new Error(`This project already has a repo named ${name}.`);
+  }
+
+  addRepo(projectId: number, r: RepoDraft): Project {
+    // The first repo of a project takes the project's own name as it is (a folder name can hold spaces).
+    const first = !this.db.prepare('SELECT 1 FROM repos WHERE project_id = ?').get(projectId);
+    if (!first) this.checkRepoName(projectId, r.name);
+    if (this.db.prepare('SELECT 1 FROM repos WHERE project_id = ? AND path = ?').get(projectId, r.path)) throw new Error(`${r.path} is already in this project.`);
+    const { n } = this.db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS n FROM repos WHERE project_id = ?').get(projectId) as { n: number };
+    this.db.prepare('INSERT INTO repos (project_id, name, path, kind, position) VALUES (?, ?, ?, ?, ?)').run(projectId, r.name, r.path, r.kind, n);
+    return this.getProject(projectId)!;
+  }
+
   /** Changes one repo and returns its project. */
-  updateRepo(id: number, patch: Partial<Pick<Repo, 'defaultBranch' | 'githubRepo' | 'startCommand' | 'testing'>>): Project {
+  updateRepo(id: number, patch: Partial<Pick<Repo, 'name' | 'kind' | 'defaultBranch' | 'githubRepo' | 'startCommand' | 'testing'>>): Project {
+    const row = this.repoRow(id);
+    if (patch.name != null) this.checkRepoName(row.project_id, patch.name, id);
     for (const [k, v] of Object.entries(patch)) {
       this.db.prepare(`UPDATE repos SET ${repoColumns[k as keyof typeof repoColumns]} = ? WHERE id = ?`).run(v, id);
     }
-    return this.getProject((this.db.prepare('SELECT project_id FROM repos WHERE id = ?').get(id) as Row).project_id)!;
+    return this.getProject(row.project_id)!;
+  }
+
+  /** Takes a repo out of its project (never touches the folder). One with tickets stays: their history points at it. */
+  removeRepo(id: number): Project {
+    const row = this.repoRow(id);
+    if (this.db.prepare('SELECT 1 FROM ticket_repos WHERE repo_id = ?').get(id)) throw new Error(`${row.name} has tickets, so it stays in the project.`);
+    if ((this.db.prepare('SELECT COUNT(*) AS n FROM repos WHERE project_id = ?').get(row.project_id) as { n: number }).n === 1) throw new Error(`${row.name} is the project's only repo.`);
+    this.db.prepare('DELETE FROM playbook_revisions WHERE repo_id = ?').run(id);
+    this.db.prepare('DELETE FROM repos WHERE id = ?').run(id);
+    return this.getProject(row.project_id)!;
+  }
+
+  /** Moves a ticket to another repo of its project. */
+  setTicketRepo(ticketId: number, repoId: number): Ticket {
+    const t = this.getTicket(ticketId)!;
+    if (!this.getProject(t.projectId)!.repos.some((r) => r.id === repoId)) throw new Error('That repo is not in this project.');
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM ticket_repos WHERE ticket_id = ?').run(ticketId);
+      this.db.prepare('INSERT INTO ticket_repos (ticket_id, repo_id) VALUES (?, ?)').run(ticketId, repoId);
+      this.db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(Date.now(), ticketId);
+    })();
+    return this.getTicket(ticketId)!;
   }
 
   /** Adds a lead's ticket plan in one transaction, resolving dependency keys to ticket ids. */
@@ -146,8 +193,12 @@ export class Store {
     return this.db.transaction(() => {
       const now = Date.now();
       const ids = new Map<string, number>();
-      const repo = onlyRepo(this.getProject(projectId)!);
+      const repos = this.getProject(projectId)!.repos;
+      const names = repos.map((r) => r.name).join(' or ');
       for (const d of drafts) {
+        if (!d.repo && repos.length > 1) throw new Error(`ticket "${d.key}": name its repo (repo): ${names}`);
+        const repo = d.repo ? repos.find((r) => r.name.toLowerCase() === d.repo!.trim().toLowerCase()) : repos[0];
+        if (!repo) throw new Error(`ticket "${d.key}": no repo "${d.repo}" in this project: ${names}`);
         const { lastInsertRowid } = this.db
           .prepare(
             `INSERT INTO tickets (project_id, title, spec, acceptance, depends_on, assignee, status, origin, needs_design, needs_native, touches, created_at, updated_at)

@@ -19,8 +19,11 @@ export type Safety = 'careful' | 'balanced' | 'handsoff';
 /** A permission answer, for the Safety page. */
 export interface Decision { at: number; character: string; what: string; decision: string }
 /** A git repo in a project. Today every project has exactly one. */
+export type RepoKind = 'app' | 'service' | 'library' | 'config';
+/** A repo to add to a project: its folder, short name and kind. */
+export interface RepoDraft { path: string; name: string; kind: RepoKind }
 export interface Repo {
-  id: number; projectId: number; name: string; path: string; kind: 'app' | 'service' | 'library' | 'config';
+  id: number; projectId: number; name: string; path: string; kind: RepoKind;
   defaultBranch: string | null; githubRepo: string | null; startCommand: string | null; testing: Testing; position: number;
 }
 /** path: the project's folder (where the lead, chats and meetings run). The code lives in its repos. */
@@ -136,6 +139,8 @@ export interface TicketDraft {
   key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean; needsNative?: boolean;
   /** Files or folders it will likely change: tickets that share some don't run at the same time. */
   touches?: string[];
+  /** The name of the repo it changes. Needed when the project has several. */
+  repo?: string;
 }
 
 export type SessionStatus = 'running' | 'waiting' | 'idle' | 'error' | 'stopped';

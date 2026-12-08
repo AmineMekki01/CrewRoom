@@ -41,7 +41,7 @@ export interface TeamPort {
   /** From a chat: an instruction into the character's own live work on an open ticket. */
   tellTicket(ctx: ToolCtx, ticketId: number, text: string): void;
   /** The project playbook: a new version of one section, by the calling character. */
-  updatePlaybook(ctx: ToolCtx, section: string, text: string, reason: string): void;
+  updatePlaybook(ctx: ToolCtx, section: string, text: string, reason: string, repo?: string): void;
   /** Phone checks (QA on a ticket marked for one): the iPhone Simulator. */
   nativeFor(ctx: ToolCtx): boolean;
   startNative(ctx: ToolCtx): Promise<string>;
@@ -68,6 +68,7 @@ const draftShape = z.object({
   needsDesign: z.boolean().optional().describe('True when it adds or changes what users see (screens, flows, wording): the designer writes a brief first and checks the result'),
   needsNative: z.boolean().optional().describe('Only when the project tests natively: true when the change behaves differently on a phone than in a browser, so QA also checks it on one'),
   touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
+  repo: z.string().optional().describe('Only in a project with several repos: the name of the one repo this ticket changes'),
 });
 
 export const shapes = {
@@ -140,6 +141,7 @@ export const shapes = {
     title: z.string(), spec: z.string().describe('What to build and why, in a few lines'),
     acceptance: z.array(z.string()).describe('How to know it is done'), assignee: z.string().optional().describe('A dev; defaults to you if you are a dev'),
     project: z.string().optional().describe('Chief only: the project it is for (its name)'),
+    repo: z.string().optional().describe('Only in a project with several repos: the name of the one repo this ticket changes'),
     touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
   },
   ...chiefShapes,
@@ -159,6 +161,7 @@ export const shapes = {
     section: z.enum(SECTIONS.map((s) => s.id) as [SectionId, ...SectionId[]]),
     text: z.string().describe('The whole section as it should read now: short steps and exact commands'),
     reason: z.string().describe('Why it changed, in one line: what failed or what you worked out'),
+    repo: z.string().optional().describe("Only in a project with several repos: the repo this section is about. Left out: your ticket's repo, or the project page (what spans repos) when you have no ticket"),
   },
 };
 
@@ -206,7 +209,12 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     const devs = ctx.team.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     const wrong = tickets.filter((t) => !devs.includes(t.assignee));
     if (wrong.length) return `Error: ${wrong.map((t) => t.assignee).join(', ')} can't take dev tickets. Assign to one of: ${devs.join(', ')}.`;
-    const made = ctx.team.proposePlan(ctx.projectId, ctx.sessionId, tickets);
+    let made: Ticket[];
+    try {
+      made = ctx.team.proposePlan(ctx.projectId, ctx.sessionId, tickets);
+    } catch (e) {
+      return `Error: ${(e as Error).message}`;
+    }
     return `Proposed ${made.length} ticket${made.length === 1 ? '' : 's'}. The user will review and approve the plan.\n${made.map(ticketLine).join('\n')}`;
   },
   async submit_design_brief(ctx, { brief }: { brief: string }) {
@@ -314,7 +322,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     ].join('\n');
   },
   ...chiefHandlers,
-  async propose_ticket(ctx, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[]; project?: string }) {
+  async propose_ticket(ctx, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[]; project?: string; repo?: string }) {
     if (ctx.role !== 'chat' && ctx.role !== 'chief') return 'Error: only a chat proposes single tickets; the lead plans with create_tickets.';
     let projectId = ctx.projectId;
     if (ctx.role === 'chief') {
@@ -348,12 +356,12 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
       return `Error: ${(e as Error).message}`;
     }
   },
-  async update_playbook(ctx, a: { section: string; text: string; reason: string }) {
+  async update_playbook(ctx, a: { section: string; text: string; reason: string; repo?: string }) {
     if (ctx.role === 'chat' || ctx.role === 'meeting') return 'Error: the playbook is kept by the people doing the work; tell the user what should change.';
     if (!a.text?.trim()) return 'Error: to clear a section, ask the user; it is theirs to clear.';
     if (!a.reason?.trim()) return 'Error: say in one line why it changed.';
     try {
-      ctx.team.updatePlaybook(ctx, a.section, a.text, a.reason);
+      ctx.team.updatePlaybook(ctx, a.section, a.text, a.reason, a.repo);
       return `Updated the playbook's ${a.section} section. Agents that start from now on see it.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
