@@ -18,7 +18,13 @@ export type Testing = 'web' | 'ios' | 'android';
 export type Safety = 'careful' | 'balanced' | 'handsoff';
 /** A permission answer, for the Safety page. */
 export interface Decision { at: number; character: string; what: string; decision: string }
-export interface Project { id: number; path: string; name: string; createdAt: number; defaultBranch: string | null; maxConcurrent: number; githubRepo: string | null; devCommand: string | null; testing: Testing; safety: Safety }
+/** A git repo in a project. Today every project has exactly one. */
+export interface Repo {
+  id: number; projectId: number; name: string; path: string; kind: 'app' | 'service' | 'library' | 'config';
+  defaultBranch: string | null; githubRepo: string | null; startCommand: string | null; testing: Testing; position: number;
+}
+/** path: the project's folder (where the lead, chats and meetings run). The code lives in its repos. */
+export interface Project { id: number; path: string; name: string; createdAt: number; maxConcurrent: number; safety: Safety; repos: Repo[] }
 /** A package a change adds, as Crewroom found it on npm. flags: what to look at (empty: nothing odd). */
 export interface PackageCheck { name: string; downloads: number | null; ageDays: number | null; flags: string[]; note?: string }
 /** An "Always for this project" answer: a website agents may reach, or a folder they may read. */
@@ -72,6 +78,8 @@ export interface Proposal {
 export interface Ticket {
   id: number;
   projectId: number;
+  /** The repo its work happens in. */
+  repoId: number | null;
   title: string;
   spec: string;
   acceptance: string[];

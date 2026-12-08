@@ -208,7 +208,7 @@ describe('meetings: review fixes', () => {
 
   test('I3: a kept item that fails is reported, and the others are not created twice', async () => {
     const c = await crew();
-    c.store.db.prepare('UPDATE projects SET default_branch = NULL WHERE id = ?').run(c.projectId);
+    c.store.db.prepare('UPDATE repos SET default_branch = NULL WHERE project_id = ?').run(c.projectId);
     const mt = c.store.addMeeting({ projectId: c.projectId, title: 'x', kind: 'discuss', host: 'Lea', participants: ['Lea'], maxReplies: 6 });
     c.store.updateMeeting(mt.id, { status: 'ended', outcome: { summary: 's', decisions: ['d1'], openQuestions: [], actions: [{ kind: 'ticket', title: 'T', detail: 'do it' }] } });
     const choice = { tickets: [0], plan: true, decisions: true, help: [] };

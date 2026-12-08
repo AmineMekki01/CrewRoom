@@ -56,20 +56,21 @@ test('Android is ready with a phone plugged in (or an emulator running) and Maes
 test("a project's testing choice is saved; native testing is only for phone apps", async () => {
   const { crew } = await import('./harness');
   const c = await crew();
-  expect(c.store.getProject(c.projectId)!.testing).toBe('web');
+  expect(c.store.getProject(c.projectId)!.repos[0].testing).toBe('web');
   expect(() => c.team.setTesting(c.projectId, 'ios')).toThrow(/only for phone apps/);
   fs.writeFileSync(path.join(c.proj, 'package.json'), JSON.stringify({ dependencies: { expo: '^51.0.0' } }));
-  expect(c.team.setTesting(c.projectId, 'ios').testing).toBe('ios');
-  expect(c.team.setTesting(c.projectId, 'web').testing).toBe('web');
+  expect(c.team.setTesting(c.projectId, 'ios').repos[0].testing).toBe('ios');
+  expect(c.team.setTesting(c.projectId, 'web').repos[0].testing).toBe('web');
   expect(() => c.team.setTesting(c.projectId, 'android')).toThrow(/Android .*not yet/);
 });
 
 test('the lead marks tickets that need a phone check only when the project tests natively', async () => {
   const { buildSystemPrompt } = await import('../src/core/crew/prompts');
-  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: null, testing: 'web' as const, safety: 'balanced' as const };
+  const repo = { id: 1, projectId: 1, name: 'p', path: '/p', kind: 'app' as const, defaultBranch: 'main', githubRepo: null, startCommand: null, testing: 'web' as 'web' | 'ios', position: 0 };
+  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, maxConcurrent: 3, safety: 'balanced' as const, repos: [repo] };
   const ch = { name: 'Lea', roles: ['lead'], tool: 'claude-code', personality: 'Lea.' } as any;
   expect(buildSystemPrompt({ character: ch, role: 'lead', project, devs: ['Amine'], roster: [] })).not.toMatch(/needsNative/);
-  const ios = buildSystemPrompt({ character: ch, role: 'lead', project: { ...project, testing: 'ios' }, devs: ['Amine'], roster: [] });
+  const ios = buildSystemPrompt({ character: ch, role: 'lead', project: { ...project, repos: [{ ...repo, testing: 'ios' }] }, devs: ['Amine'], roster: [] });
   expect(ios).toMatch(/needsNative/);
   expect(ios).toMatch(/iPhone Simulator/);
   expect(ios).toMatch(/keyboard/);
@@ -85,7 +86,7 @@ test("a ticket keeps the lead's phone-check mark, and the user can switch it off
 
 test('QA gets the phone guide only on a ticket with a phone check', async () => {
   const { buildSystemPrompt } = await import('../src/core/crew/prompts');
-  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, defaultBranch: 'main', maxConcurrent: 3, githubRepo: null, devCommand: 'x', testing: 'ios' as const, safety: 'balanced' as const };
+  const project = { id: 1, path: '/p', name: 'p', createdAt: 0, maxConcurrent: 3, safety: 'balanced' as const, repos: [{ id: 1, projectId: 1, name: 'p', path: '/p', kind: 'app' as const, defaultBranch: 'main', githubRepo: null, startCommand: 'x', testing: 'ios' as const, position: 0 }] };
   const ch = { name: 'Kai', roles: ['qa'], tool: 'codex', personality: 'Kai.' } as any;
   const ticket = { id: 9, title: 't', spec: 's', acceptance: ['a'], branch: 'b', port: 4100 } as any;
   expect(buildSystemPrompt({ character: ch, role: 'qa', project, ticket, devs: [], roster: [] })).not.toMatch(/start_native/);

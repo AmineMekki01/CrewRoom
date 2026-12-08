@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { migrations, openDb } from '../src/core/data/db';
 import { Store } from '../src/core/data/store';
 
@@ -114,8 +115,9 @@ test('project defaults', () => {
   const s = mem();
   const p = s.addProject('/tmp/p');
   expect(p.maxConcurrent).toBe(3);
-  expect(p.defaultBranch).toBeNull();
-  expect(s.updateProject(p.id, { defaultBranch: 'main', maxConcurrent: 2 })).toMatchObject({ defaultBranch: 'main', maxConcurrent: 2 });
+  expect(p.repos[0].defaultBranch).toBeNull();
+  expect(s.updateRepo(p.repos[0].id, { defaultBranch: 'main' }).repos[0].defaultBranch).toBe('main');
+  expect(s.updateProject(p.id, { maxConcurrent: 2 }).maxConcurrent).toBe(2);
 });
 
 test('removeProject deletes its tickets', () => {
@@ -147,12 +149,12 @@ test('tickets carry issue, PR and verdicts', () => {
     .toMatchObject({ issue: 12, pr: 14, reviewer: 'Lea', qa: 'Kai', failures: 1, verdicts: [v] });
 });
 
-test('projects carry githubRepo and devCommand', () => {
+test("a project's repo carries githubRepo and startCommand", () => {
   const s = mem();
   const p = s.addProject('/tmp/p');
-  expect(p).toMatchObject({ githubRepo: null, devCommand: null });
-  expect(s.updateProject(p.id, { githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' }))
-    .toMatchObject({ githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' });
+  expect(p.repos[0]).toMatchObject({ githubRepo: null, startCommand: null });
+  expect(s.updateRepo(p.repos[0].id, { githubRepo: 'me/notes', startCommand: 'npx expo start --web --port $PORT' }).repos[0])
+    .toMatchObject({ githubRepo: 'me/notes', startCommand: 'npx expo start --web --port $PORT' });
 });
 
 test('sessions keep one native id per tool', () => {
@@ -172,7 +174,7 @@ test("projects' App commands move into their playbook's Start command", () => {
   const db = openDb(':memory:');
   const store = new Store(db);
   const p = store.addProject('/tmp/mig');
-  store.updateProject(p.id, { devCommand: 'npx expo start --web --port $PORT' });
+  db.prepare('UPDATE projects SET dev_command = ? WHERE id = ?').run('npx expo start --web --port $PORT', p.id); // where it lived then
   db.exec(migrations[18]); // the migration that moves App commands into the playbook
   const again = db;
   expect(again.prepare("SELECT text, author FROM playbook_revisions WHERE project_id = ? AND section = 'start'").get(p.id))
@@ -188,4 +190,92 @@ test('homeProject is created once, hidden from listProjects, readable by id', ()
   expect(fs.existsSync(dir)).toBe(true);
   expect(s.listProjects().map((p) => p.path)).toEqual(['/tmp/p']);
   expect(s.getProject(h.id)?.path).toBe(dir);
+});
+
+describe('repos', () => {
+  test('a new project has one repo holding its folder', () => {
+    const s = mem();
+    const p = s.addProject('/tmp/x/my-app');
+    expect(p.repos).toEqual([{ id: expect.any(Number), projectId: p.id, name: 'my-app', path: '/tmp/x/my-app', kind: 'app',
+      defaultBranch: null, githubRepo: null, startCommand: null, testing: 'web', position: 0 }]);
+    expect(s.addProject('/tmp/x/my-app').repos).toEqual(p.repos); // adding it again adds no second repo
+    expect(s.listProjects()[0].repos).toEqual(p.repos);
+  });
+
+  test("the chief's home has a repo row too, so every project has one", () => {
+    const s = mem();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'home-')) + '/chief';
+    expect(s.homeProject(dir).repos).toHaveLength(1);
+    expect(s.homeProject(dir).repos).toHaveLength(1);
+  });
+
+  test('updateRepo changes one repo and returns its project', () => {
+    const s = mem();
+    const p = s.addProject('/tmp/p');
+    const after = s.updateRepo(p.repos[0].id, { defaultBranch: 'main', githubRepo: 'me/notes', startCommand: 'npm start', testing: 'ios' });
+    expect(after.id).toBe(p.id);
+    expect(after.repos[0]).toMatchObject({ defaultBranch: 'main', githubRepo: 'me/notes', startCommand: 'npm start', testing: 'ios' });
+  });
+
+  test("a new ticket belongs to the project's repo", () => {
+    const s = mem();
+    const p = s.addProject('/tmp/p');
+    const [t] = s.createTickets(p.id, [{ key: 'a', title: 'A', spec: '', acceptance: [], dependsOn: [], assignee: 'Amine' }]);
+    expect(t.repoId).toBe(p.repos[0].id);
+    expect(s.listTickets(p.id)[0].repoId).toBe(p.repos[0].id);
+  });
+
+  test('removing a project removes its repos', () => {
+    const s = mem();
+    const p = s.addProject('/tmp/p');
+    s.createTickets(p.id, [{ key: 'a', title: 'A', spec: '', acceptance: [], dependsOn: [], assignee: 'Amine' }]);
+    s.removeProject(p.id);
+    expect(s.db.prepare('SELECT COUNT(*) AS n FROM repos').get()).toEqual({ n: 0 });
+    expect(s.db.prepare('SELECT COUNT(*) AS n FROM ticket_repos').get()).toEqual({ n: 0 });
+  });
+
+  /** A database as the version before repos left it, with one project and two tickets. */
+  const oldDb = () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-')), 'swarm.db');
+    const at = migrations.findIndex((m) => m.includes('CREATE TABLE repos'));
+    const db = new Database(file);
+    for (const m of migrations.slice(0, at)) db.exec(m);
+    db.pragma(`user_version = ${at}`);
+    db.prepare(`INSERT INTO projects (id, path, name, created_at, default_branch, github_repo, dev_command, testing)
+      VALUES (7, '/w/morrow', 'Morrow', 1, 'main', 'me/morrow', 'npx expo start --web --port $PORT', 'ios')`).run();
+    db.prepare("INSERT INTO projects (id, path, name, created_at, hidden) VALUES (8, '/home/chief', 'Chief', 1, 1)").run();
+    for (const id of [3, 4]) {
+      db.prepare(`INSERT INTO tickets (id, project_id, title, spec, acceptance, depends_on, assignee, status, created_at, updated_at)
+        VALUES (?, 7, 't', '', '[]', '[]', 'Amine', 'merged', 1, 1)`).run(id);
+    }
+    db.close();
+    return file;
+  };
+
+  test("updating an older database moves each project's folder, branch, GitHub repo, start command and testing into one repo", () => {
+    const s = new Store(openDb(oldDb()));
+    const p = s.getProject(7)!;
+    expect(p).toMatchObject({ name: 'Morrow', path: '/w/morrow' });
+    expect(p.repos).toEqual([{ id: expect.any(Number), projectId: 7, name: 'Morrow', path: '/w/morrow', kind: 'app',
+      defaultBranch: 'main', githubRepo: 'me/morrow', startCommand: 'npx expo start --web --port $PORT', testing: 'ios', position: 0 }]);
+    expect(s.getProject(8)!.repos).toHaveLength(1);
+    expect(s.listTickets(7).map((t) => t.repoId)).toEqual([p.repos[0].id, p.repos[0].id]);
+  });
+
+  test('updating an older database keeps a copy of it as it was', () => {
+    const file = oldDb();
+    openDb(file).close();
+    const copy = new Database(`${file}.before-update`, { readonly: true });
+    expect(copy.prepare("SELECT name FROM sqlite_master WHERE name = 'repos'").get()).toBeUndefined();
+    expect(copy.prepare('SELECT name FROM projects WHERE id = 7').get()).toEqual({ name: 'Morrow' });
+    copy.close();
+    openDb(file).close(); // nothing to update: the copy is left alone
+    expect(fs.existsSync(`${file}.before-update`)).toBe(true);
+  });
+
+  test('a new database gets no copy', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-')), 'swarm.db');
+    openDb(file).close();
+    expect(fs.existsSync(`${file}.before-update`)).toBe(false);
+  });
 });

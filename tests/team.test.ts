@@ -70,7 +70,7 @@ function commitIn(wt: string, file: string) {
 
 test('setupProject makes the first commit and records the default branch', async () => {
   const { store, projectId } = await setup();
-  expect(store.getProject(projectId)!.defaultBranch).toBe('main');
+  expect(store.getProject(projectId)!.repos[0].defaultBranch).toBe('main');
 });
 
 test('nothing runs before approval', async () => {
@@ -409,7 +409,7 @@ describe('memory tools', async () => {
     const c = await crew();
     const s = c.mgr.start({ projectId: c.projectId, character: 'Amine', prompt: 'hi', title: 'x' });
     expect(await handlers.update_playbook({ ...ctxOf(c, s.id) }, { section: 'start', text: 'npm run web -- --port $PORT', reason: 'Expo needs web' })).toMatch(/^Updated/);
-    expect(c.store.getProject(c.projectId)!.devCommand).toBe('npm run web -- --port $PORT');
+    expect(c.store.getProject(c.projectId)!.repos[0].startCommand).toBe('npm run web -- --port $PORT');
     expect(await handlers.update_playbook({ ...ctxOf(c, s.id) }, { section: 'start', text: 'npm install\nnpm run web', reason: 'x' })).toMatch(/^Error: .*one line/);
   });
 

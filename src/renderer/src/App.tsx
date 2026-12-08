@@ -1,3 +1,4 @@
+import { repoOf } from '../../shared/repos';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Character, CharacterError, InboxItem, PermissionRequest, Project, Proposal, Session } from '../../shared/types';
 import { swarm } from './api';
@@ -360,7 +361,7 @@ export function App() {
             onRetry={(note) => attempt(() => swarm.retryTicket(ticket.id, note))}
             onAbandon={async () => { if (await attempt(() => swarm.abandonTicket(ticket.id))) setTicketId(null); }}
             onOpenSession={openSession}
-            githubRepo={project.githubRepo} testing={project.testing}
+            githubRepo={repoOf(project, ticket).githubRepo} testing={repoOf(project, ticket).testing}
             onCheckGitHub={() => attempt(() => swarm.pollGitHub(project.id))}
             onClose={() => setTicketId(null)}
           />

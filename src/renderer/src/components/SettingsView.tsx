@@ -1,3 +1,4 @@
+import { onlyRepo } from '../../../shared/repos';
 import { usdText } from '../../../shared/spend';
 import { useEffect, useState } from 'react';
 import type { Account, Character, Decision, ModelChoice, NativeCheck, NativeFix, PermissionRule, Project, Provider, Safety, Testing, Usage } from '../../../shared/types';
@@ -355,7 +356,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
             {projects.map((p) => (
               <div key={p.id} className="group-card">
                 <div className="setting-row">
-                  <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}{p.githubRepo ? ` · GitHub: ${p.githubRepo}` : ' · no GitHub remote: merges stay on this Mac'}</div></div>
+                  <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}{onlyRepo(p).githubRepo ? ` · GitHub: ${onlyRepo(p).githubRepo}` : ' · no GitHub remote: merges stay on this Mac'}</div></div>
                   <button className="danger-link" onClick={() => onRemoveProject(p.id)}>Remove</button>
                 </div>
                 <div className="setting-row">
@@ -465,14 +466,15 @@ function TestingSetting({ project }: { project: Project }) {
       {f.link && <button className="linkish" onClick={() => swarm.openExternal(f.link!)}>Open in the App Store</button>}
     </li>
   );
+  const testing = onlyRepo(project).testing;
   return (
     <div className="setting-row testing">
       <div className="grow">
         <b>How QA tests the app</b>
-        <div className="note">{TESTING.find((t) => t.id === project.testing)!.hint}</div>
+        <div className="note">{TESTING.find((t) => t.id === testing)!.hint}</div>
         <div className="segmented" role="group" aria-label="How QA tests the app">
           {TESTING.map((t) => (
-            <button key={t.id} className={project.testing === t.id ? 'on' : ''} aria-pressed={project.testing === t.id} disabled={!ready(t.id) && project.testing !== t.id}
+            <button key={t.id} className={testing === t.id ? 'on' : ''} aria-pressed={testing === t.id} disabled={!ready(t.id) && testing !== t.id}
               title={ready(t.id) ? t.hint : 'Install what is missing below first'}
               onClick={() => swarm.setTesting(project.id, t.id).then(() => setError(null), (e) => setError(message(e)))}>{t.label}</button>
           ))}

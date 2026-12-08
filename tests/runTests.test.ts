@@ -98,7 +98,7 @@ test('an app started before run_tests is running again after it, and the result 
   const c = await crew();
   const { a } = await c.twoDevs();
   const t = c.store.getTicket(a.id)!;
-  c.store.updateProject(c.projectId, { devCommand: `node -e "require('http').createServer((q,s)=>s.end('x')).listen(Number(process.argv[1]))" $PORT` });
+  c.store.updateRepo(c.store.getProject(c.projectId)!.repos[0].id, { startCommand: `node -e "require('http').createServer((q,s)=>s.end('x')).listen(Number(process.argv[1]))" $PORT` });
   fs.writeFileSync(path.join(t.worktree!, 'package.json'), JSON.stringify({ scripts: { test: 'echo ok' } }));
   const dev = c.store.listSessions(c.projectId).find((s) => s.ticketId === t.id && s.role === 'dev')!;
   const ctx = { team: c.team, sessionId: dev.id, character: 'Amine', role: 'dev' as const, projectId: c.projectId, ticketId: t.id };

@@ -32,6 +32,7 @@ import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
 import type { Store } from '../data/store';
+import { onlyRepo, repoOf } from '../../shared/repos';
 import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend, HomeSummary } from '../../shared/types';
 import type { Character, Feature, InboxItem, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../../shared/types';
 
@@ -101,8 +102,8 @@ export class Team extends EventEmitter implements TeamPort {
     this.guards = new Guards(this);
     this.setups = new SessionSetups(this, { home: o.home, crewMcp: o.crewMcp });
     this.memory = o.memory ?? new Memory(store.db, null);
-    // The playbook's Start command is what start_app runs (kept on the project for the places that read it).
-    this.playbook = new Playbook(store.db, (projectId, command) => this.emit('project', this.store.updateProject(projectId, { devCommand: command })));
+    // The playbook's Start command is what start_app runs (kept on the repo for the places that read it).
+    this.playbook = new Playbook(store.db, (projectId, command) => this.emit('project', this.store.updateRepo(onlyRepo(this.project(projectId)).id, { startCommand: command })));
     this.meetings = new Meetings(this);
     this.meetings.on('auto-ended', (m: Meeting) => {
       this.addItem({ projectId: m.projectId, kind: 'meeting', meetingId: m.id, text: `"${m.title}" wrapped up after 3 hours with no messages. ${m.host} wrote the outcome: keep what you want from it.` });
@@ -337,13 +338,13 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** Makes the project a repo with a first commit, records its branch and installs the guard hooks. */
   async setupProject(projectId: number): Promise<{ project: Project; hookNote?: string }> {
-    const p = this.project(projectId);
+    const repo = onlyRepo(this.project(projectId));
     return this.lock(projectId).run(async () => {
-      const branch = await setupRepo(p.path);
-      const hooks = await installHooks(p.path);
-      const githubRepo = await this.github.repoOf(p.path);
-      this.emit('project', this.store.updateProject(projectId, { defaultBranch: branch, githubRepo }));
-      this.adoptStartCommand(projectId, p.path);
+      const branch = await setupRepo(repo.path);
+      const hooks = await installHooks(repo.path);
+      const githubRepo = await this.github.repoOf(repo.path);
+      this.emit('project', this.store.updateRepo(repo.id, { defaultBranch: branch, githubRepo }));
+      this.adoptStartCommand(projectId, repo.path);
       const project = this.project(projectId);
       return { project, hookNote: hooks.note };
     });
@@ -417,7 +418,7 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   startPlan(projectId: number, lead: string, spec: string): Session {
-    if (!this.project(projectId).defaultBranch) throw new Error('Set up git for this project first.');
+    if (!onlyRepo(this.project(projectId)).defaultBranch) throw new Error('Set up git for this project first.');
     return this.mgr.start({
       projectId, character: lead, role: 'lead', title: `Plan: ${spec.trim().split('\n')[0].slice(0, 50)}`,
       prompt: `Plan this work for the team:\n\n${spec.trim()}`,
@@ -454,15 +455,15 @@ export class Team extends EventEmitter implements TeamPort {
     const approved = planned.map((t) => this.setStatus(t.id, 'approved'));
     this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
     const p = this.project(projectId);
-    if (p.githubRepo) {
-      try {
-        for (const t of approved) {
-          const issue = await this.github.createIssue(p.path, t.title, issueBody(t));
-          this.emit('ticket', this.store.updateTicket(t.id, { issue }));
-        }
-      } catch (e) {
-        this.addItem({ projectId, kind: 'alert', text: `Couldn't create GitHub issues: ${(e as Error).message}. The tickets run anyway.` });
+    try {
+      for (const t of approved) {
+        const repo = repoOf(p, t);
+        if (!repo.githubRepo) continue;
+        const issue = await this.github.createIssue(repo.path, t.title, issueBody(t));
+        this.emit('ticket', this.store.updateTicket(t.id, { issue }));
       }
+    } catch (e) {
+      this.addItem({ projectId, kind: 'alert', text: `Couldn't create GitHub issues: ${(e as Error).message}. The tickets run anyway.` });
     }
     void this.tick(projectId);
     return approved.map((t) => this.store.getTicket(t.id)!);
@@ -473,14 +474,14 @@ export class Team extends EventEmitter implements TeamPort {
    * repo or command already stored is kept.
    */
   async refreshProjects(): Promise<void> {
-    for (const p of this.store.listProjects()) {
-      if (!p.defaultBranch || (p.githubRepo && p.devCommand)) continue;
-      const githubRepo = p.githubRepo ?? (await this.github.repoOf(p.path));
-      if (githubRepo !== p.githubRepo) this.emit('project', this.store.updateProject(p.id, { githubRepo }));
-      if (!p.devCommand) this.adoptStartCommand(p.id, p.path);
-      if (githubRepo && !p.githubRepo) {
+    for (const p of this.store.listProjects()) for (const repo of p.repos) {
+      if (!repo.defaultBranch || (repo.githubRepo && repo.startCommand)) continue;
+      const githubRepo = repo.githubRepo ?? (await this.github.repoOf(repo.path));
+      if (githubRepo !== repo.githubRepo) this.emit('project', this.store.updateRepo(repo.id, { githubRepo }));
+      if (!repo.startCommand) this.adoptStartCommand(p.id, repo.path);
+      if (githubRepo && !repo.githubRepo) {
         // Tickets that were waiting for a local merge now go through the PR flow instead of getting stuck.
-        for (const t of this.store.listTickets(p.id)) if (t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, { what: t.notes || t.title, howTested: '(built before the PR flow)' });
+        for (const t of this.store.listTickets(p.id)) if (repoOf(p, t).id === repo.id && t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, { what: t.notes || t.title, howTested: '(built before the PR flow)' });
       }
     }
   }
@@ -530,10 +531,10 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** How QA tests the project: the web build, or also natively (phone apps only). */
   setTesting(projectId: number, testing: Testing): Project {
-    const p = this.project(projectId);
-    if (testing !== 'web' && !isMobileProject(p.path)) throw new Error('Native testing is only for phone apps (React Native or Expo).');
+    const repo = onlyRepo(this.project(projectId));
+    if (testing !== 'web' && !isMobileProject(repo.path)) throw new Error('Native testing is only for phone apps (React Native or Expo).');
     if (testing === 'android') throw new Error('Android phone checks are not yet available: use Web only or Web + iPhone for now.');
-    const project = this.store.updateProject(projectId, { testing });
+    const project = this.store.updateRepo(repo.id, { testing });
     this.emit('project', project);
     return project;
   }
@@ -555,16 +556,17 @@ export class Team extends EventEmitter implements TeamPort {
         i.sessionIds.some((id) => this.store.getSession(id)?.role === 'dev'));
       if (asked) throw new Error("you're waiting for the user's answer to your question: finish what doesn't depend on it, then end your turn. The answer wakes you; hand in after it.");
       const p = this.project(t.projectId);
-      if (!t.worktree || !p.defaultBranch) throw new Error('this ticket has no worktree');
+      const repo = repoOf(p, t);
+      if (!t.worktree || !repo.defaultBranch) throw new Error('this ticket has no worktree');
       // Screenshots saved with a file name land in the worktree: move them to the proof folder before checking it's clean.
-      if (p.githubRepo) await sweepProof(t.worktree, evidenceDir(this.o.home, t, 'dev'));
-      const st = await branchStatus(t.worktree, p.defaultBranch, t.branch ?? undefined);
+      if (repo.githubRepo) await sweepProof(t.worktree, evidenceDir(this.o.home, t, 'dev'));
+      const st = await branchStatus(t.worktree, repo.defaultBranch, t.branch ?? undefined);
       if (st.midOperation) throw new Error('finish or abort the rebase or merge in progress first');
       if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
       if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
       if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
       // Never push a secret: the change's added lines are scanned first (the value is never repeated, here or to the user).
-      const hits = scanDiff(await addedDiff(t.worktree, p.defaultBranch));
+      const hits = scanDiff(await addedDiff(t.worktree, repo.defaultBranch));
       if (hits.length) {
         const where = hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.kind})`).join(', ');
         this.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id, sessionIds: [],
@@ -573,14 +575,14 @@ export class Team extends EventEmitter implements TeamPort {
       }
       // Kept once the work is accepted for review (a refused hand-in leaves nothing behind).
       const keep = async () => {
-        const size = await diffSize(t.worktree!, p.defaultBranch!).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
+        const size = await diffSize(t.worktree!, repo.defaultBranch!).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
         const packages = await this.checkNewPackages(t, p).catch((e) => { console.error(`package check of #${t.id} failed:`, e); return null; });
         this.store.updateTicket(t.id, { size, packages, ...(done ? { handin: done } : {}) });
       };
-      if (p.githubRepo) {
+      if (repo.githubRepo) {
         if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
         // Spec §21: the dev proves it works, when proof is possible (an app command and a browser).
-        if (p.devCommand && this.browser) {
+        if (repo.startCommand && this.browser) {
           if (t.appRound < t.round) throw new Error('Run the app first (start_app) and try your change in the browser.');
           if (!listProof(evidenceDir(this.o.home, t, 'dev')).some((x) => x.kind === 'image')) {
             throw new Error('Attach proof: take at least one screenshot of the feature working with browser_take_screenshot (no filename); for UI changes also record a short video (browser_start_video / browser_stop_video).');
@@ -608,12 +610,13 @@ export class Team extends EventEmitter implements TeamPort {
   /** Stage 2 local merge (no PRs yet): merge the branch in the project folder, then clean up and unblock. */
   async merge(ticketId: number): Promise<Ticket> {
     const t = this.ticket(ticketId);
-    if (this.project(t.projectId).githubRepo) return this.pipeline.merge(ticketId);
-    if (t.status !== 'in_review') throw new Error('Only tickets waiting for review can be merged.');
     const p = this.project(t.projectId);
+    const repo = repoOf(p, t);
+    if (repo.githubRepo) return this.pipeline.merge(ticketId);
+    if (t.status !== 'in_review') throw new Error('Only tickets waiting for review can be merged.');
     const merged = await this.lock(p.id).run(async () => {
       try {
-        await mergeBranch(p.path, t.branch!, p.defaultBranch!);
+        await mergeBranch(repo.path, t.branch!, repo.defaultBranch!);
       } catch (e) {
         if (e instanceof MergeConflictError) throw this.sendBackForConflict(t, p, e.files);
         throw e;
@@ -626,7 +629,7 @@ export class Team extends EventEmitter implements TeamPort {
       const s = this.store.sessionForTicket(t.id);
       try {
         if (s) this.mgr.close(s.id);
-        await removeWorktree(p.path, t.worktree!, t.branch!);
+        await removeWorktree(repo.path, t.worktree!, t.branch!);
         // ponytail: best effort; the closing agent process may still be writing here. Leftovers are harmless scratch files.
         fs.rmSync(path.join(this.o.home, 'tmp', String(p.id), String(t.id)), { recursive: true, force: true, maxRetries: 3 });
       } catch (e) {
@@ -654,7 +657,7 @@ export class Team extends EventEmitter implements TeamPort {
     if (!o.fresh && cached && Date.now() - cached.at < 60_000) return cached.value;
     const p = this.project(projectId);
     const open = this.store.listTickets(projectId).filter((t) => t.branch && OPEN_WORK.includes(t.status));
-    const changes = await Promise.all(open.map(async (t) => ({ ticketId: t.id, files: await changedFiles(p.path, p.defaultBranch ?? 'main', t.branch!) })));
+    const changes = await Promise.all(open.map(async (t) => ({ ticketId: t.id, files: await changedFiles(repoOf(p, t).path, repoOf(p, t).defaultBranch ?? 'main', t.branch!) })));
     const value = findOverlaps(changes);
     this.overlapCache.set(projectId, { at: Date.now(), value });
     return value;
@@ -791,15 +794,16 @@ export class Team extends EventEmitter implements TeamPort {
   /** Spec §9: a ticket that conflicts with main goes back to its dev to rebase, then comes back for review. */
   private sendBackForConflict(t: Ticket, p: Project, files: string[]): Error {
     const list = files.join(', ');
-    this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', notes: `Sent back: conflicts with ${p.defaultBranch} in ${list}.` }));
+    const main = repoOf(p, t).defaultBranch;
+    this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', notes: `Sent back: conflicts with ${main} in ${list}.` }));
     this.resolveTicketItems(t.id);
     const s = this.store.sessionForTicket(t.id);
     if (s) {
-      this.mgr.deliver(s.id, 'Crewroom', `${p.defaultBranch} changed and your branch now conflicts with it in ${list}. ` +
-        `Rebase your branch on ${p.defaultBranch} (git rebase ${p.defaultBranch}), resolve the conflicts keeping both features working, ` +
+      this.mgr.deliver(s.id, 'Crewroom', `${main} changed and your branch now conflicts with it in ${list}. ` +
+        `Rebase your branch on ${main} (git rebase ${main}), resolve the conflicts keeping both features working, ` +
         'run your checks again, commit, then call update_ticket with in_review.', { wake: true });
     }
-    return new Error(`${list} conflict${files.length === 1 ? 's' : ''} with ${p.defaultBranch}, so the merge was undone. #${t.id} was sent back to ${t.assignee} to update the branch; it comes back to you when ready.`);
+    return new Error(`${list} conflict${files.length === 1 ? 's' : ''} with ${main}, so the merge was undone. #${t.id} was sent back to ${t.assignee} to update the branch; it comes back to you when ready.`);
   }
 
   /**
@@ -830,8 +834,8 @@ export class Team extends EventEmitter implements TeamPort {
     const p = this.project(t.projectId);
     await this.pipeline.teardown(t, p);
     this.resolveTicketItems(t.id);
-    if (t.pr) await this.github.closePr(p.path, t.pr, 'Abandoned in Crewroom.').catch((e) => console.error('close PR:', e));
-    if (t.issue) await this.github.closeIssue(p.path, t.issue, 'Abandoned in Crewroom.').catch((e) => console.error('close issue:', e));
+    if (t.pr) await this.github.closePr(repoOf(p, t).path, t.pr, 'Abandoned in Crewroom.').catch((e) => console.error('close PR:', e));
+    if (t.issue) await this.github.closeIssue(repoOf(p, t).path, t.issue, 'Abandoned in Crewroom.').catch((e) => console.error('close issue:', e));
     this.store.deleteTicket(t.id);
     this.emit('ticketDeleted', t.id);
     for (const o of this.store.listTickets(p.id)) this.emit('ticket', o);
@@ -946,12 +950,12 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** Runs the caller's app: a dev from its worktree on the ticket's port, QA from its copy on port + 5. */
   async startApp(ctx: ToolCtx): Promise<string> {
-    const { key, cwd, port, p } = this.appFor(ctx);
-    if (!p.devCommand) throw new Error("the playbook has no Start command. Work out the one line that starts the app on $PORT and write it with update_playbook (section start); if you can't, ask the user (ask_human).");
+    const { key, cwd, port, p, repo } = this.appFor(ctx);
+    if (!repo.startCommand) throw new Error("the playbook has no Start command. Work out the one line that starts the app on $PORT and write it with update_playbook (section start); if you can't, ask the user (ask_human).");
     // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
     const scratch = path.join(this.o.home, 'tmp', String(p.id));
     const npmCache = path.join(agentCache(this.o.home), 'npm');
-    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache, hidden: crewroomSecrets(this.o.home) }, ownRoots: this.ticketFolders(ctx) });
+    const { url } = await this.apps.start(key, { cwd, command: repo.startCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache, hidden: crewroomSecrets(this.o.home) }, ownRoots: this.ticketFolders(ctx) });
     const t = this.store.getTicket(ctx.ticketId!)!;
     if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
     if (ctx.role === 'reviewer') this.reviewerRan.add(`${t.id}:${t.round}`);
@@ -960,9 +964,10 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** New packages in the change, looked up on npm (anything odd shows on Ready to merge). */
   private async checkNewPackages(t: Ticket, p: Project): Promise<PackageCheck[] | null> {
-    const names = await newPackages(t.worktree!, p.defaultBranch!);
+    const base = repoOf(p, t).defaultBranch!;
+    const names = await newPackages(t.worktree!, base);
     if (!names.length) return null;
-    const found = await checkPackages(names, await basePackages(t.worktree!, p.defaultBranch!), this.o.npm);
+    const found = await checkPackages(names, await basePackages(t.worktree!, base), this.o.npm);
     return found; // what's odd shows on Ready to merge, where the user decides
   }
 
@@ -970,7 +975,7 @@ export class Team extends EventEmitter implements TeamPort {
   nativeFor(ctx: ToolCtx): boolean {
     if (ctx.role !== 'qa' || ctx.ticketId == null) return false;
     const t = this.store.getTicket(ctx.ticketId);
-    return !!t?.needsNative && this.project(t.projectId).testing === 'ios';
+    return !!t?.needsNative && repoOf(this.project(t.projectId), t).testing === 'ios';
   }
 
   private phone(ctx: ToolCtx) {
@@ -1073,7 +1078,7 @@ export class Team extends EventEmitter implements TeamPort {
       for (const script of scripts) {
         const r = await this.runScript({ projectId: t.projectId, key, cwd: t.worktree!, port: t.port!, roots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)], script, timeoutMs: Math.max(1000, deadline - Date.now()) });
         if (r.code === 0 && !r.timedOut) continue;
-        throw new Error(`before review Crewroom runs ${all.map((s) => `npm run ${s}`).join(', ')}, and npm run ${script} failed (${r.timedOut ? 'out of time' : `exit ${r.code}`}). Nothing was handed in. Fix it, commit, and hand in again. If it fails without your change too (check on ${this.project(t.projectId).defaultBranch}), hand in with skip_checks: [{ script: "${script}", why }] and the user will see why.\n\n${r.output.split('\n').slice(-60).join('\n')}`);
+        throw new Error(`before review Crewroom runs ${all.map((s) => `npm run ${s}`).join(', ')}, and npm run ${script} failed (${r.timedOut ? 'out of time' : `exit ${r.code}`}). Nothing was handed in. Fix it, commit, and hand in again. If it fails without your change too (check on ${repoOf(this.project(t.projectId), t).defaultBranch}), hand in with skip_checks: [{ script: "${script}", why }] and the user will see why.\n\n${r.output.split('\n').slice(-60).join('\n')}`);
       }
     } finally {
       this.testing.delete(key);
@@ -1095,9 +1100,10 @@ export class Team extends EventEmitter implements TeamPort {
     const t = ctx.ticketId != null ? this.store.getTicket(ctx.ticketId) : undefined;
     if (!t?.worktree || t.port == null) throw new Error('You have no ticket with a worktree to run.');
     const p = this.project(t.projectId);
-    if (ctx.role === 'qa') return { key: `${t.id}-qa`, cwd: qaWorktree(this.o.home, t), port: t.port + QA_PORT_OFFSET, p };
-    if (ctx.role === 'reviewer') return { key: `${t.id}-review`, cwd: reviewWorktree(this.o.home, t), port: t.port + REVIEW_PORT_OFFSET, p };
-    return { key: `${t.id}-dev`, cwd: t.worktree, port: t.port, p };
+    const repo = repoOf(p, t);
+    if (ctx.role === 'qa') return { key: `${t.id}-qa`, cwd: qaWorktree(this.o.home, t), port: t.port + QA_PORT_OFFSET, p, repo };
+    if (ctx.role === 'reviewer') return { key: `${t.id}-review`, cwd: reviewWorktree(this.o.home, t), port: t.port + REVIEW_PORT_OFFSET, p, repo };
+    return { key: `${t.id}-dev`, cwd: t.worktree, port: t.port, p, repo };
   }
 
   rosterText(projectId: number): string {
@@ -1222,10 +1228,11 @@ export class Team extends EventEmitter implements TeamPort {
 
   private async dispatch(projectId: number): Promise<void> {
     const p = this.store.getProject(projectId);
-    if (!p?.defaultBranch) return;
+    if (!p) return;
     let tickets = this.store.listTickets(projectId);
     const merged = new Set(tickets.filter((t) => t.status === 'merged').map((t) => t.id));
     for (const t of tickets.filter((x) => x.status === 'approved')) {
+      if (!repoOf(p, t).defaultBranch) continue; // its repo isn't set up for git yet
       tickets = this.store.listTickets(projectId);
       // Without GitHub, in_review means "waiting for the user's merge", not agent work.
       if (busyCount(p, tickets) >= p.maxConcurrent) return;
@@ -1255,12 +1262,13 @@ export class Team extends EventEmitter implements TeamPort {
     try {
       await this.lock(p.id).run(async () => {
         // On GitHub, start from what is merged there: the project folder's main can be behind (pulled late, or not at all).
-        let base = p.defaultBranch!;
-        if (p.githubRepo) {
-          await fetchBranch(p.path, base).then(() => { base = `origin/${base}`; },
+        const repo = repoOf(p, t);
+        let base = repo.defaultBranch!;
+        if (repo.githubRepo) {
+          await fetchBranch(repo.path, base).then(() => { base = `origin/${base}`; },
             (e) => console.error(`#${t.id} starts from the local ${base}: fetching it failed:`, (e as Error).message));
         }
-        await createWorktree(p.path, worktree, branch, base);
+        await createWorktree(repo.path, worktree, branch, base);
       });
     } catch (e) {
       this.blockTicket(t.id, `Could not create the worktree: ${(e as Error).message}`);

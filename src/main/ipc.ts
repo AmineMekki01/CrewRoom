@@ -17,6 +17,7 @@ import type { SessionManager } from '../core/agents/sessionManager';
 import type { Store } from '../core/data/store';
 import type { Team } from '../core/crew/team';
 import type { MeetingKind, NoteKind, Safety, Testing } from '../shared/types';
+import { onlyRepo, repoOf } from '../shared/repos';
 import type { notifications } from './notifications';
 
 export type Handlers = Record<string, (...a: any[]) => unknown>;
@@ -81,10 +82,10 @@ export function crewHandlers(ctx: IpcContext): Handlers {
     removeRule: (id: number) => team.removeRule(id),
     setSafety: (projectId: number, safety: Safety) => team.setSafety(projectId, safety),
     recentDecisions: (projectId: number) => team.recentDecisions(projectId),
-    projectGit: (projectId: number) => gitState(store.getProject(projectId)!.path),
+    projectGit: (projectId: number) => gitState(onlyRepo(store.getProject(projectId)!).path),
     setupProject: async (projectId: number) => {
       const p = store.getProject(projectId)!;
-      const st = await gitState(p.path);
+      const st = await gitState(onlyRepo(p).path);
       const ok = await confirm(
         `Set up git in "${p.name}"?`,
         `Crewroom will ${st.repo ? '' : 'create a git repo and '}commit ${st.fileCount} file${st.fileCount === 1 ? '' : 's'} as "Initial commit" (files in .gitignore are skipped). Each agent then works on its own copy and branch.`,
@@ -104,10 +105,11 @@ export function crewHandlers(ctx: IpcContext): Handlers {
     merge: async (ticketId: number) => {
       const t = store.getTicket(ticketId)!;
       const p = store.getProject(t.projectId)!;
-      const detail = p.githubRepo
-        ? `Merges PR #${t.pr} on GitHub (${p.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${p.defaultBranch} here and removes the ticket's worktrees.`
-        : `Merges ${t.branch} in ${p.path}, then removes the ticket's worktree and branch.`;
-      if (!(await confirm(p.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${p.defaultBranch}?`, detail, 'Merge'))) return false;
+      const repo = repoOf(p, t);
+      const detail = repo.githubRepo
+        ? `Merges PR #${t.pr} on GitHub (${repo.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${repo.defaultBranch} here and removes the ticket's worktrees.`
+        : `Merges ${t.branch} in ${repo.path}, then removes the ticket's worktree and branch.`;
+      if (!(await confirm(repo.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${repo.defaultBranch}?`, detail, 'Merge'))) return false;
       await team.merge(ticketId);
       return true;
     },
@@ -119,7 +121,7 @@ export function crewHandlers(ctx: IpcContext): Handlers {
     resume: (itemId: number) => team.resume(itemId),
     ticketCosts: (projectId: number) => team.ticketCosts(projectId),
     setTesting: (projectId: number, testing: Testing) => team.setTesting(projectId, testing),
-    nativeCheck: async (projectId: number) => ({ mobile: isMobileProject(store.getProject(projectId)!.path), ...(await checkNative()) }),
+    nativeCheck: async (projectId: number) => ({ mobile: isMobileProject(onlyRepo(store.getProject(projectId)!).path), ...(await checkNative()) }),
     listMessages: (projectId: number) => store.listMessages(projectId),
     startImprove: (i: { projectId: number; lead: string; helpers: string[]; question: string }) =>
       team.startImprove(i.projectId, i.lead, i.helpers, i.question).lead,
@@ -201,7 +203,9 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       const s = store.getSession(sessionId)!;
       // Spec §30: outside the sandbox, OpenCode would run a branch's own plugins and MCP commands. Refuse those.
       if (s.provider === 'opencode' && s.cwd) {
-        const base = store.getProject(s.projectId)?.defaultBranch ?? 'main';
+        const p = store.getProject(s.projectId);
+        const t = s.ticketId != null ? store.getTicket(s.ticketId) : undefined;
+        const base = (p && (t ? repoOf(p, t) : onlyRepo(p)).defaultBranch) ?? 'main';
         const changed = await opencodeConfigChanges(s.cwd, base);
         if (changed.length) throw new Error(`This branch changes OpenCode's project config (${changed.join(', ')}): taking over would run it on your machine. Review it first.`);
       }

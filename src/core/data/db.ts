@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import Database from 'better-sqlite3';
 
 export type Db = Database.Database;
@@ -125,6 +126,17 @@ export const migrations: string[] = [
    CREATE TRIGGER summaries_au AFTER UPDATE OF text ON summaries BEGIN
      INSERT INTO summaries_fts(summaries_fts, rowid, text) VALUES ('delete', old.id, old.text);
      INSERT INTO summaries_fts(rowid, text) VALUES (new.id, new.text); END;`,
+  // A project holds repos. Each project's folder, branch, GitHub repo, start command and testing move into one repo row,
+  // and each ticket is tied to that repo. The old project columns stay as they were and are no longer read.
+  `CREATE TABLE repos (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, path TEXT NOT NULL,
+     kind TEXT NOT NULL DEFAULT 'app', default_branch TEXT, github_repo TEXT, start_command TEXT, testing TEXT NOT NULL DEFAULT 'web',
+     position INTEGER NOT NULL DEFAULT 0);
+   CREATE INDEX repos_by_project ON repos(project_id, position, id);
+   CREATE TABLE ticket_repos (ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, repo_id INTEGER NOT NULL REFERENCES repos(id),
+     position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (ticket_id, repo_id));
+   INSERT INTO repos (project_id, name, path, default_branch, github_repo, start_command, testing)
+     SELECT id, name, path, default_branch, github_repo, dev_command, testing FROM projects;
+   INSERT INTO ticket_repos (ticket_id, repo_id) SELECT t.id, r.id FROM tickets t JOIN repos r ON r.project_id = t.project_id;`,
 ];
 
 export function openDb(file: string): Db {
@@ -132,6 +144,12 @@ export function openDb(file: string): Db {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   const version = db.pragma('user_version', { simple: true }) as number;
+  // Before an existing database is updated, keep one copy of it as it was (the newest update replaces the last copy).
+  if (version > 0 && version < migrations.length && file !== ':memory:') {
+    const copy = `${file}.before-update`;
+    fs.rmSync(copy, { force: true });
+    db.exec(`VACUUM INTO '${copy.replace(/'/g, "''")}'`);
+  }
   for (let v = version; v < migrations.length; v++) {
     db.transaction(() => {
       db.exec(migrations[v]);
