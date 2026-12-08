@@ -59,6 +59,12 @@ function createWindow(): void {
     },
   });
   win.on('closed', () => (win = null));
+  // Command 0 opens Home (the rail's shortcut); without this the default menu resets the zoom with it.
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown' || input.key !== '0' || !(process.platform === 'darwin' ? input.meta : input.control) || input.alt || input.shift) return;
+    e.preventDefault();
+    win?.webContents.send('swarm:goHome');
+  });
   // Only our own page may ever load in this window: it has access to the terminal and agents.
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

@@ -11,6 +11,7 @@ import { basePackages, checkPackages, newPackages, type FetchJson } from '../saf
 import { IosRunner } from '../workspace/simulator';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../../shared/parallel';
+import { MAX_AGENTS, busyCount, busyEverywhere, home } from './home';
 import { packagesNote } from '../../shared/review';
 import { Memory } from '../memory/memory';
 import { Meetings } from './meeting';
@@ -30,7 +31,7 @@ import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
 import type { Store } from '../data/store';
-import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend } from '../../shared/types';
+import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend, HomeSummary } from '../../shared/types';
 import type { Character, Feature, InboxItem, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../../shared/types';
 
 const PORT_BASE = 4100;
@@ -163,6 +164,23 @@ export class Team extends EventEmitter implements TeamPort {
   /** Open inbox items for a project, newest first. */
   inbox(projectId: number): InboxItem[] {
     return this.store.openInbox(projectId);
+  }
+
+  /** Home: every project at a glance, with what waits on the user in each. */
+  home(now = Date.now()): HomeSummary {
+    return home(this.store, this.maxAgents(), now);
+  }
+
+  /** "Agents at once, all projects": tickets with an agent at work, counted over every project. */
+  maxAgents(): number {
+    return Number(this.store.getSetting('max_agents')) || MAX_AGENTS;
+  }
+
+  setMaxAgents(n: number): number {
+    const max = Math.min(24, Math.max(1, Math.round(n) || 1));
+    this.store.setSetting('max_agents', String(max));
+    for (const p of this.store.listProjects()) void this.tick(p.id, false); // a higher cap lets waiting tickets start
+    return max;
   }
 
   /** ask_human: a question for the user's inbox. Non-blocking: the answer arrives later as a message. */
@@ -820,8 +838,14 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** The scheduler: starts approved tickets whose dependencies are merged, up to the project's limit. */
-  tick(projectId: number): Promise<void> {
-    const next = (this.ticks.get(projectId) ?? Promise.resolve()).then(() => this.dispatch(projectId));
+  tick(projectId: number, others = true): Promise<void> {
+    const next = (this.ticks.get(projectId) ?? Promise.resolve()).then(() => this.dispatch(projectId)).then(() => {
+      // A ticket that left here may have freed room under the cap across projects: the others look again.
+      if (!others) return;
+      for (const p of this.store.listProjects()) {
+        if (p.id !== projectId && this.store.listTickets(p.id).some((t) => t.status === 'approved')) void this.tick(p.id, false);
+      }
+    });
     this.ticks.set(projectId, next.catch(() => undefined));
     return next;
   }
@@ -1203,8 +1227,8 @@ export class Team extends EventEmitter implements TeamPort {
     for (const t of tickets.filter((x) => x.status === 'approved')) {
       tickets = this.store.listTickets(projectId);
       // Without GitHub, in_review means "waiting for the user's merge", not agent work.
-      const busy = tickets.filter((x) => BUSY.includes(x.status) && (p.githubRepo || x.status !== 'in_review')).length;
-      if (busy >= p.maxConcurrent) return;
+      if (busyCount(p, tickets) >= p.maxConcurrent) return;
+      if (busyEverywhere(this.store) >= this.maxAgents()) return; // the cap across projects (Home shows it)
       if (!t.dependsOn.every((dep) => merged.has(dep))) continue;
       // Two tickets changing the same files at once end in a merge conflict: the later one waits.
       if (waitsFor(t, tickets)) continue;

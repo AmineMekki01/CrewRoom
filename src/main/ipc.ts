@@ -112,6 +112,8 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       return true;
     },
     inbox: (projectId: number) => team.inbox(projectId),
+    home: () => team.home(),
+    setMaxAgents: (n: number) => team.setMaxAgents(n),
     answer: (itemId: number, answer: string) => team.answer(itemId, answer),
     dismiss: (itemId: number) => team.dismiss(itemId),
     resume: (itemId: number) => team.resume(itemId),

@@ -51,6 +51,8 @@ export function Board(p: {
   sessions: Session[];
   characters: Character[];
   selected: number | null;
+  /** Tickets with an agent at work in all projects, and the cap on them: a queued ticket says when it waits for that. */
+  agents?: { busy: number; max: number };
   /** What each ticket cost so far, by id. */
   costs?: Record<number, TicketSpend>;
   /** Open tickets changing the same files (spec §25). */
@@ -174,7 +176,9 @@ export function Board(p: {
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
                       {t.status === 'approved' && !waitingOn.length && (() => {
                         const w = waitsFor(t, p.tickets);
-                        return w ? <span className="note" title={`Both change ${w.files.join(', ')}`}>waits for #{w.ticket}: same files ({w.files.slice(0, 2).join(', ')}{w.files.length > 2 ? '…' : ''})</span> : null;
+                        if (w) return <span className="note" title={`Both change ${w.files.join(', ')}`}>waits for #{w.ticket}: same files ({w.files.slice(0, 2).join(', ')}{w.files.length > 2 ? '…' : ''})</span>;
+                        return p.agents && p.agents.busy >= p.agents.max
+                          ? <span className="note" title="Settings › General: Agents at once, all projects">waits for a free agent: {p.agents.busy} of {p.agents.max} busy in all projects</span> : null;
                       })()}
                       {(p.overlaps ?? []).filter((o) => o.ticketId === t.id || o.with === t.id).map((o) => (
                         <span key={`${o.ticketId}-${o.with}`} className="overlap" title={`Both change: ${o.files.join(', ')}`}>

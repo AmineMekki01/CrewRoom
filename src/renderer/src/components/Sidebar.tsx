@@ -22,6 +22,8 @@ const PLACES: { id: Place; label: string }[] = [
 /** The left nav: the five places, the crew and what each is doing, the accounts' room, and the terminal. */
 export function Sidebar(p: {
   view: View; onPlace: (p: Place) => void; hasProject: boolean;
+  /** Where you are: the project's name and folder, or Home. */
+  title: string; subtitle: string; onProjectSettings: () => void;
   openTickets: number; running: number;
   characters: Character[]; characterErrors: CharacterError[]; status: Record<string, CrewStatus>; characterName: string | null; onCharacter: (name: string) => void;
   accounts: AccountRow[]; onAccounts: () => void;
@@ -35,6 +37,7 @@ export function Sidebar(p: {
   const chief = p.characters.find((c) => c.roles.includes('chief'));
   return (
     <nav id="main-nav" className={`sidebar ${p.open ? 'open' : ''}`} aria-label="Main" onClick={(e) => { if ((e.target as HTMLElement).closest('button')) p.onNavigate(); }}>
+      <div className="side-head"><b>{p.title}</b><span className="note">{p.subtitle}</span></div>
       <button className={`nav-item ${p.chiefOn ? 'on' : ''}`} aria-current={p.chiefOn ? 'page' : undefined} onClick={p.onChief}
         title={chief ? `${chief.name}: ask about any project` : 'Chief: give a character the chief role to ask about every project'}>
         <Icon name="bulb" /><span className="nav-text">{chief ? `Ask ${chief.name}` : 'Chief'}</span>
@@ -46,6 +49,9 @@ export function Sidebar(p: {
           {x.id === 'activity' && p.running > 0 && <span className="nav-count live">{p.running} running</span>}
         </button>
       ))}
+      {p.hasProject && (
+        <button className="nav-item" onClick={p.onProjectSettings} title="Project settings"><Icon name="settings" /><span className="nav-text">Project settings</span></button>
+      )}
 
       <div className="nav-label">Crew</div>
       {p.characters.filter((c) => c.roles.some((r) => r !== 'chief')).map((c) => {
