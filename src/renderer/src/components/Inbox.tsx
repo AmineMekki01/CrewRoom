@@ -41,9 +41,13 @@ export function Inbox(p: {
   onPauseResumed: (itemId: number) => void;
   onPermission: (requestId: string, d: 'allow' | 'deny') => void;
   onOpen: (item: InboxItem) => void;
+  /** Home: merge a ready ticket without opening its project. */
+  onMerge?: (item: InboxItem) => void;
+  /** Home: one list per project under its own heading, so no "Needs you" title and no empty state. */
+  bare?: boolean;
 }) {
   const { needsYou, updates } = inboxSections(p.items);
-  if (!p.items.length) {
+  if (!p.items.length && !p.bare) {
     return (
       <div className="ibx-empty">
         <Icon name="check" size={28} />
@@ -54,8 +58,8 @@ export function Inbox(p: {
   }
   const canOpen = (i: InboxItem) => !!i.ticketId || i.sessionIds.length > 0 || i.kind === 'plan' || i.kind === 'proposal';
   return (
-    <div className="ibx">
-      {needsYou.length > 0 && <div className="ibx-section"><span>Needs you</span><span className="ibx-count">{needsYou.length}</span></div>}
+    <div className={p.bare ? 'ibx bare' : 'ibx'}>
+      {needsYou.length > 0 && !p.bare && <div className="ibx-section"><span>Needs you</span><span className="ibx-count">{needsYou.length}</span></div>}
       {needsYou.map((i) => {
         const k = KIND[i.kind];
         return (
@@ -75,7 +79,8 @@ export function Inbox(p: {
                   <button onClick={() => p.onPermission(i.requestId!, 'deny')}>Deny</button>
                 </>}
                 {i.kind === 'alert' && i.sessionIds.length > 1 && <button className="primary" onClick={() => p.onResume(i.id)}>Resume both</button>}
-                {canOpen(i) && <button className={i.kind === 'review' || i.kind === 'plan' || i.kind === 'proposal' ? 'primary' : ''} onClick={() => p.onOpen(i)}>{k.action}</button>}
+                {i.kind === 'review' && i.ticketId != null && p.onMerge && <button className="primary" onClick={() => p.onMerge!(i)}>Merge</button>}
+                {canOpen(i) && <button className={(i.kind === 'review' && !p.onMerge) || i.kind === 'plan' || i.kind === 'proposal' ? 'primary' : ''} onClick={() => p.onOpen(i)}>{k.action}</button>}
                 {(i.kind === 'alert' || i.kind === 'question') && <button className="ibx-link" onClick={() => p.onDismiss(i.id)}>Dismiss</button>}
               </div>
             </div>

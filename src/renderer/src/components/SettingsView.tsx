@@ -295,7 +295,9 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
 
 /** Settings like any desktop app: General (appearance), Projects (each project's own settings), Accounts. */
 export type SettingsSection = 'general' | 'projects' | 'accounts';
-export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax }: {
+export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax, maxAgents, onMaxAgents }: {
+  /** "Agents at once, all projects". */
+  maxAgents: number; onMaxAgents: (n: number) => void;
   section: SettingsSection; onSection: (s: SettingsSection) => void; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void;
   themeChoice: ThemeChoice; onTheme: (c: ThemeChoice) => void;
   projects: Project[]; onAddProject: () => void; onRemoveProject: (id: number) => void; onSetMax: (id: number, n: number) => void;
@@ -327,6 +329,14 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                     <button key={c} className={themeChoice === c ? 'on' : ''} aria-pressed={themeChoice === c} onClick={() => onTheme(c)}>{c === 'night' ? 'Dark' : c[0].toUpperCase() + c.slice(1)}</button>
                   ))}
                 </div>
+              </div>
+              <div className="setting-row">
+                <div className="grow"><b>Up to {maxAgents} agents at once, in all projects</b><div className="note">The most tickets worked on at the same time across every project. Each project also has its own limit, under Projects. A ticket held back by this says so on its board.</div></div>
+                <span className="stepper" role="group" aria-label="Agents at once, all projects">
+                  <button onClick={() => onMaxAgents(maxAgents - 1)} disabled={maxAgents <= 1} aria-label="Fewer">−</button>
+                  <b>{maxAgents}</b>
+                  <button onClick={() => onMaxAgents(maxAgents + 1)} disabled={maxAgents >= 24} aria-label="More">+</button>
+                </span>
               </div>
               <ResumeSetting />
               <div className="setting-row">

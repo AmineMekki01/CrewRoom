@@ -188,6 +188,13 @@ export interface Message { id: number; projectId: number; ticketId: number | nul
 export type InboxKind = 'question' | 'alert' | 'plan' | 'proposal' | 'review' | 'permission' | 'memory' | 'playbook' | 'meeting' | 'stuck' | 'resumed';
 
 /** Something that needs the user: a question, an alert, a plan or work to review, a permission request. */
+/** One project on Home: what waits on the user (most urgent first), its tickets in flight, who works now, today's cost. */
+export interface HomeProject {
+  projectId: number; name: string; waiting: InboxItem[]; inProgress: number; inReview: number;
+  working: { character: string; role: Role; ticketId: number | null }[]; costToday: number;
+}
+/** Home: every project at a glance. `agents`: tickets with an agent at work in all projects, and the cap on them. */
+export interface HomeSummary { projects: HomeProject[]; waiting: number; agents: { busy: number; max: number } }
 export interface InboxItem {
   id: number;
   projectId: number;
@@ -335,6 +342,12 @@ export interface SwarmApi {
   onProject(cb: (p: Project) => void): Unsubscribe;
   // Team talk (Stage 2b)
   inbox(projectId: number): Promise<InboxItem[]>;
+  /** Home: every project at a glance, with what waits on the user in each. */
+  home(): Promise<HomeSummary>;
+  /** "Agents at once, all projects" (1 to 24); returns what was kept. */
+  setMaxAgents(n: number): Promise<number>;
+  /** Command 0 was pressed (the app menu would otherwise take it for the zoom). */
+  onGoHome(cb: () => void): Unsubscribe;
   answer(itemId: number, answer: string): Promise<void>;
   dismiss(itemId: number): Promise<void>;
   resume(itemId: number): Promise<void>;

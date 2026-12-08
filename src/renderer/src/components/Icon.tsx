@@ -1,6 +1,7 @@
 /** The app's few icons, as stroke SVGs that take the text colour. */
 const PATHS: Record<string, string> = {
   board: 'M4 4h5v16H4zM10.5 4h5v11h-5zM17 4h3.5v7H17z',
+  home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z',
   crew: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19c.9-3.2 3.2-5 6-5s5.1 1.8 6 5M16 5a3 3 0 0 1 0 6M18 14c1.6.7 2.6 2.4 3 5',
   meetings: 'M3 6h12v8H8l-5 4zM15 9h6v8l-3-2.5h-6',
   memory: 'M5 4h11l3 3v13H5zM9 10h7M9 14h7M9 18h4',
