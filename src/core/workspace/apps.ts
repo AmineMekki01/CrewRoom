@@ -3,22 +3,48 @@ import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { SECRET_HOME_PATHS } from '../safety/secrets';
 
 const KEEP_LINES = 300;
 
 interface App { proc: ChildProcess; lines: string[]; exited: boolean }
 
+/** What an app's sandbox is built from. `hidden`: more it must never read (Crewroom's own accounts and database). */
+export interface AppSandbox { hidden?: string[]; home?: string; sshAgent?: string }
+
 /**
- * macOS sandbox profile for an agent's app: anything is allowed except file writes outside its own folders, temp
- * folders and tool caches. An agent can edit what the app runs, so the app must not write the user's files, the
- * project's .git (hooks, config) or shell profiles.
+ * macOS sandbox profile for an agent's app, its tests and the checks at hand-in. An agent can edit what these run, so:
+ * - writes: only its own folders, temp folders and tool caches (never the user's files, the project's .git or shell
+ *   profiles);
+ * - reads: everything except the user's credential folders and tool logins (ssh, cloud and GitHub logins, keychains,
+ *   browser data, shell history) and what `hidden` lists. The project's own .env files stay readable: the app needs them;
+ * - Docker and the ssh agent are out of reach: either one would hand over every file and key again.
+ * The network stays open: apps and their tests call the services they are built on.
  */
-export function appSandboxProfile(writable: string[]): string {
-  const home = os.homedir();
-  const dirs = [...writable, '/private/tmp', '/private/var/folders', '/dev', path.join(home, '.expo'), path.join(home, '.cache')];
+export function appSandboxProfile(writable: string[], o: AppSandbox = {}): string {
+  const home = o.home ?? os.homedir();
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
-  const subpaths = [...new Set(dirs.flatMap((d) => [d, real(d)]))].map((d) => `(subpath ${JSON.stringify(d)})`).join(' ');
-  return `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* ${subpaths})`;
+  const paths = (dirs: string[]) => [...new Set(dirs.flatMap((d) => [d, real(d)]))].map((d) => `(subpath ${JSON.stringify(d)})`).join(' ');
+  const dirs = [...writable, '/private/tmp', '/private/var/folders', '/dev', path.join(home, '.expo'), path.join(home, '.cache')];
+  const hidden = [...SECRET_HOME_PATHS.map((s) => path.join(home, s)), ...(o.hidden ?? [])];
+  const agent = o.sshAgent ?? process.env.SSH_AUTH_SOCK;
+  const sockets = ['/var/run/docker.sock', ...['.docker', '.colima', '.orbstack', '.rd', '.gnupg', 'Library/Containers/com.docker.docker'].map((d) => path.join(home, d)), ...(agent ? [agent] : [])];
+  return [
+    '(version 1)', '(allow default)',
+    '(deny file-write*)', `(allow file-write* ${paths(dirs)})`,
+    `(deny file-read* ${paths(hidden)})`,
+    `(deny network-outbound (remote unix-socket ${paths(sockets)}))`,
+  ].join('\n');
+}
+
+/** Names of environment variables that carry a secret: never handed to an agent's app. */
+const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|AUTH|COOKIE|SESSION/i;
+/** A value with a login in it: scheme://user:password@host. */
+const LOGIN_URL = /:\/\/[^/\s:@]+:[^/\s@]+@/;
+
+/** Crewroom's environment without the secrets in it (tokens, keys, URLs with a password): what an agent's app starts with. */
+export function appEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] != null && !SECRET_ENV.test(e[0]) && !LOGIN_URL.test(e[1])));
 }
 
 /**
@@ -44,10 +70,10 @@ export function opencodeSandboxProfile(writable: string[], agentHome: string): s
   ].join('\n');
 }
 
-export function runSandboxed(o: { cwd: string; command: string; env?: Record<string, string>; writable: string[]; timeoutMs: number }): Promise<{ code: number | null; output: string; timedOut: boolean }> {
+export function runSandboxed(o: { cwd: string; command: string; env?: Record<string, string>; writable: string[]; timeoutMs: number } & AppSandbox): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const proc = spawn('/usr/bin/sandbox-exec', ['-p', appSandboxProfile([o.cwd, ...o.writable]), '/bin/sh', '-c', o.command], {
-      cwd: o.cwd, detached: true, env: { ...process.env, BROWSER: 'none', CI: '1', ...o.env },
+    const proc = spawn('/usr/bin/sandbox-exec', ['-p', appSandboxProfile([o.cwd, ...o.writable], o), '/bin/sh', '-c', o.command], {
+      cwd: o.cwd, detached: true, env: { ...appEnv(), BROWSER: 'none', CI: '1', ...o.env },
     });
     const lines: string[] = [];
     const keep = (d: Buffer) => {
@@ -105,18 +131,18 @@ export class AppRunner {
   private apps = new Map<string, App>();
   private lastLogs = new Map<string, string[]>();
 
-  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[]; npmCache?: string }; ownRoots?: string[] }): Promise<{ url: string }> {
+  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[]; npmCache?: string; hidden?: string[] }; ownRoots?: string[] }): Promise<{ url: string }> {
     await this.stopAndWait(key, o.port);
     if (o.ownRoots && (await portOpen(o.port))) await freeOwnPort(o.port, o.ownRoots); // a server this ticket left behind
     if (await portOpen(o.port)) throw new Error(`The app didn't start: port ${o.port} is already in use by another program.`);
     const command = o.command.replaceAll('$PORT', String(o.port));
     // Own process group, so stopping it also stops npx/expo children.
     const [bin, args] = o.sandbox
-      ? ['/usr/bin/sandbox-exec', ['-p', appSandboxProfile(o.sandbox.writable), '/bin/sh', '-c', command]]
+      ? ['/usr/bin/sandbox-exec', ['-p', appSandboxProfile(o.sandbox.writable, o.sandbox), '/bin/sh', '-c', command]]
       : ['/bin/sh', ['-c', command]];
     const proc = spawn(bin, args, {
       cwd: o.cwd, detached: true,
-      env: { ...process.env, PORT: String(o.port), BROWSER: 'none', CI: '1', ...(o.sandbox?.npmCache ? { npm_config_cache: o.sandbox.npmCache } : {}) },
+      env: { ...(o.sandbox ? appEnv() : process.env), PORT: String(o.port), BROWSER: 'none', CI: '1', ...(o.sandbox?.npmCache ? { npm_config_cache: o.sandbox.npmCache } : {}) },
     });
     const app: App = { proc, lines: [], exited: false };
     this.apps.set(key, app);

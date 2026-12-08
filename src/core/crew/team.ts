@@ -11,6 +11,7 @@ import { basePackages, checkPackages, newPackages, type FetchJson } from '../saf
 import { IosRunner } from '../workspace/simulator';
 import { addTurns, turnsBySession } from './cost';
 import { BUSY, waitsFor } from '../../shared/parallel';
+import { crewroomSecrets } from '../safety/secrets';
 import { MAX_AGENTS, busyCount, busyEverywhere, home } from './home';
 import { packagesNote } from '../../shared/review';
 import { Memory } from '../memory/memory';
@@ -950,7 +951,7 @@ export class Team extends EventEmitter implements TeamPort {
     // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
     const scratch = path.join(this.o.home, 'tmp', String(p.id));
     const npmCache = path.join(agentCache(this.o.home), 'npm');
-    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache }, ownRoots: this.ticketFolders(ctx) });
+    const { url } = await this.apps.start(key, { cwd, command: p.devCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache, hidden: crewroomSecrets(this.o.home) }, ownRoots: this.ticketFolders(ctx) });
     const t = this.store.getTicket(ctx.ticketId!)!;
     if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
     if (ctx.role === 'reviewer') this.reviewerRan.add(`${t.id}:${t.round}`);
@@ -1047,7 +1048,7 @@ export class Team extends EventEmitter implements TeamPort {
     const run = `npm run ${o.script}`;
     const r = await runSandboxed({
       cwd: o.cwd, command: o.installBrowsers ? `npx playwright install chromium && ${run}` : run, timeoutMs: o.timeoutMs,
-      writable: [path.join(this.o.home, 'tmp', String(o.projectId)), cache],
+      writable: [path.join(this.o.home, 'tmp', String(o.projectId)), cache], hidden: crewroomSecrets(this.o.home),
       env: { PORT: String(o.port), npm_config_cache: path.join(cache, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(cache, 'ms-playwright') },
     });
     const head = `${run} → ${r.timedOut ? `stopped after ${Math.round(o.timeoutMs / 60_000)} minutes` : `exit ${r.code}`}${busy.others.length ? ` (port ${o.port} is used by another program: tests that need it can fail)` : ''}`;

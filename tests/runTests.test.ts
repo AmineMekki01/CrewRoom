@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { runSandboxed, freeOwnPort } from '../src/core/workspace/apps';
+import { appSandboxProfile, runSandboxed, freeOwnPort } from '../src/core/workspace/apps';
 import { crew, git } from './harness';
 import { handlers } from '../src/core/crew/teamTools';
 
@@ -150,4 +150,39 @@ describe('Crewroom checks the work at hand-in', () => {
     expect(out).toMatch(/is now in_review/);
     expect(t.handin?.checks).toBe('test passed · ⚠ build skipped: fails on main too (missing env)');
   }, 60000);
+});
+
+describe("what an agent's app can never reach", () => {
+  test("the user's credential folders, Crewroom's accounts and secrets in the environment are out of reach; the rest still works", async () => {
+    const home = fs.realpathSync(tmp());
+    const dir = tmp();
+    fs.mkdirSync(path.join(home, '.ssh'));
+    fs.writeFileSync(path.join(home, '.ssh', 'id_ed25519'), 'SSHKEY');
+    fs.writeFileSync(path.join(home, 'notes.txt'), 'plain-file');
+    const accounts = path.join(home, 'crewroom', 'accounts');
+    fs.mkdirSync(accounts, { recursive: true });
+    fs.writeFileSync(path.join(accounts, 'token'), 'ACCOUNTTOKEN');
+    const before = { ...process.env };
+    Object.assign(process.env, { GITHUB_TOKEN: 'ghp_x', ANTHROPIC_API_KEY: 'sk-x', DATABASE_URL: 'postgres://u:pw@db/x', MY_SETTING: 'kept' });
+    try {
+      const r = await runSandboxed({
+        cwd: dir, home, hidden: [accounts], env: { PORT: '4321' }, writable: [], timeoutMs: 15000,
+        command: `cat "${home}/.ssh/id_ed25519"; cat "${accounts}/token"; cat "${home}/notes.txt"; echo "gh=\${GITHUB_TOKEN:-none} key=\${ANTHROPIC_API_KEY:-none} db=\${DATABASE_URL:-none} mine=$MY_SETTING port=$PORT path=\${PATH:+set}"`,
+      });
+      expect(r.output).not.toContain('SSHKEY');
+      expect(r.output).not.toContain('ACCOUNTTOKEN');
+      expect(r.output).toContain('plain-file');
+      expect(r.output).toContain('gh=none key=none db=none mine=kept port=4321 path=set');
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in before)) delete process.env[k];
+    }
+  });
+
+  test('Docker and the ssh agent are out of reach too: either would hand over every file and key', () => {
+    const p = appSandboxProfile([], { home: '/Users/someone', sshAgent: '/private/tmp/agent.sock' });
+    expect(p).toContain('(deny network-outbound');
+    for (const s of ['/var/run/docker.sock', '/Users/someone/.docker', '/private/tmp/agent.sock']) expect(p).toContain(JSON.stringify(s));
+    expect(p).toContain(`(deny file-read* `);
+    expect(p).toContain(JSON.stringify('/Users/someone/.config/gh'));
+  });
 });

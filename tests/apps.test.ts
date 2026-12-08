@@ -122,5 +122,8 @@ describe('apps run in a sandbox', () => {
 
 test('the app sandbox keeps the shared npm cache read-only', async () => {
   const { appSandboxProfile } = await import('../src/core/workspace/apps');
-  expect(appSandboxProfile(['/w/1'])).not.toContain(path.join(os.homedir(), '.npm'));
+  // Only the line that allows writes: ~/.npmrc is named further down, among what the app can't read.
+  const writes = appSandboxProfile(['/w/1']).split('\n').find((l) => l.startsWith('(allow file-write*'))!;
+  expect(writes).toContain('"/w/1"');
+  expect(writes).not.toContain(path.join(os.homedir(), '.npm'));
 });
