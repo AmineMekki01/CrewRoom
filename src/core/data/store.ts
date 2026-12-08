@@ -1,17 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Db } from './db';
+import { onlyRepo } from '../../shared/repos';
 import { turnRows, type TurnRow } from '../crew/cost';
-import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../../shared/types';
+import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Repo, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../../shared/types';
 
 type Row = Record<string, any>;
 
-const toProject = (r: Row): Project => ({
-  id: r.id, path: r.path, name: r.name, createdAt: r.created_at, defaultBranch: r.default_branch, maxConcurrent: r.max_concurrent,
-  githubRepo: r.github_repo, devCommand: r.dev_command, testing: r.testing ?? 'web', safety: r.safety ?? 'balanced',
+const toRepo = (r: Row): Repo => ({
+  id: r.id, projectId: r.project_id, name: r.name, path: r.path, kind: r.kind, defaultBranch: r.default_branch,
+  githubRepo: r.github_repo, startCommand: r.start_command, testing: r.testing, position: r.position,
 });
+const repoColumns = { defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing' } as const;
+/** Tickets with the repo each belongs to. */
+const TICKETS = 'SELECT *, (SELECT repo_id FROM ticket_repos WHERE ticket_id = tickets.id ORDER BY position LIMIT 1) AS repo_id FROM tickets';
 const toTicket = (r: Row): Ticket => ({
-  id: r.id, projectId: r.project_id, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
+  id: r.id, projectId: r.project_id, repoId: r.repo_id ?? null, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
   worktree: r.worktree, port: r.port, issue: r.issue, pr: r.pr, reviewer: r.reviewer, qa: r.qa, failures: r.failures,
   verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', needsDesign: !!r.needs_design, needsNative: !!r.needs_native, packages: r.packages ? JSON.parse(r.packages) : null, designer: r.designer ?? null, designBrief: r.design_brief ?? null, touches: JSON.parse(r.touches ?? '[]'), size: r.size ? JSON.parse(r.size) : null, handin: r.handin ? JSON.parse(r.handin) : null, createdAt: r.created_at, updatedAt: r.updated_at,
@@ -40,7 +44,7 @@ const toProposal = (r: Row): Proposal => ({
   id: r.id, projectId: r.project_id, question: r.question, lead: r.lead, features: JSON.parse(r.features),
   picked: r.picked ? JSON.parse(r.picked) : null, status: r.status, createdAt: r.created_at,
 });
-const projectColumns = { defaultBranch: 'default_branch', maxConcurrent: 'max_concurrent', githubRepo: 'github_repo', devCommand: 'dev_command', testing: 'testing', safety: 'safety' } as const;
+const projectColumns = { maxConcurrent: 'max_concurrent', safety: 'safety' } as const;
 const toSession = (r: Row): Session => ({
   id: r.id,
   projectId: r.project_id,
@@ -66,16 +70,28 @@ const sessionColumns = { nativeId: 'native_id', model: 'model', status: 'status'
 export class Store {
   constructor(readonly db: Db) {}
 
+  private toProject = (r: Row): Project => ({
+    id: r.id, path: r.path, name: r.name, createdAt: r.created_at, maxConcurrent: r.max_concurrent, safety: r.safety ?? 'balanced',
+    repos: (this.db.prepare('SELECT * FROM repos WHERE project_id = ? ORDER BY position, id').all(r.id) as Row[]).map(toRepo),
+  });
+
+  /** The project at this folder, made with one repo (the folder itself) if it's new. */
+  private projectAt(dir: string, name: string, hidden: 0 | 1): Project {
+    return this.db.transaction(() => {
+      const made = this.db.prepare('INSERT OR IGNORE INTO projects (path, name, created_at, hidden) VALUES (?, ?, ?, ?)').run(dir, name, Date.now(), hidden);
+      const row = this.db.prepare('SELECT * FROM projects WHERE path = ?').get(dir) as Row;
+      if (made.changes) this.db.prepare('INSERT INTO repos (project_id, name, path) VALUES (?, ?, ?)').run(row.id, name, dir);
+      return this.toProject(row);
+    })();
+  }
+
   addProject(dir: string): Project {
-    this.db
-      .prepare('INSERT OR IGNORE INTO projects (path, name, created_at) VALUES (?, ?, ?)')
-      .run(dir, path.basename(dir), Date.now());
-    return toProject(this.db.prepare('SELECT * FROM projects WHERE path = ?').get(dir) as Row);
+    return this.projectAt(dir, path.basename(dir), 0);
   }
 
   getProject(id: number): Project | undefined {
     const r = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as Row | undefined;
-    return r && toProject(r);
+    return r && this.toProject(r);
   }
 
   /** Deletes the project and all its sessions and history from the app (never touches the folder). */
@@ -92,6 +108,7 @@ export class Store {
       this.db.prepare('DELETE FROM note_uses WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)').run(id);
       this.db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM tickets WHERE project_id = ?').run(id);
+      this.db.prepare('DELETE FROM repos WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM messages WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM inbox WHERE project_id = ?').run(id);
       this.db.prepare('DELETE FROM proposals WHERE project_id = ?').run(id);
@@ -102,19 +119,26 @@ export class Store {
   /** The chief's home (spec 2026-12-02): a hidden project row for its sessions, never listed with the others. */
   homeProject(dir: string): Project {
     fs.mkdirSync(dir, { recursive: true });
-    this.db.prepare('INSERT OR IGNORE INTO projects (path, name, created_at, hidden) VALUES (?, ?, ?, 1)').run(dir, 'Chief', Date.now());
-    return toProject(this.db.prepare('SELECT * FROM projects WHERE path = ?').get(dir) as Row);
+    return this.projectAt(dir, 'Chief', 1);
   }
 
   listProjects(): Project[] {
-    return (this.db.prepare('SELECT * FROM projects WHERE hidden = 0 ORDER BY name').all() as Row[]).map(toProject);
+    return (this.db.prepare('SELECT * FROM projects WHERE hidden = 0 ORDER BY name').all() as Row[]).map(this.toProject);
   }
 
-  updateProject(id: number, patch: Partial<Pick<Project, 'defaultBranch' | 'maxConcurrent' | 'githubRepo' | 'devCommand' | 'testing' | 'safety'>>): Project {
+  updateProject(id: number, patch: Partial<Pick<Project, 'maxConcurrent' | 'safety'>>): Project {
     for (const [k, v] of Object.entries(patch)) {
       this.db.prepare(`UPDATE projects SET ${projectColumns[k as keyof typeof projectColumns]} = ? WHERE id = ?`).run(v, id);
     }
     return this.getProject(id)!;
+  }
+
+  /** Changes one repo and returns its project. */
+  updateRepo(id: number, patch: Partial<Pick<Repo, 'defaultBranch' | 'githubRepo' | 'startCommand' | 'testing'>>): Project {
+    for (const [k, v] of Object.entries(patch)) {
+      this.db.prepare(`UPDATE repos SET ${repoColumns[k as keyof typeof repoColumns]} = ? WHERE id = ?`).run(v, id);
+    }
+    return this.getProject((this.db.prepare('SELECT project_id FROM repos WHERE id = ?').get(id) as Row).project_id)!;
   }
 
   /** Adds a lead's ticket plan in one transaction, resolving dependency keys to ticket ids. */
@@ -122,6 +146,7 @@ export class Store {
     return this.db.transaction(() => {
       const now = Date.now();
       const ids = new Map<string, number>();
+      const repo = onlyRepo(this.getProject(projectId)!);
       for (const d of drafts) {
         const { lastInsertRowid } = this.db
           .prepare(
@@ -130,6 +155,7 @@ export class Store {
           )
           .run(projectId, d.title, d.spec, JSON.stringify(d.acceptance), d.assignee, origin, d.needsDesign ? 1 : 0, d.needsNative ? 1 : 0, JSON.stringify(d.touches ?? []), now, now);
         ids.set(d.key, Number(lastInsertRowid));
+        this.db.prepare('INSERT INTO ticket_repos (ticket_id, repo_id) VALUES (?, ?)').run(lastInsertRowid, repo.id);
       }
       for (const d of drafts) {
         const deps = d.dependsOn.map((k) => {
@@ -144,12 +170,12 @@ export class Store {
   }
 
   getTicket(id: number): Ticket | undefined {
-    const r = this.db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as Row | undefined;
+    const r = this.db.prepare(`${TICKETS} WHERE id = ?`).get(id) as Row | undefined;
     return r && toTicket(r);
   }
 
   listTickets(projectId: number): Ticket[] {
-    return (this.db.prepare('SELECT * FROM tickets WHERE project_id = ? ORDER BY id').all(projectId) as Row[]).map(toTicket);
+    return (this.db.prepare(`${TICKETS} WHERE project_id = ? ORDER BY id`).all(projectId) as Row[]).map(toTicket);
   }
 
   updateTicket(id: number, patch: TicketPatch): Ticket {

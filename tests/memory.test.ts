@@ -239,7 +239,7 @@ describe('searching every project (the chief)', () => {
     const ts = (store.db.prepare('SELECT ts FROM events WHERE session_id = ?').get(s.id) as { ts: number }).ts;
     expect((store.db.prepare('SELECT at FROM chunks').get() as { at: number }).at).toBe(ts);
     store.db.prepare('UPDATE chunks SET at = NULL').run();
-    store.db.exec(migrations.at(-1)!.split(';').filter((x) => x.includes('UPDATE chunks')).join(';'));
+    store.db.exec(migrations.find((m) => m.includes('UPDATE chunks'))!.split(';').filter((x) => x.includes('UPDATE chunks')).join(';'));
     expect((store.db.prepare('SELECT at FROM chunks').get() as { at: number }).at).toBe(ts);
   });
 

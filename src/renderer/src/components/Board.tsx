@@ -1,3 +1,4 @@
+import { onlyRepo, repoOf } from '../../../shared/repos';
 import type { InboxItem, Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
 import { planInProgress } from '../planning';
 import { Answer } from './Inbox';
@@ -72,9 +73,10 @@ export function Board(p: {
   onOpenSession: (id: number) => void;
 }) {
   const planned = p.tickets.filter((t) => t.status === 'planned');
-  const github = !!p.project.githubRepo;
+  const repo = onlyRepo(p.project);
+  const github = !!repo.githubRepo;
   const COLUMNS = github ? GITHUB_COLUMNS : LOCAL_COLUMNS;
-  const ready = !!p.project.defaultBranch;
+  const ready = !!repo.defaultBranch;
   const sessionOf = (t: Ticket) => p.sessions.find((s) => s.ticketId === t.id);
   const merged = new Set(p.tickets.filter((t) => t.status === 'merged').map((t) => t.id));
 
@@ -82,7 +84,7 @@ export function Board(p: {
     <div className="board">
       <div className="page-head">
         <h1>Board</h1>
-        <span className="note">{p.project.name}{github ? ` · GitHub: ${p.project.githubRepo}` : ''}</span>
+        <span className="note">{p.project.name}{github ? ` · GitHub: ${repo.githubRepo}` : ''}</span>
         <span className="grow" />
         <button className="primary" onClick={p.onNewPlan} disabled={!ready}><Icon name="plus" size={16} /> New plan</button>
       </div>
@@ -164,7 +166,7 @@ export function Board(p: {
                       {t.pr ? <span className="chip-num">PR {t.pr}</span> : null}
                       {labelFor(t.status, github) && <span className={`tag ${t.status}`}>{labelFor(t.status, github)}</span>}
                       {t.needsDesign && (t.status === 'planned' || t.status === 'approved') && <span className="tag in_design" title="Needs design: the designer writes a brief first and checks the result">Design</span>}
-                      {t.needsNative && p.project.testing !== 'web' && t.status !== 'merged' && <span className="tag" title="QA also checks it on a phone">Phone</span>}
+                      {t.needsNative && repoOf(p.project, t).testing !== 'web' && t.status !== 'merged' && <span className="tag" title="QA also checks it on a phone">Phone</span>}
                     </span>
                     <span className="card-title">{t.title}</span>
                     <span className="card-foot">

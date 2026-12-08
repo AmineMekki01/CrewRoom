@@ -1,3 +1,4 @@
+import { repoOf } from '../../shared/repos';
 import type { Store } from '../data/store';
 import { inboxSections } from '../../shared/inboxView';
 import { BUSY } from '../../shared/parallel';
@@ -9,7 +10,7 @@ export const MAX_AGENTS = 6;
 
 /** Tickets with an agent's work in flight. Without GitHub, in_review waits for the user's merge, not for an agent. */
 export const busyCount = (p: Project, tickets: Ticket[]): number =>
-  tickets.filter((t) => BUSY.includes(t.status) && (p.githubRepo || t.status !== 'in_review')).length;
+  tickets.filter((t) => BUSY.includes(t.status) && (repoOf(p, t).githubRepo || t.status !== 'in_review')).length;
 
 /** The same count over every project: what the cap across projects is compared with. */
 export const busyEverywhere = (store: Store): number =>
@@ -29,7 +30,7 @@ export function home(store: Store, maxAgents: number, now = Date.now()): HomeSum
       projectId: p.id, name: p.name,
       waiting: inboxSections(store.openInbox(p.id)).needsYou,
       inProgress: tickets.filter((t) => IN_PROGRESS.includes(t.status)).length,
-      inReview: tickets.filter((t) => IN_REVIEW.includes(t.status) && (p.githubRepo || t.status !== 'in_review')).length,
+      inReview: tickets.filter((t) => IN_REVIEW.includes(t.status) && (repoOf(p, t).githubRepo || t.status !== 'in_review')).length,
       working: store.listSessions(p.id).filter((s) => s.status === 'running' && s.role !== 'chat' && s.role !== 'meeting')
         .map((s) => ({ character: s.character, role: s.role, ticketId: s.ticketId })),
       costToday: Math.round(usd * 1e4) / 1e4,

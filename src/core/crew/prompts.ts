@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Character, MemoryNote, Project, Role, Ticket } from '../../shared/types';
+import { onlyRepo } from '../../shared/repos';
 
 const ROLE_TEXT: Record<Role, string> = {
   chief: `You are the chief: the one the user asks about anything in any of their projects, now or years back. You
@@ -275,8 +276,9 @@ This ticket also needs a check on a phone. Do your web checks first, then:
 The simulator runs hidden: never ask the user to touch it. phone_appearance switches it to dark or light (it starts in light); for anything else you can't do on the phone, mark it unverified and say why.
 Report each phone scenario like the others, named "On iPhone: ...". Native behaviour you checked here is not "unverified".`);
   }
-  if (o.role === 'lead' && o.project.testing !== 'web') {
-    const where = o.project.testing === 'ios' ? 'the iPhone Simulator' : 'an Android phone or emulator';
+  const testing = onlyRepo(o.project).testing;
+  if (o.role === 'lead' && testing !== 'web') {
+    const where = testing === 'ios' ? 'the iPhone Simulator' : 'an Android phone or emulator';
     parts.push(`## Phone checks\nQA tests the web build at phone size, and can also check a ticket in ${where}: slower, one at a time. Set needsNative on a ticket only when it touches what behaves differently on a phone than in a browser: the keyboard, the back button or gestures, screen readers, the clipboard, notifications, safe areas, permissions, or native modules. Leave it off for everything else; the user can change it before approving.`);
   }
   if (o.ticket) {

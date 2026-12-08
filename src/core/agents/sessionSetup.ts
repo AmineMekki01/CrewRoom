@@ -15,6 +15,7 @@ import type { CrewMcpHttp } from '../crew/crewMcpHttp';
 import type { SessionSetup } from './sessionManager';
 import type { Team } from '../crew/team';
 import type { Project, Safety, Session, Ticket } from '../../shared/types';
+import { onlyRepo, repoOf } from '../../shared/repos';
 
 /** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
 export function agentCache(home: string): string {
@@ -106,6 +107,7 @@ export class SessionSetups {
     if (!ch) throw new Error(`character not runnable: ${s.character}`);
     const devs = this.team.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     const ticket = s.ticketId != null ? this.team.store.getTicket(s.ticketId) : undefined;
+    const repo = ticket ? repoOf(p, ticket) : onlyRepo(p);
     const ctx: ToolCtx = { team: this.team, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null, playbookSeen: this.team.playbook.seenIds(p.id) };
     if (s.role === 'chief') {
       // Spec 2026-12-02: reads every project, writes none; its tools search and read all of them.
@@ -125,9 +127,9 @@ export class SessionSetups {
       ? { question: run.question, lead: run.lead, helpers: run.helpers, notPicked: this.team.notPicked(p.id) }
       : undefined;
     const scratchDir = ticket ? path.join(this.o.home, 'tmp', String(p.id), String(ticket.id)) : undefined;
-    const hasBrowserTests = hasPlaywrightTests(p.path);
+    const hasBrowserTests = hasPlaywrightTests(repo.path);
     // Proof is only asked for when the agent can make it: an app command and a browser (devs: on GitHub projects).
-    const canProve = !!p.devCommand && !!this.team.browser && (s.role !== 'dev' || !!p.githubRepo);
+    const canProve = !!repo.startCommand && !!this.team.browser && (s.role !== 'dev' || !!repo.githubRepo);
     const memory = this.team.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
     this.team.memory.recordUse([...memory.preferences, ...memory.lessons, ...memory.project].map((n) => n.id), { sessionId: s.id, ticketId: ticket?.id ?? null, how: 'prompt' });
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
@@ -135,7 +137,7 @@ export class SessionSetups {
     const playbook = this.team.playbook.promptText(p.id, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain');
     const playbookToRead = this.team.playbook.promptText(p.id, 'read');
     const designers = this.team.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
-    const phone = s.role === 'qa' && ticket?.needsNative && p.testing === 'ios' ? ('ios' as const) : undefined;
+    const phone = s.role === 'qa' && ticket?.needsNative && repo.testing === 'ios' ? ('ios' as const) : undefined;
     const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, playbook, designers, phone });
     const mcpServers = { crew: crewServer(ctx) };
     // Codex reaches the same crew tools over the local MCP server (spec §24).
@@ -184,10 +186,10 @@ export class SessionSetups {
       fs.mkdirSync(tmpDir, { recursive: true });
       const proofDir = path.dirname(evidenceDir(this.o.home, ticket, 'review'));
       fs.mkdirSync(proofDir, { recursive: true });
-      const dev = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
+      const dev = gitDirsSync(ticket.worktree, repo.defaultBranch ?? 'main');
       // A reviewer from before Stage 3.5 works in the dev's worktree: it resumes read-only (no copy of its own).
       const ownCopy = s.cwd && s.cwd !== ticket.worktree ? s.cwd : null;
-      const own = ownCopy ? gitDirsSync(ownCopy, p.defaultBranch ?? 'main') : null;
+      const own = ownCopy ? gitDirsSync(ownCopy, repo.defaultBranch ?? 'main') : null;
       const review = ownCopy ? this.browserTools(ticket, 'review') : null;
       return {
         cwd: ownCopy ?? ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
@@ -211,7 +213,7 @@ export class SessionSetups {
       const tmpDir = scratchFor(this.o.home, ticket, '-qa');
       fs.mkdirSync(tmpDir, { recursive: true });
       const proofRoot = this.proofRoot(ticket);
-      const dirs = gitDirsSync(s.cwd, p.defaultBranch ?? 'main');
+      const dirs = gitDirsSync(s.cwd, repo.defaultBranch ?? 'main');
       return {
         cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
         sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: agentCache(this.o.home), hosts: hostsFor(p.safety) }),
@@ -229,12 +231,12 @@ export class SessionSetups {
       const tmpDir = scratchDir!;
       fs.mkdirSync(tmpDir, { recursive: true });
       const proofRoot = this.proofRoot(ticket);
-      const devBrowser = p.githubRepo ? this.browserTools(ticket, 'dev') : null;
+      const devBrowser = repo.githubRepo ? this.browserTools(ticket, 'dev') : null;
       const env: Record<string, string> = {
         PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...agentCacheEnv(this.o.home), ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
       };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
-      const dirs = gitDirsSync(ticket.worktree, p.defaultBranch ?? 'main');
+      const dirs = gitDirsSync(ticket.worktree, repo.defaultBranch ?? 'main');
       return {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,

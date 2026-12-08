@@ -157,7 +157,7 @@ function setup(): SessionManager {
     void Promise.race([team.learning.learnFromChats(), new Promise((r) => setTimeout(r, 8000))]).finally(() => app.quit());
   });
   for (const p of store.listProjects()) {
-    if (p.defaultBranch) void installHooks(p.path).catch(() => undefined); // keep guard hooks current
+    for (const repo of p.repos) if (repo.defaultBranch) void installHooks(repo.path).catch(() => undefined); // keep guard hooks current
     void crewReady.then(() => team.tick(p.id));
   }
   // Agents that were working when Crewroom closed pick their work back up, once their tools are available.

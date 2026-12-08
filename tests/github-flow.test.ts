@@ -6,9 +6,9 @@ const ghCrew = () => crew({ github: fakeGitHub({ repo: 'me/notes' }) });
 
 test('setup records the GitHub repo and the detected app command', async () => {
   const { store, projectId } = await ghCrew();
-  expect(store.getProject(projectId)!.githubRepo).toBe('me/notes');
+  expect(store.getProject(projectId)!.repos[0].githubRepo).toBe('me/notes');
   const local = await crew();
-  expect(local.store.getProject(local.projectId)!.githubRepo).toBeNull();
+  expect(local.store.getProject(local.projectId)!.repos[0].githubRepo).toBeNull();
 });
 
 test('approval creates one issue per ticket with the checklist and footer', async () => {
@@ -60,17 +60,17 @@ test('abandon closes the issue', async () => {
 
 test('projects set up before Stage 3 get their GitHub repo and app command at startup', async () => {
   const { team, store, projectId } = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
-  store.updateProject(projectId, { githubRepo: null, devCommand: null }); // as left by Stage 2
+  store.updateRepo(store.getProject(projectId)!.repos[0].id, { githubRepo: null, startCommand: null }); // as left by Stage 2
   fs.writeFileSync(path.join(store.getProject(projectId)!.path, 'package.json'), JSON.stringify({ dependencies: { expo: '51' } }));
   await team.refreshProjects();
-  expect(store.getProject(projectId)).toMatchObject({ githubRepo: 'me/notes', devCommand: 'npx expo start --web --port $PORT' });
+  expect(store.getProject(projectId)!.repos[0]).toMatchObject({ githubRepo: 'me/notes', startCommand: 'npx expo start --web --port $PORT' });
 });
 
 test('refreshing keeps a command the user set', async () => {
   const { team, store, projectId } = await crew({ github: fakeGitHub({ repo: 'me/notes' }) });
   team.playbook.update(projectId, 'start', 'npm run web -- --port $PORT', 'you', 'test');
   await team.refreshProjects();
-  expect(store.getProject(projectId)!.devCommand).toBe('npm run web -- --port $PORT');
+  expect(store.getProject(projectId)!.repos[0].startCommand).toBe('npm run web -- --port $PORT');
 });
 
 test('a Stage 2 ticket waiting for a local merge goes through the PR flow once the project is on GitHub', async () => {
@@ -86,7 +86,7 @@ test('a Stage 2 ticket waiting for a local merge goes through the PR flow once t
   store.updateTicket(t.id, { reviewer: null, qa: null }); // approved before reviewers existed
   expect(store.getTicket(t.id)!.pr).toBeNull();
   (github.gh as any).repoOf = async () => 'me/notes'; // the user logs in to gh / the remote is detected
-  store.updateProject(projectId, { githubRepo: null });
+  store.updateRepo(store.getProject(projectId)!.repos[0].id, { githubRepo: null });
   await team.refreshProjects();
   const after = store.getTicket(t.id)!;
   expect(after).toMatchObject({ status: 'in_review', pr: expect.any(Number), reviewer: 'Lea' });
