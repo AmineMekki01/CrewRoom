@@ -1174,20 +1174,24 @@ export class Team extends EventEmitter implements TeamPort {
     let scripts: Record<string, string> = {};
     try { scripts = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package.json */ }
     if (!/^[\w:.-]+$/.test(script) || !Object.hasOwn(scripts, script)) throw new Error(`no script "${script}" in package.json. Scripts: ${Object.keys(scripts).join(', ') || '(none)'}`);
-    const r = await this.runScript({ projectId: ctx.projectId, key, cwd, port, roots: this.ticketFolders(ctx), script, installBrowsers, timeoutMs: 10 * 60_000 });
+    const r = await this.runScript({ projectId: ctx.projectId, ticketId: ctx.ticketId!, key, cwd, port, roots: this.ticketFolders(ctx), script, installBrowsers, timeoutMs: 10 * 60_000 });
     return `${r.head}\n\n${r.output.split('\n').slice(-150).join('\n')}`;
   }
 
   /** One package.json script under the app sandbox, on the folder's port (its app is stopped for the run). */
-  private async runScript(o: { projectId: number; key: string; cwd: string; port: number; roots: string[]; script: string; /** A command of the repo's own, run as it is (script is then its name). */ command?: string; installBrowsers?: boolean; timeoutMs: number }) {
+  private async runScript(o: { projectId: number; ticketId: number; key: string; cwd: string; port: number; roots: string[]; script: string; /** A command of the repo's own, run as it is (script is then its name). */ command?: string; installBrowsers?: boolean; timeoutMs: number }) {
     this.apps.stop(o.key); // the tests start their own server on this port
     const busy = await freeOwnPort(o.port, o.roots);
     const cache = agentCache(this.o.home);
     const run = o.command ?? `npm run ${o.script}`;
+    // Tests that call another repo get it running, and are told where it is, exactly as the app is.
+    const t = this.store.getTicket(o.ticketId)!;
+    const p = this.project(o.projectId);
+    const stack = await this.startStack(t, p, repoOf(p, t), o.port);
     const r = await runSandboxed({
       cwd: o.cwd, command: o.installBrowsers ? `npx playwright install chromium && ${run}` : run, timeoutMs: o.timeoutMs,
       writable: [path.join(this.o.home, 'tmp', String(o.projectId)), cache], hidden: crewroomSecrets(this.o.home),
-      env: { PORT: String(o.port), npm_config_cache: path.join(cache, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(cache, 'ms-playwright') },
+      env: { ...stack.env, PORT: String(o.port), npm_config_cache: path.join(cache, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(cache, 'ms-playwright') },
     });
     const head = `${run} → ${r.timedOut ? `stopped after ${Math.round(o.timeoutMs / 60_000)} minutes` : `exit ${r.code}`}${busy.others.length ? ` (port ${o.port} is used by another program: tests that need it can fail)` : ''}`;
     return { ...r, head };
@@ -1212,7 +1216,7 @@ export class Team extends EventEmitter implements TeamPort {
     const deadline = Date.now() + 9 * 60_000;
     try {
       for (const script of scripts) {
-        const r = await this.runScript({ projectId: t.projectId, key, cwd: t.worktree!, port: t.port!, roots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)], script, ...(own.length ? { command: script } : {}), timeoutMs: Math.max(1000, deadline - Date.now()) });
+        const r = await this.runScript({ projectId: t.projectId, ticketId: t.id, key, cwd: t.worktree!, port: t.port!, roots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)], script, ...(own.length ? { command: script } : {}), timeoutMs: Math.max(1000, deadline - Date.now()) });
         if (r.code === 0 && !r.timedOut) continue;
         throw new Error(`before review Crewroom runs ${all.map(shown).join(', ')}, and ${shown(script)} failed (${r.timedOut ? 'out of time' : `exit ${r.code}`}). Nothing was handed in. Fix it, commit, and hand in again. If it fails without your change too (check on ${repoOf(this.project(t.projectId), t).defaultBranch}), hand in with skip_checks: [{ script: ${JSON.stringify(script)}, why }] and the user will see why.\n\n${r.output.split('\n').slice(-60).join('\n')}`);
       }

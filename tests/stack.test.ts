@@ -98,3 +98,16 @@ test('a repo that is removed is no longer something others run with', async () =
   s.team.updateRepo(s.web.id, { runsWith: [s.api.id] });
   expect(s.team.removeRepo(s.api.id).repos[0]).toMatchObject({ name: 'web', runsWith: [] });
 });
+
+test('a test run gets the same: the repos the app runs with are started, and the tests are told where they are', async () => {
+  const s = await stack();
+  s.team.updateRepo(s.web.id, { runsWith: [s.api.id], appEnv: ['API_URL={api.url}'] });
+  const { ticket, ctx } = await s.start();
+  const check = "fetch(process.env.API_URL).then((r) => r.text()).then((t) => { console.log('api said ' + t); process.exit(t === 'api:main' ? 0 : 1); })";
+  fs.writeFileSync(path.join(ticket().worktree!, 'package.json'), JSON.stringify({ scripts: { test: `node -e "${check}"` } }));
+  try {
+    const out = await handlers.run_tests(ctx(), { script: 'test' });
+    expect(out).toMatch(/^npm run test → exit 0/);
+    expect(out).toContain('api said api:main');
+  } finally { await s.team.abandonTicket(ticket().id); }
+}, 120000);

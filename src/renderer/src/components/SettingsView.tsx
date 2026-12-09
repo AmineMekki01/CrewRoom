@@ -479,7 +479,7 @@ function ReposSetting({ project }: { project: Project }) {
               <span className="note path">{tidy(r.path)} · {r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'} · {r.githubRepo ? `GitHub: ${r.githubRepo}` : 'no GitHub remote: merges stay on this Mac'}</span>
               <button className="ibx-link" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'Hide setup' : 'Setup and checks'}</button>
               {project.repos.length > 1 && <button className="danger-link" onClick={() => void act(() => swarm.removeRepo(r.id))}>Remove</button>}
-              {open === r.id && <RepoSetup key={r.id} repo={r} onSave={(patch) => act(() => swarm.updateRepo(r.id, patch))} />}
+              {open === r.id && <RepoSetup key={r.id} repo={r} others={project.repos.filter((x) => x.id !== r.id)} onSave={(patch) => act(() => swarm.updateRepo(r.id, patch))} />}
             </li>
           ))}
         </ul>
@@ -490,14 +490,16 @@ function ReposSetting({ project }: { project: Project }) {
 }
 
 /** What a fresh copy of a repo needs and how its changes are checked. Only you set these: Crewroom runs them itself. */
-function RepoSetup({ repo, onSave }: { repo: Repo; onSave: (patch: RepoSettings) => Promise<unknown> }) {
-  const from = () => ({ copyFiles: repo.copyFiles.join('\n'), setupCommand: repo.setupCommand ?? '', checks: repo.checks.join('\n'), mergingDeploys: repo.mergingDeploys });
+function RepoSetup({ repo, others, onSave }: { repo: Repo; others: Repo[]; onSave: (patch: RepoSettings) => Promise<unknown> }) {
+  const from = () => ({ copyFiles: repo.copyFiles.join('\n'), setupCommand: repo.setupCommand ?? '', checks: repo.checks.join('\n'), mergingDeploys: repo.mergingDeploys, runsWith: repo.runsWith, appEnv: repo.appEnv.join('\n') });
   const [d, setD] = useState(from);
-  useEffect(() => setD(from()), [repo.copyFiles.join('\n'), repo.setupCommand, repo.checks.join('\n'), repo.mergingDeploys]);
+  useEffect(() => setD(from()), [repo.copyFiles.join('\n'), repo.setupCommand, repo.checks.join('\n'), repo.mergingDeploys, repo.runsWith.join(','), repo.appEnv.join('\n')]);
   const now = from();
-  const changed = d.copyFiles !== now.copyFiles || d.setupCommand !== now.setupCommand || d.checks !== now.checks || d.mergingDeploys !== now.mergingDeploys;
+  const changed = d.copyFiles !== now.copyFiles || d.setupCommand !== now.setupCommand || d.checks !== now.checks || d.mergingDeploys !== now.mergingDeploys
+    || d.appEnv !== now.appEnv || d.runsWith.join(',') !== now.runsWith.join(',');
+  const example = others[0]?.name ?? 'api';
   return (
-    <form className="repo-setup" onSubmit={(e) => { e.preventDefault(); void onSave({ copyFiles: d.copyFiles.split('\n'), setupCommand: d.setupCommand, checks: d.checks.split('\n'), mergingDeploys: d.mergingDeploys }); }}>
+    <form className="repo-setup" onSubmit={(e) => { e.preventDefault(); void onSave({ copyFiles: d.copyFiles.split('\n'), setupCommand: d.setupCommand, checks: d.checks.split('\n'), mergingDeploys: d.mergingDeploys, runsWith: d.runsWith, appEnv: d.appEnv.split('\n') }); }}>
       <label className="field">Files to copy into each new worktree (one per line)
         <textarea rows={2} value={d.copyFiles} onChange={(e) => setD({ ...d, copyFiles: e.target.value })} placeholder=".env.local" />
         <span className="note">Ignored files git does not carry, copied from your checkout. Agents still can't read secrets files; the app can.</span>
@@ -510,6 +512,23 @@ function RepoSetup({ repo, onSave }: { repo: Repo; onSave: (patch: RepoSettings)
         <textarea rows={2} value={d.checks} onChange={(e) => setD({ ...d, checks: e.target.value })} placeholder={'pytest -q\nhelm template . > /dev/null'} />
         <span className="note">Empty: the package.json typecheck, build and test scripts. A failing check sends the work back before review.</span>
       </label>
+      {others.length > 0 && (
+        <div className="field">Runs with
+          <div className="chips">
+            {others.map((o) => (
+              <button type="button" key={o.id} className={`chip ${d.runsWith.includes(o.id) ? 'on' : ''}`} aria-pressed={d.runsWith.includes(o.id)}
+                onClick={() => setD({ ...d, runsWith: d.runsWith.includes(o.id) ? d.runsWith.filter((x) => x !== o.id) : [...d.runsWith, o.id] })}>{o.name}</button>
+            ))}
+          </div>
+          <span className="note">Repos this one's app needs running. start_app and test runs start them too, from their main branch.</span>
+        </div>
+      )}
+      {others.length > 0 && (
+        <label className="field">Env for the app (one NAME=value per line)
+          <textarea rows={2} value={d.appEnv} onChange={(e) => setD({ ...d, appEnv: e.target.value })} placeholder={`API_URL={${example}.url}`} />
+          <span className="note">What the app is told when it starts. {`{${example}.url}`} and {`{${example}.port}`} become where that repo runs for the ticket.</span>
+        </label>
+      )}
       <label className="check">
         <input type="checkbox" checked={d.mergingDeploys} onChange={(e) => setD({ ...d, mergingDeploys: e.target.checked })} />
         <span>Merging deploys <span className="note">(a merge here goes live, like ArgoCD config: you are warned before merging)</span></span>
