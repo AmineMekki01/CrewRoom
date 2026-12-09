@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { isLarge, sizeText } from '../../../shared/review';
-import type { Character, Session, Testing, Ticket, TicketSpend } from '../../../shared/types';
+import type { Character, Repo, Session, Ticket, TicketSpend } from '../../../shared/types';
 import { spendBy, spendLine } from '../../../shared/spend';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
 import { Markdown } from './Markdown';
 
-type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative'>>;
+type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative' | 'repoId'>>;
 
 /** One ticket: read it, edit it while planned, merge it when ready, jump to its session. */
 export function TicketPanel(p: {
@@ -22,20 +22,23 @@ export function TicketPanel(p: {
   onRetry: (note: string) => void;
   onAbandon: () => void;
   onOpenSession: (id: number) => void;
-  githubRepo: string | null;
-  /** How the project is tested: a phone check can be asked for when it isn't web only. */
-  testing?: Testing;
+  /** The repo the ticket is in, and the project's repos (a planned ticket can be moved to another). */
+  repo: Repo;
+  repos: Repo[];
   onCheckGitHub: () => void;
   onClose: () => void;
 }) {
   const t = p.ticket;
-  const [draft, setDraft] = useState({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign, needsNative: t.needsNative });
-  useEffect(() => setDraft({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign, needsNative: t.needsNative }), [t]);
+  const { githubRepo, testing } = p.repo;
+  const several = p.repos.length > 1;
+  const fresh = () => ({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign, needsNative: t.needsNative, repoId: p.repo.id });
+  const [draft, setDraft] = useState(fresh);
+  useEffect(() => setDraft(fresh()), [t, p.repo.id]);
   const devs = p.characters.filter((c) => c.roles.includes('dev') && !c.unsupported);
   const [retryNote, setRetryNote] = useState('');
   const [proof, setProof] = useState<{ folder: string; proofs: ProofLink[] }[]>([]);
   useEffect(() => { swarm.ticketProof(t.id).then(setProof); }, [t.id, t.status, t.verdicts.length]);
-  const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee || draft.needsDesign !== t.needsDesign || draft.needsNative !== t.needsNative;
+  const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee || draft.needsDesign !== t.needsDesign || draft.needsNative !== t.needsNative || draft.repoId !== p.repo.id;
 
   return (
     <aside className="ticket-panel">
@@ -53,6 +56,13 @@ export function TicketPanel(p: {
               {devs.map((c) => <option key={c.name}>{c.name}</option>)}
             </select>
           </label>
+          {several && (
+            <label className="field">Repo
+              <select value={draft.repoId} onChange={(e) => setDraft({ ...draft, repoId: Number(e.target.value) })}>
+                {p.repos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+            </label>
+          )}
           <label className="field">What to build
             <textarea rows={8} value={draft.spec} onChange={(e) => setDraft({ ...draft, spec: e.target.value })} />
           </label>
@@ -65,15 +75,15 @@ export function TicketPanel(p: {
               <span>Needs design <span className="note">(changes what users see: the designer writes a brief first and checks the result)</span></span>
             </label>
           )}
-          {p.testing && p.testing !== 'web' && (
+          {testing && testing !== 'web' && (
             <label className="check">
               <input type="checkbox" checked={draft.needsNative} onChange={(e) => setDraft({ ...draft, needsNative: e.target.checked })} />
-              <span>Check on a phone <span className="note">(QA also tries it in {p.testing === 'ios' ? 'the iPhone Simulator' : 'Android'}: slower; off = web only, faster)</span></span>
+              <span>Check on a phone <span className="note">(QA also tries it in {testing === 'ios' ? 'the iPhone Simulator' : 'Android'}: slower; off = web only, faster)</span></span>
             </label>
           )}
           <div className="row-actions">
             <button className="primary" disabled={!changed || !draft.title.trim()} onClick={() => p.onSave({
-              title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee, needsDesign: draft.needsDesign, needsNative: draft.needsNative,
+              title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee, needsDesign: draft.needsDesign, needsNative: draft.needsNative, ...(draft.repoId !== p.repo.id ? { repoId: draft.repoId } : {}),
               acceptance: draft.acceptance.split('\n').map((x) => x.trim()).filter(Boolean),
             })}>Save</button>
             <button onClick={p.onDelete}>Delete ticket</button>
@@ -82,12 +92,12 @@ export function TicketPanel(p: {
       ) : (
         <div className="ticket-read">
           <h2>{t.title}</h2>
-          <div className="note">{t.assignee}{t.branch ? ` · ${t.branch}` : ''}{t.port ? ` · port ${t.port}` : ''}</div>
+          <div className="note">{several && <span className="chip-num repo">{p.repo.name}</span>} {t.assignee}{t.branch ? ` · ${t.branch}` : ''}{t.port ? ` · port ${t.port}` : ''}</div>
           {(t.reviewer || t.qa) && <div className="note">Review: {t.reviewer ?? 'nobody'}{t.needsDesign ? ` · Design: ${t.designer ?? 'the designer'}` : ''} · QA: {t.qa ?? 'nobody'}</div>}
-          {p.githubRepo && (t.issue || t.pr) && (
+          {githubRepo && (t.issue || t.pr) && (
             <div className="row-actions">
-              {t.issue ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${p.githubRepo}/issues/${t.issue}`)}>Issue #{t.issue}</button> : null}
-              {t.pr ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${p.githubRepo}/pull/${t.pr}`)}>PR #{t.pr}</button> : null}
+              {t.issue ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${githubRepo}/issues/${t.issue}`)}>Issue #{t.issue}</button> : null}
+              {t.pr ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${githubRepo}/pull/${t.pr}`)}>PR #{t.pr}</button> : null}
               {t.pr ? <button className="linkish" onClick={p.onCheckGitHub}>Check GitHub</button> : null}
             </div>
           )}
@@ -141,7 +151,7 @@ export function TicketPanel(p: {
             </label>
           )}
           <div className="row-actions">
-            {((p.githubRepo && t.status === 'ready_to_merge') || (!p.githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge}>Merge</button>}
+            {((githubRepo && t.status === 'ready_to_merge') || (!githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge}>Merge</button>}
             {t.status === 'blocked' && <button className="primary" onClick={() => { p.onRetry(retryNote); setRetryNote(''); }}>Retry</button>}
             {p.session && <button onClick={() => p.onOpenSession(p.session!.id)}>Open session</button>}
             {t.status !== 'merged' && <button className="linkish" onClick={p.onAbandon}>Abandon</button>}

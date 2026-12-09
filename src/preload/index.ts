@@ -11,6 +11,10 @@ const on = (channel: string) => (cb: (payload: any) => void) => {
 const api: SwarmApi = {
   listProjects: invoke('listProjects'),
   pickAndAddProject: invoke('pickAndAddProject'),
+  addProjectWith: invoke('addProjectWith'),
+  addRepo: invoke('addRepo'),
+  updateRepo: invoke('updateRepo'),
+  removeRepo: invoke('removeRepo'),
   removeProject: invoke('removeProject'),
   claudeAccount: invoke('claudeAccount'),
   listCharacters: invoke('listCharacters'),

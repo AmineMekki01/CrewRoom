@@ -32,7 +32,7 @@ import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
 import type { Store } from '../data/store';
-import { onlyRepo, repoOf } from '../../shared/repos';
+import { repoOf } from '../../shared/repos';
 import type { Repo, RepoDraft, RepoKind } from '../../shared/types';
 import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend, HomeSummary } from '../../shared/types';
 import type { Character, Feature, InboxItem, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../../shared/types';

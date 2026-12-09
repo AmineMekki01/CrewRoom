@@ -15,7 +15,7 @@ import type { CrewMcpHttp } from '../crew/crewMcpHttp';
 import type { SessionSetup } from './sessionManager';
 import type { Team } from '../crew/team';
 import type { Project, Safety, Session, Ticket } from '../../shared/types';
-import { onlyRepo, repoOf } from '../../shared/repos';
+import { repoOf } from '../../shared/repos';
 
 /** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
 export function agentCache(home: string): string {
@@ -113,7 +113,8 @@ export class SessionSetups {
     if (!ch) throw new Error(`character not runnable: ${s.character}`);
     const devs = this.team.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     const ticket = s.ticketId != null ? this.team.store.getTicket(s.ticketId) : undefined;
-    const repo = ticket ? repoOf(p, ticket) : onlyRepo(p);
+    // Without a ticket (the lead, a chat): what depends on a repo is read from the project's first one.
+    const repo = ticket ? repoOf(p, ticket) : p.repos[0];
     const ctx: ToolCtx = { team: this.team, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null, playbookSeen: p.repos.length > 1 ? this.team.playbook.seenIds(p.id, p.repos.map((r) => r.id)) : this.team.playbook.seenIds(p.id) };
     if (s.role === 'chief') {
       // Spec 2026-12-02: reads every project, writes none; its tools search and read all of them.

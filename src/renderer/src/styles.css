@@ -723,3 +723,15 @@ button.cm-tag:hover { color: var(--accent); border-color: var(--accent); }
 .home-project-foot .avatars { padding-left: 4px; }
 .home-project-foot .cost { margin-left: auto; }
 .inbox-elsewhere { margin: 8px 12px 0; text-align: left; font-size: 13px; }
+
+/* Repos: the picker when adding a project, the list in Project settings, chips and the board filter. */
+.repo-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.repo-rows li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.repo-rows li.off { opacity: .55; }
+.repo-rows .repo-name { width: 150px; font-family: var(--mono); font-size: 13px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 5px 8px; color: var(--text); }
+.repo-rows select { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 5px 8px; color: var(--text); }
+.repo-rows .path { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.setting-row.repos .repos-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.chip-num.repo { font-family: inherit; color: var(--text); }
+.repo-filter { align-self: flex-start; }
+.playbook-pages { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 16px 0; }

@@ -16,8 +16,9 @@ import type { Accounts } from '../core/accounts/accounts';
 import type { SessionManager } from '../core/agents/sessionManager';
 import type { Store } from '../core/data/store';
 import type { Team } from '../core/crew/team';
-import type { MeetingKind, NoteKind, Safety, Testing } from '../shared/types';
-import { onlyRepo, repoOf } from '../shared/repos';
+import type { GitState, MeetingKind, NoteKind, RepoDraft, RepoKind, Safety, Testing } from '../shared/types';
+import { detectKind, findRepos } from '../core/workspace/repos';
+import { repoOf } from '../shared/repos';
 import type { notifications } from './notifications';
 
 export type Handlers = Record<string, (...a: any[]) => unknown>;
@@ -37,13 +38,49 @@ export interface IpcContext {
 }
 
 /** The window's handlers for projects, sessions, tickets, the crew, memory and terminals (swarm:<name>). */
+/** What setting up git will do in one folder, for the confirm dialog. */
+function setupLine(name: string | null, st: GitState): string {
+  const files = `${st.fileCount} file${st.fileCount === 1 ? '' : 's'}`;
+  const what = st.repo && st.hasCommit ? 'is already a git repo: Crewroom records its branch and adds its guard hooks, and commits nothing.'
+    : `${st.repo ? '' : 'becomes a git repo and '}gets a first commit of ${files} ("Initial commit"; files in .gitignore are skipped).`;
+  return name ? `${name} ${what}` : `This folder ${what}`;
+}
+
 export function crewHandlers(ctx: IpcContext): Handlers {
+  /** The folder the user picks (a smoke run names it instead: no dialog can be driven there). */
+  const pickFolder = async (): Promise<string | null> => {
+    if (process.env.CREWROOM_SMOKE && process.env.CREWROOM_SMOKE_PICK) return process.env.CREWROOM_SMOKE_PICK;
+    const r = await dialog.showOpenDialog(ctx.win()!, { properties: ['openDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  };
   const { store, team, mgr, accounts, charactersDir: dir, toWindow, confirm } = ctx;
   return {
     listProjects: () => store.listProjects(),
     pickAndAddProject: async () => {
-      const r = await dialog.showOpenDialog(ctx.win()!, { properties: ['openDirectory'] });
-      return r.canceled ? null : store.addProject(r.filePaths[0]);
+      const dir = await pickFolder();
+      if (!dir) return null;
+      // A folder that holds git repos: the user picks which ones make up the project.
+      const repos = store.listProjects().some((p) => p.path === dir) ? [] : findRepos(dir);
+      return repos.length ? { dir, repos } : store.addProject(dir);
+    },
+    addProjectWith: async (dir: string, repos: RepoDraft[]) => {
+      const p = store.addProject(dir, repos);
+      // Repos that already have commits need nothing committed: they are made ready at once.
+      const states = await Promise.all(p.repos.map((x) => gitState(x.path)));
+      return states.every((st) => st.repo && st.hasCommit) ? (await team.setupProject(p.id)).project : p;
+    },
+    addRepo: async (projectId: number) => {
+      const dir = await pickFolder();
+      if (!dir) return null;
+      const st = await gitState(dir);
+      if (!(st.repo && st.hasCommit) && !(await confirm(`Set up git in "${path.basename(dir)}"?`, setupLine(path.basename(dir), st), 'Set up git'))) return null;
+      return team.addRepo(projectId, { path: dir, name: path.basename(dir).replace(/[^\w.-]+/g, '-').slice(0, 40), kind: detectKind(dir) });
+    },
+    updateRepo: (repoId: number, patch: { name?: string; kind?: RepoKind }) => team.updateRepo(repoId, patch),
+    removeRepo: async (repoId: number) => {
+      const repo = store.listProjects().flatMap((p) => p.repos).find((x) => x.id === repoId);
+      if (!repo || !(await confirm(`Remove ${repo.name} from the project?`, 'Its folder is not touched. Its playbook page is deleted.', 'Remove'))) return null;
+      return team.removeRepo(repoId);
     },
     removeProject: async (projectId: number) => {
       const p = store.getProject(projectId);
@@ -82,15 +119,15 @@ export function crewHandlers(ctx: IpcContext): Handlers {
     removeRule: (id: number) => team.removeRule(id),
     setSafety: (projectId: number, safety: Safety) => team.setSafety(projectId, safety),
     recentDecisions: (projectId: number) => team.recentDecisions(projectId),
-    projectGit: (projectId: number) => gitState(onlyRepo(store.getProject(projectId)!).path),
+    // What the board says before git is set up: the first repo that still needs it.
+    projectGit: async (projectId: number) => {
+      const states = await Promise.all(store.getProject(projectId)!.repos.map((x) => gitState(x.path)));
+      return states.find((st) => !(st.repo && st.hasCommit)) ?? states[0];
+    },
     setupProject: async (projectId: number) => {
       const p = store.getProject(projectId)!;
-      const st = await gitState(onlyRepo(p).path);
-      const ok = await confirm(
-        `Set up git in "${p.name}"?`,
-        `Crewroom will ${st.repo ? '' : 'create a git repo and '}commit ${st.fileCount} file${st.fileCount === 1 ? '' : 's'} as "Initial commit" (files in .gitignore are skipped). Each agent then works on its own copy and branch.`,
-        'Set up git',
-      );
+      const lines = await Promise.all(p.repos.map(async (x) => setupLine(p.repos.length > 1 ? x.name : null, await gitState(x.path))));
+      const ok = await confirm(`Set up git in "${p.name}"?`, `${lines.join('\n')}\nEach agent then works on its own copy and branch.`, 'Set up git');
       return ok ? team.setupProject(projectId) : null;
     },
     startPlan: (i: { projectId: number; lead: string; spec: string }) => team.startPlan(i.projectId, i.lead, i.spec),
@@ -121,7 +158,7 @@ export function crewHandlers(ctx: IpcContext): Handlers {
     resume: (itemId: number) => team.resume(itemId),
     ticketCosts: (projectId: number) => team.ticketCosts(projectId),
     setTesting: (projectId: number, testing: Testing) => team.setTesting(projectId, testing),
-    nativeCheck: async (projectId: number) => ({ mobile: isMobileProject(onlyRepo(store.getProject(projectId)!).path), ...(await checkNative()) }),
+    nativeCheck: async (projectId: number) => ({ mobile: store.getProject(projectId)!.repos.some((x) => isMobileProject(x.path)), ...(await checkNative()) }),
     listMessages: (projectId: number) => store.listMessages(projectId),
     startImprove: (i: { projectId: number; lead: string; helpers: string[]; question: string }) =>
       team.startImprove(i.projectId, i.lead, i.helpers, i.question).lead,
@@ -153,11 +190,11 @@ export function crewHandlers(ctx: IpcContext): Handlers {
     characterChat: (projectId: number, name: string, create = true) => (create ? team.chats.chatFor(projectId, name) : team.chats.chatFor(projectId, name, { create: false })),
     memoryList: (projectId: number, includeReplaced?: boolean) => team.memory.listNotes({ projectId, includeReplaced }),
     memorySearch: (projectId: number, query: string) => team.memory.search(query, { projectId, limit: 20 }),
-    playbookGet: (projectId: number) => team.playbook.latest(projectId),
-    playbookHistory: (projectId: number, section: string) => team.playbook.history(projectId, section),
-    playbookUpdate: (projectId: number, section: string, text: string, baseId: number | null) => {
+    playbookGet: (projectId: number, repoId?: number | null) => team.playbook.latest(projectId, repoId),
+    playbookHistory: (projectId: number, section: string, repoId?: number | null) => team.playbook.history(projectId, section, repoId),
+    playbookUpdate: (projectId: number, section: string, text: string, baseId: number | null, repoId?: number | null) => {
       // Refused when an agent changed the section while you were editing it: you see theirs first.
-      const r = team.playbook.update(projectId, section, text, 'you', 'Edited by you', baseId);
+      const r = team.playbook.update(projectId, section, text, 'you', 'Edited by you', baseId, repoId);
       toWindow('swarm:playbook', projectId);
       return r;
     },
@@ -205,7 +242,7 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       if (s.provider === 'opencode' && s.cwd) {
         const p = store.getProject(s.projectId);
         const t = s.ticketId != null ? store.getTicket(s.ticketId) : undefined;
-        const base = (p && (t ? repoOf(p, t) : onlyRepo(p)).defaultBranch) ?? 'main';
+        const base = (p && (t ? repoOf(p, t) : p.repos[0]).defaultBranch) ?? 'main';
         const changed = await opencodeConfigChanges(s.cwd, base);
         if (changed.length) throw new Error(`This branch changes OpenCode's project config (${changed.join(', ')}): taking over would run it on your machine. Review it first.`);
       }

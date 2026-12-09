@@ -1,4 +1,5 @@
-import { onlyRepo, repoOf } from '../../../shared/repos';
+import { useState } from 'react';
+import { repoOf } from '../../../shared/repos';
 import type { InboxItem, Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
 import { planInProgress } from '../planning';
 import { Answer } from './Inbox';
@@ -73,10 +74,14 @@ export function Board(p: {
   onOpenSession: (id: number) => void;
 }) {
   const planned = p.tickets.filter((t) => t.status === 'planned');
-  const repo = onlyRepo(p.project);
-  const github = !!repo.githubRepo;
+  const repos = p.project.repos;
+  const several = repos.length > 1;
+  // Which repo's tickets show (a project with several repos); null = all.
+  const [only, setOnly] = useState<number | null>(null);
+  const shown = several && only != null ? p.tickets.filter((t) => repoOf(p.project, t).id === only) : p.tickets;
+  const github = repos.some((r) => r.githubRepo);
   const COLUMNS = github ? GITHUB_COLUMNS : LOCAL_COLUMNS;
-  const ready = !!repo.defaultBranch;
+  const ready = repos.every((r) => r.defaultBranch);
   const sessionOf = (t: Ticket) => p.sessions.find((s) => s.ticketId === t.id);
   const merged = new Set(p.tickets.filter((t) => t.status === 'merged').map((t) => t.id));
 
@@ -84,7 +89,7 @@ export function Board(p: {
     <div className="board">
       <div className="page-head">
         <h1>Board</h1>
-        <span className="note">{p.project.name}{github ? ` · GitHub: ${repo.githubRepo}` : ''}</span>
+        <span className="note">{p.project.name}{several ? ` · ${repos.length} repos` : github ? ` · GitHub: ${repos[0].githubRepo}` : ''}</span>
         <span className="grow" />
         <button className="primary" onClick={p.onNewPlan} disabled={!ready}><Icon name="plus" size={16} /> New plan</button>
       </div>
@@ -148,9 +153,15 @@ export function Board(p: {
         </div>
       )}
 
+      {several && (
+        <div className="segmented repo-filter" role="group" aria-label="Show tickets of">
+          <button className={only == null ? 'on' : ''} aria-pressed={only == null} onClick={() => setOnly(null)}>All repos</button>
+          {repos.map((r) => <button key={r.id} className={only === r.id ? 'on' : ''} aria-pressed={only === r.id} onClick={() => setOnly(r.id)}>{r.name}</button>)}
+        </div>
+      )}
       <div className="columns">
         {COLUMNS.map((col) => {
-          const items = p.tickets.filter((t) => col.statuses.includes(t.status));
+          const items = shown.filter((t) => col.statuses.includes(t.status));
           return (
             <section key={col.title} className="column">
               <h2>{col.title} <span className="count">{items.length}</span></h2>
@@ -161,6 +172,7 @@ export function Board(p: {
                   <button key={t.id} className={`card ${p.selected === t.id ? 'selected' : ''}`} onClick={() => p.onSelect(t.id)}>
                     <span className="card-top">
                       <span className="tid">#{t.id}</span>
+                      {several && <span className="chip-num repo" title={`In the ${repoOf(p.project, t).name} repo`}>{repoOf(p.project, t).name}</span>}
                       {s && t.status === 'in_progress' && <span className={`dot ${s.status}`} title={s.status} />}
                       {t.issue ? <span className="chip-num">#{t.issue}</span> : null}
                       {t.pr ? <span className="chip-num">PR {t.pr}</span> : null}

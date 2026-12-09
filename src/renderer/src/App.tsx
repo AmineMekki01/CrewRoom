@@ -1,6 +1,6 @@
 import { repoOf } from '../../shared/repos';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Character, CharacterError, InboxItem, PermissionRequest, Project, Proposal, Session } from '../../shared/types';
+import type { Character, CharacterError, InboxItem, PermissionRequest, Project, Proposal, RepoChoice, RepoDraft, Session } from '../../shared/types';
 import { swarm } from './api';
 import { Sidebar, type Place } from './components/Sidebar';
 import { ChiefView } from './components/ChiefView';
@@ -21,6 +21,7 @@ import { MemoryView } from './components/MemoryView';
 import { SessionView } from './components/SessionView';
 import { NewSessionDialog } from './components/NewSessionDialog';
 import { PlanDialog } from './components/PlanDialog';
+import { RepoPickDialog } from './components/RepoPickDialog';
 import { Board } from './components/Board';
 import { TicketPanel } from './components/TicketPanel';
 import { TerminalPanel, type TakeOver } from './components/TerminalPanel';
@@ -216,11 +217,21 @@ export function App() {
     return () => { window.removeEventListener('keydown', key); off(); };
   }, []);
 
+  const [repoChoice, setRepoChoice] = useState<RepoChoice | null>(null);
+  const added = async (p: Project) => {
+    setProjects(await swarm.listProjects());
+    selectProject(p.id);
+  };
   const addProject = async () => {
     const p = await swarm.pickAndAddProject();
     if (!p) return;
-    setProjects(await swarm.listProjects());
-    selectProject(p.id);
+    if ('repos' in p && !('id' in p)) return setRepoChoice(p); // a folder of git repos: pick which ones first
+    await added(p as Project);
+  };
+  const addProjectWith = async (repos: RepoDraft[]) => {
+    const p = await attempt(() => swarm.addProjectWith(repoChoice!.dir, repos));
+    setRepoChoice(null);
+    if (p) await added(p);
   };
 
   const removeProject = async (id: number) => {
@@ -280,7 +291,9 @@ export function App() {
   };
 
   let body;
-  if (view === 'settings') {
+  if (repoChoice) {
+    body = <RepoPickDialog key={repoChoice.dir} choice={repoChoice} onAdd={addProjectWith} onCancel={() => setRepoChoice(null)} />;
+  } else if (view === 'settings') {
     body = <SettingsView section={settingsSection} onSection={setSettingsSection} onLogin={(t) => { setTakeOvers((list) => [...list, t]); setTerminalOpen(true); }}
       themeChoice={themeChoice} onTheme={setTheme} projects={projects} onAddProject={addProject} onRemoveProject={removeProject}
       maxAgents={home?.agents.max ?? 6} onMaxAgents={(n) => attempt(() => swarm.setMaxAgents(n))}
@@ -361,7 +374,7 @@ export function App() {
             onRetry={(note) => attempt(() => swarm.retryTicket(ticket.id, note))}
             onAbandon={async () => { if (await attempt(() => swarm.abandonTicket(ticket.id))) setTicketId(null); }}
             onOpenSession={openSession}
-            githubRepo={repoOf(project, ticket).githubRepo} testing={repoOf(project, ticket).testing}
+            repo={repoOf(project, ticket)} repos={project.repos}
             onCheckGitHub={() => attempt(() => swarm.pollGitHub(project.id))}
             onClose={() => setTicketId(null)}
           />
