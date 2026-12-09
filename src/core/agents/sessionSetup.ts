@@ -15,7 +15,7 @@ import type { CrewMcpHttp } from '../crew/crewMcpHttp';
 import type { SessionSetup } from './sessionManager';
 import type { Team } from '../crew/team';
 import type { Project, Safety, Session, Ticket } from '../../shared/types';
-import { onlyRepo, repoOf } from '../../shared/repos';
+import { repoOf } from '../../shared/repos';
 
 /** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
 export function agentCache(home: string): string {
@@ -82,21 +82,30 @@ export class SessionSetups {
     const setup = this.roleSetup(s);
     const ticket = s.ticketId != null ? this.team.store.getTicket(s.ticketId) : undefined;
     // .env files in the project, this session's folder and the dev's worktree (a reviewer's or QA's copy is elsewhere).
-    const dirs = [...new Set([this.team.project(s.projectId).path, setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : []),
+    const p = this.team.project(s.projectId);
+    // A project with several repos: every agent can read all of them, and writes only where its role already lets it.
+    // Never the repo of its own ticket: the git data of its worktree (or review and QA copy) lives in that repo, and
+    // a commit writes there. What it may write in it is the role's own sandbox, as in a one-repo project.
+    const ownRepo = ticket ? repoOf(p, ticket).path : null;
+    const others = p.repos.length > 1 ? p.repos.map((r) => r.path).filter((d) => d !== setup.cwd && d !== ownRepo) : [];
+    const readOnlyDirs = [...(setup.readOnlyDirs ?? []), ...others];
+    const otherRepos = toolGuard({ readOnly: others, why: 'another repo of this project' });
+    const dirs = [...new Set([p.path, ...p.repos.map((r) => r.path), setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : []),
       ...(s.role === 'chief' ? this.team.store.listProjects().map((x) => x.path) : [])])]; // the chief reads every project
     const own = crewroomSecrets(this.o.home);
     const guard = setup.preCheck;
     const fsRules = setup.sandbox?.filesystem;
     return {
       ...setup,
+      ...(others.length ? { additionalDirectories: [...(setup.additionalDirectories ?? []), ...others], readOnlyDirs } : {}),
       ...(setup.sandbox ? { sandbox: { ...setup.sandbox, filesystem: { ...fsRules,
         denyRead: [...(fsRules?.denyRead ?? []), ...secretDenyRead(dirs, own)],
-        denyWrite: [...(fsRules?.denyWrite ?? []), ...(setup.readOnlyDirs ?? [])] } } } : {}),
+        denyWrite: [...(fsRules?.denyWrite ?? []), ...readOnlyDirs] } } } : {}),
       disallowedTools: [...(setup.disallowedTools ?? []), ...secretReadRules(undefined, own)],
       preCheck: (tool, input) => {
         const file = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
         if (tool !== 'Bash' && file && isSecretPath(file, undefined, own)) return `${file} holds secrets: agents never read or change it.`;
-        return guard?.(tool, input) ?? null;
+        return (tool !== 'Bash' && otherRepos(tool, input)) || (guard?.(tool, input) ?? null);
       },
     };
   }
@@ -107,8 +116,9 @@ export class SessionSetups {
     if (!ch) throw new Error(`character not runnable: ${s.character}`);
     const devs = this.team.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     const ticket = s.ticketId != null ? this.team.store.getTicket(s.ticketId) : undefined;
-    const repo = ticket ? repoOf(p, ticket) : onlyRepo(p);
-    const ctx: ToolCtx = { team: this.team, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null, playbookSeen: this.team.playbook.seenIds(p.id) };
+    // Without a ticket (the lead, a chat): what depends on a repo is read from the project's first one.
+    const repo = ticket ? repoOf(p, ticket) : p.repos[0];
+    const ctx: ToolCtx = { team: this.team, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null, playbookSeen: p.repos.length > 1 ? this.team.playbook.seenIds(p.id, p.repos.map((r) => r.id)) : this.team.playbook.seenIds(p.id) };
     if (s.role === 'chief') {
       // Spec 2026-12-02: reads every project, writes none; its tools search and read all of them.
       const folders = this.team.store.listProjects().map((x) => x.path).filter((d) => fs.existsSync(d));
@@ -134,8 +144,8 @@ export class SessionSetups {
     this.team.memory.recordUse([...memory.preferences, ...memory.lessons, ...memory.project].map((n) => n.id), { sessionId: s.id, ticketId: ticket?.id ?? null, how: 'prompt' });
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
     // Dev and QA work in sandboxed copies and may try commands; chats and meetings only read the playbook.
-    const playbook = this.team.playbook.promptText(p.id, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain');
-    const playbookToRead = this.team.playbook.promptText(p.id, 'read');
+    const playbook = this.team.playbook.promptFor(p, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain', ticket ? repo.id : undefined);
+    const playbookToRead = this.team.playbook.promptFor(p, 'read');
     const designers = this.team.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
     const phone = s.role === 'qa' && ticket?.needsNative && repo.testing === 'ios' ? ('ios' as const) : undefined;
     const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, playbook, designers, phone });

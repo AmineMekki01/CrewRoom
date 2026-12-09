@@ -198,3 +198,22 @@ test('pullFastForward updates a clean checkout, and refuses with a note when dir
   git(dir, ['checkout', '-q', '-b', 'mine']);
   expect(await pullFastForward(dir, 'main')).toMatchObject({ updated: false, note: expect.stringMatching(/mine is checked out/) });
 });
+
+test('setting up a repo that already has commits leaves uncommitted work alone, and reads the default branch from the remote', async () => {
+  const { setupRepo } = await import('../src/core/workspace/git');
+  const { git: run, tmp: mk } = await import('./harness');
+  const fsx = await import('node:fs');
+  const pathx = await import('node:path');
+  const origin = mk('origin-');
+  run(origin, ['init', '-q', '-b', 'develop']);
+  fsx.writeFileSync(pathx.join(origin, 'a.txt'), 'a');
+  run(origin, ['add', '-A']);
+  run(origin, ['commit', '-qm', 'first']);
+  const clone = pathx.join(mk('clone-'), 'repo');
+  run(pathx.dirname(clone), ['clone', '-q', origin, clone]);
+  run(clone, ['switch', '-q', '-c', 'my-feature']);
+  fsx.writeFileSync(pathx.join(clone, 'wip.txt'), 'half done');
+  expect(await setupRepo(clone)).toBe('develop'); // the remote's default, not the branch checked out now
+  expect(run(clone, ['status', '--porcelain'])).toContain('wip.txt'); // still uncommitted
+  expect(run(clone, ['log', '--oneline'])).not.toMatch(/Initial commit/);
+});

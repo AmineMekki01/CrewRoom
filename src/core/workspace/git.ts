@@ -48,12 +48,20 @@ export async function gitState(dir: string): Promise<GitState> {
   return { repo: true, hasCommit, branch: branch || null, dirty: status !== '', fileCount: files ? files.split('\n').length : 0 };
 }
 
-/** Makes the folder a repo with a first commit of everything not ignored. Returns the branch. */
+/**
+ * Makes the folder a repo with a first commit of everything not ignored. A repo that already has commits is left as
+ * it is (the user's uncommitted work is never committed for them). Returns the default branch: the remote's when
+ * it says, else the branch checked out now.
+ */
 export async function setupRepo(dir: string): Promise<string> {
-  if (!(await gitState(dir)).repo) await git(dir, ['init', '-q']);
-  await git(dir, ['add', '-A']);
-  if (await git(dir, ['status', '--porcelain'])) await git(dir, ['commit', '-q', '-m', 'Initial commit']);
-  return git(dir, ['symbolic-ref', '--short', 'HEAD']);
+  const st = await gitState(dir);
+  if (!st.repo) await git(dir, ['init', '-q']);
+  if (!st.hasCommit) {
+    await git(dir, ['add', '-A']);
+    if (await git(dir, ['status', '--porcelain'])) await git(dir, ['commit', '-q', '-m', 'Initial commit']);
+  }
+  const remote = await git(dir, ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD']).catch(() => '');
+  return remote.startsWith('origin/') ? remote.slice('origin/'.length) : git(dir, ['symbolic-ref', '--short', 'HEAD']);
 }
 
 /** Creates the ticket's worktree; reuses one left from an interrupted start, or an existing branch (keeps its work). */

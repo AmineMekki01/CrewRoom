@@ -28,7 +28,8 @@ export function sameFiles(a: string[], b: string[]): string[] {
 export function waitsFor(t: Ticket, tickets: Ticket[]): { ticket: number; files: string[] } | null {
   if (!t.touches?.length) return null;
   for (const o of tickets) {
-    if (o.id === t.id || !HOLDS_FILES.includes(o.status) || !o.touches?.length) continue;
+    // The same path in another repo is another file.
+    if (o.id === t.id || o.repoId !== t.repoId || !HOLDS_FILES.includes(o.status) || !o.touches?.length) continue;
     const files = sameFiles(o.touches, t.touches);
     if (files.length) return { ticket: o.id, files };
   }

@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest';
-import { openDb } from '../src/core/data/db';
+import { describe, expect, test } from 'vitest';
+import { migrations, openDb } from '../src/core/data/db';
 import { Store } from '../src/core/data/store';
 import { Playbook, SECTIONS } from '../src/core/memory/playbook';
 
@@ -118,4 +118,83 @@ test('a detected Start command alone still counts as an empty playbook: the firs
   const dev = pb.promptText(p, 'discover');
   expect(dev).toMatch(/is empty[\s\S]*try the commands/i);
   expect(dev).toContain('npm run dev -- --port $PORT');
+});
+
+describe('a playbook page per repo', () => {
+  const two = () => {
+    const store = new Store(openDb(':memory:'));
+    const p = store.addProject('/w/acme', [{ path: '/w/acme/api', name: 'api', kind: 'service' }, { path: '/w/acme/web', name: 'web', kind: 'app' }]);
+    const starts: [number, string | null, number | null][] = [];
+    const pb = new Playbook(store.db, (projectId, command, repoId) => starts.push([projectId, command, repoId]));
+    return { store, pb, p, api: p.repos[0].id, web: p.repos[1].id, starts };
+  };
+
+  test('each repo has its own sections; the project page is for what spans repos', () => {
+    const { pb, p, api, web } = two();
+    pb.update(p.id, 'setup', 'uv sync', 'Nora', 'first', undefined, api);
+    pb.update(p.id, 'setup', 'npm ci', 'Amine', 'first', undefined, web);
+    pb.update(p.id, 'about', 'web calls api over REST', 'Lea', 'first', undefined, null);
+    expect(pb.get(p.id, api).map((r) => [r.section, r.text, r.repoId])).toEqual([['setup', 'uv sync', api]]);
+    expect(pb.get(p.id, web).map((r) => r.text)).toEqual(['npm ci']);
+    expect(pb.get(p.id, null).map((r) => r.text)).toEqual(['web calls api over REST']);
+    expect(pb.history(p.id, 'setup', web).map((r) => r.author)).toEqual(['Amine']);
+    expect(pb.get(p.id)).toEqual(pb.get(p.id, api)); // without a repo: the project's first repo
+  });
+
+  test('a Start command belongs to a repo, never to the project page', () => {
+    const { pb, p, web, starts } = two();
+    pb.update(p.id, 'start', 'npm run dev -- --port $PORT', 'Amine', 'found', undefined, web);
+    expect(starts).toEqual([[p.id, 'npm run dev -- --port $PORT', web]]);
+    expect(() => pb.update(p.id, 'start', 'npm start', 'Lea', 'x', undefined, null)).toThrow(/Start command belongs to a repo/);
+  });
+
+  test('an agent sees what it read per page, so a change to another page never blocks it', () => {
+    const { pb, p, api, web } = two();
+    const a = pb.update(p.id, 'setup', 'uv sync', 'Nora', 'first', undefined, api);
+    expect(pb.seenIds(p.id, [api, web])).toMatchObject({ [`${api}:setup`]: a.id, [`${web}:setup`]: null, 'page:about': null });
+  });
+
+  test('restoring a version puts it back on its own page', () => {
+    const { pb, p, web } = two();
+    const first = pb.update(p.id, 'run', 'npm run dev', 'Amine', 'a', undefined, web);
+    pb.update(p.id, 'run', 'npm start', 'Amine', 'b', undefined, web);
+    expect(pb.restore(p.id, first.id)).toMatchObject({ text: 'npm run dev', repoId: web, author: 'you' });
+  });
+
+  test('in a project with several repos an agent gets the project page and the pages of its repos, each named', () => {
+    const { pb, p, api, web } = two();
+    pb.update(p.id, 'about', 'web calls api over REST', 'Lea', 'first', undefined, null);
+    pb.update(p.id, 'setup', 'npm ci', 'Amine', 'first', undefined, web);
+    const dev = pb.promptFor(p, 'discover', web);
+    expect(dev).toContain('## Project playbook');
+    expect(dev).toContain('web calls api over REST');
+    expect(dev).toContain('## Playbook of the web repo');
+    expect(dev).toContain('npm ci');
+    expect(dev).toContain('update_playbook (repo: "web")');
+    expect(dev).not.toContain('## Playbook of the api repo');
+    const lead = pb.promptFor(p, 'maintain');
+    expect(lead).toContain('## Playbook of the api repo');
+    expect(lead).toMatch(/playbook for the api repo is empty/);
+    expect(lead).toContain('## Playbook of the web repo');
+    expect(pb.promptFor(p, 'read', api)).toBe('## Project playbook\nAbout the project as a whole: what each repo is and how they fit together. Hints, not facts.\n\n### What this is\nweb calls api over REST');
+  });
+
+  test('a project with one repo reads exactly as before', () => {
+    const store = new Store(openDb(':memory:'));
+    const p = store.addProject('/tmp/solo');
+    const pb = new Playbook(store.db);
+    pb.update(p.id, 'setup', 'npm ci', 'Amine', 'first');
+    expect(pb.promptFor(p, 'discover')).toBe(pb.promptText(p.id, 'discover'));
+    expect(pb.promptFor(p, 'discover')).toContain('## Project playbook');
+    expect(pb.get(p.id)[0].repoId).toBe(p.repos[0].id);
+  });
+
+  test("updating an older database puts each project's playbook on its repo's page", () => {
+    const db = openDb(':memory:');
+    const store = new Store(db);
+    const p = store.addProject('/tmp/mig');
+    db.prepare("INSERT INTO playbook_revisions (project_id, section, text, author, reason, at) VALUES (?, 'setup', 'npm ci', 'Amine', '', 1)").run(p.id);
+    db.exec(migrations.find((m) => m.includes('ADD COLUMN repo_id'))!.split(';').filter((x) => x.includes('UPDATE playbook_revisions')).join(';'));
+    expect(new Playbook(db).get(p.id).map((r) => [r.text, r.repoId])).toEqual([['npm ci', p.repos[0].id]]);
+  });
 });

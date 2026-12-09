@@ -19,8 +19,13 @@ export type Safety = 'careful' | 'balanced' | 'handsoff';
 /** A permission answer, for the Safety page. */
 export interface Decision { at: number; character: string; what: string; decision: string }
 /** A git repo in a project. Today every project has exactly one. */
+export type RepoKind = 'app' | 'service' | 'library' | 'config';
+/** A repo to add to a project: its folder, short name and kind. */
+export interface RepoDraft { path: string; name: string; kind: RepoKind }
+/** A folder that holds git repos: which of them make up the project? */
+export interface RepoChoice { dir: string; repos: RepoDraft[] }
 export interface Repo {
-  id: number; projectId: number; name: string; path: string; kind: 'app' | 'service' | 'library' | 'config';
+  id: number; projectId: number; name: string; path: string; kind: RepoKind;
   defaultBranch: string | null; githubRepo: string | null; startCommand: string | null; testing: Testing; position: number;
 }
 /** path: the project's folder (where the lead, chats and meetings run). The code lives in its repos. */
@@ -136,6 +141,8 @@ export interface TicketDraft {
   key: string; title: string; spec: string; acceptance: string[]; dependsOn: string[]; assignee: string; needsDesign?: boolean; needsNative?: boolean;
   /** Files or folders it will likely change: tickets that share some don't run at the same time. */
   touches?: string[];
+  /** The name of the repo it changes. Needed when the project has several. */
+  repo?: string;
 }
 
 export type SessionStatus = 'running' | 'waiting' | 'idle' | 'error' | 'stopped';
@@ -228,7 +235,13 @@ type Unsubscribe = () => void;
 /** Exposed by the preload script as `window.swarm`. */
 export interface SwarmApi {
   listProjects(): Promise<Project[]>;
-  pickAndAddProject(): Promise<Project | null>;
+  /** Picks a folder. A folder that holds git repos comes back as a choice of repos for addProjectWith; else the project is added. */
+  pickAndAddProject(): Promise<Project | RepoChoice | null>;
+  addProjectWith(dir: string, repos: RepoDraft[]): Promise<Project>;
+  /** Picks a folder and adds it to the project as a repo. */
+  addRepo(projectId: number): Promise<Project | null>;
+  updateRepo(repoId: number, patch: { name?: string; kind?: RepoKind }): Promise<Project>;
+  removeRepo(repoId: number): Promise<Project | null>;
   /** Asks the user to confirm, then removes the project and its history. Resolves true if removed. */
   removeProject(projectId: number): Promise<boolean>;
   claudeAccount(): Promise<ClaudeAccount>;
@@ -261,7 +274,7 @@ export interface SwarmApi {
   listTickets(projectId: number): Promise<Ticket[]>;
   approvePlan(projectId: number): Promise<Ticket[]>;
   discardPlan(projectId: number): Promise<void>;
-  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative'>>): Promise<Ticket>;
+  editTicket(id: number, patch: Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative' | 'repoId'>>): Promise<Ticket>;
   deleteTicket(id: number): Promise<void>;
   setMaxConcurrent(projectId: number, n: number): Promise<Project>;
   /** Asks to confirm, then merges the ticket branch into the project's branch. False if cancelled. */
@@ -287,9 +300,10 @@ export interface SwarmApi {
   meetingApply(id: number, choice: { tickets: number[]; plan: boolean; decisions: boolean; help: number[] }): Promise<Meeting>;
   onMeeting(cb: (m: Meeting) => void): Unsubscribe;
   /** The project playbook (how the crew works on a project): each section's latest version (a cleared one too), its history, your edits. */
-  playbookGet(projectId: number): Promise<PlaybookRevision[]>;
-  playbookHistory(projectId: number, section: string): Promise<PlaybookRevision[]>;
-  playbookUpdate(projectId: number, section: string, text: string, baseId: number | null): Promise<PlaybookRevision>;
+  /** repoId: the page. Left out = the project's first repo (a one-repo project's whole playbook); null = the project page. */
+  playbookGet(projectId: number, repoId?: number | null): Promise<PlaybookRevision[]>;
+  playbookHistory(projectId: number, section: string, repoId?: number | null): Promise<PlaybookRevision[]>;
+  playbookUpdate(projectId: number, section: string, text: string, baseId: number | null, repoId?: number | null): Promise<PlaybookRevision>;
   playbookRestore(projectId: number, revisionId: number): Promise<PlaybookRevision>;
   onPlaybook(cb: (projectId: number) => void): Unsubscribe;
   onMeetingMessage(cb: (m: MeetingMessage) => void): Unsubscribe;

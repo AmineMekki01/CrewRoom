@@ -1,7 +1,7 @@
-import { onlyRepo } from '../../../shared/repos';
+import { KINDS } from './RepoPickDialog';
 import { usdText } from '../../../shared/spend';
 import { useEffect, useState } from 'react';
-import type { Account, Character, Decision, ModelChoice, NativeCheck, NativeFix, PermissionRule, Project, Provider, Safety, Testing, Usage } from '../../../shared/types';
+import type { Account, Character, Decision, ModelChoice, NativeCheck, NativeFix, PermissionRule, Project, Provider, RepoKind, Safety, Testing, Usage } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
 import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
@@ -356,7 +356,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
             {projects.map((p) => (
               <div key={p.id} className="group-card">
                 <div className="setting-row">
-                  <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}{onlyRepo(p).githubRepo ? ` · GitHub: ${onlyRepo(p).githubRepo}` : ' · no GitHub remote: merges stay on this Mac'}</div></div>
+                  <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}</div></div>
                   <button className="danger-link" onClick={() => onRemoveProject(p.id)}>Remove</button>
                 </div>
                 <div className="setting-row">
@@ -367,9 +367,10 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                     <button onClick={() => onSetMax(p.id, p.maxConcurrent + 1)} disabled={p.maxConcurrent >= 8} aria-label="More">+</button>
                   </span>
                 </div>
+                <ReposSetting project={p} />
                 <SafetySetting project={p} />
                 <TestingSetting project={p} />
-                <PlaybookView projectId={p.id} />
+                <PlaybookView projectId={p.id} repos={p.repos} />
               </div>
             ))}
             <p className="note">Removing a project deletes its sessions and history from Crewroom. Your files are not touched.</p>
@@ -451,6 +452,40 @@ const TESTING: { id: Testing; label: string; hint: string }[] = [
   { id: 'android', label: 'Web + Android (soon)', hint: 'Android phone checks are coming next.' },
 ];
 
+/** The git repos a project is made of: what each is, where it lives, and adding or removing one. */
+function ReposSetting({ project }: { project: Project }) {
+  const [error, setError] = useState<string | null>(null);
+  const act = (fn: () => Promise<unknown>) => fn().then(() => setError(null), (e) => setError(message(e)));
+  const tidy = (d: string) => d.replace(/^\/Users\/[^/]+/, '~');
+  return (
+    <div className="setting-row repos">
+      <div className="grow">
+        <div className="repos-head">
+          <b>Repos</b>
+          <span className="note">The git folders this project is made of. Each ticket changes one of them and gets its PR there.</span>
+          <span className="grow" />
+          <button onClick={() => void act(() => swarm.addRepo(project.id))}>Add a repo</button>
+        </div>
+        <ul className="repo-rows">
+          {project.repos.map((r) => (
+            <li key={r.id}>
+              <input className="repo-name" defaultValue={r.name} key={r.name} aria-label={`Name of ${r.name}`}
+                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== r.name) void act(() => swarm.updateRepo(r.id, { name: v })); else e.target.value = r.name; }} />
+              <select value={r.kind} aria-label={`Kind of ${r.name}`} title={KINDS.find((k) => k.id === r.kind)!.hint} onChange={(e) => void act(() => swarm.updateRepo(r.id, { kind: e.target.value as RepoKind }))}>
+                {KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
+              </select>
+              <span className="note path">{tidy(r.path)} · {r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'} · {r.githubRepo ? `GitHub: ${r.githubRepo}` : 'no GitHub remote: merges stay on this Mac'}</span>
+              {project.repos.length > 1 && <button className="danger-link" onClick={() => void act(() => swarm.removeRepo(r.id))}>Remove</button>}
+            </li>
+          ))}
+        </ul>
+        {error && <div className="error-row" role="alert">{error}</div>}
+      </div>
+    </div>
+  );
+}
+
 /** How QA tests a phone app, and what this Mac has for it (checked by Crewroom, no tokens). Hidden for other apps. */
 function TestingSetting({ project }: { project: Project }) {
   const [check, setCheck] = useState<(NativeCheck & { mobile: boolean }) | null>(null);
@@ -466,7 +501,7 @@ function TestingSetting({ project }: { project: Project }) {
       {f.link && <button className="linkish" onClick={() => swarm.openExternal(f.link!)}>Open in the App Store</button>}
     </li>
   );
-  const testing = onlyRepo(project).testing;
+  const testing = project.repos.find((r) => r.testing !== 'web')?.testing ?? 'web';
   return (
     <div className="setting-row testing">
       <div className="grow">

@@ -32,7 +32,8 @@ import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
 import type { Store } from '../data/store';
-import { onlyRepo, repoOf } from '../../shared/repos';
+import { repoOf } from '../../shared/repos';
+import type { Repo, RepoDraft, RepoKind } from '../../shared/types';
 import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend, HomeSummary } from '../../shared/types';
 import type { Character, Feature, InboxItem, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../../shared/types';
 
@@ -50,7 +51,7 @@ const issueBody = (t: Ticket) =>
 
 const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '') || 'ticket';
 
-type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative'>>;
+type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative' | 'repoId'>>;
 
 /**
  * The team orchestrator: plan runs, approval, the scheduler, worktrees and local merge.
@@ -103,7 +104,7 @@ export class Team extends EventEmitter implements TeamPort {
     this.setups = new SessionSetups(this, { home: o.home, crewMcp: o.crewMcp });
     this.memory = o.memory ?? new Memory(store.db, null);
     // The playbook's Start command is what start_app runs (kept on the repo for the places that read it).
-    this.playbook = new Playbook(store.db, (projectId, command) => this.emit('project', this.store.updateRepo(onlyRepo(this.project(projectId)).id, { startCommand: command })));
+    this.playbook = new Playbook(store.db, (_projectId, command, repoId) => this.emit('project', this.store.updateRepo(repoId, { startCommand: command })));
     this.meetings = new Meetings(this);
     this.meetings.on('auto-ended', (m: Meeting) => {
       this.addItem({ projectId: m.projectId, kind: 'meeting', meetingId: m.id, text: `"${m.title}" wrapped up after 3 hours with no messages. ${m.host} wrote the outcome: keep what you want from it.` });
@@ -336,18 +337,45 @@ export class Team extends EventEmitter implements TeamPort {
     return loadCharacters(this.o.charactersDir).characters;
   }
 
-  /** Makes the project a repo with a first commit, records its branch and installs the guard hooks. */
+  /** Makes each of the project's repos ready: a first commit if it has none, its branch and GitHub repo recorded, the guard hooks installed. */
   async setupProject(projectId: number): Promise<{ project: Project; hookNote?: string }> {
-    const repo = onlyRepo(this.project(projectId));
+    const notes: string[] = [];
+    for (const repo of this.project(projectId).repos) {
+      const note = await this.setupOneRepo(projectId, repo);
+      if (note) notes.push(note);
+    }
+    return { project: this.project(projectId), hookNote: notes.join(' ') || undefined };
+  }
+
+  private setupOneRepo(projectId: number, repo: Repo): Promise<string | undefined> {
     return this.lock(projectId).run(async () => {
       const branch = await setupRepo(repo.path);
       const hooks = await installHooks(repo.path);
       const githubRepo = await this.github.repoOf(repo.path);
       this.emit('project', this.store.updateRepo(repo.id, { defaultBranch: branch, githubRepo }));
-      this.adoptStartCommand(projectId, repo.path);
-      const project = this.project(projectId);
-      return { project, hookNote: hooks.note };
+      this.adoptStartCommand(projectId, repo);
+      return hooks.note;
     });
+  }
+
+  /** Adds a repo to a project and makes it ready like the others. */
+  async addRepo(projectId: number, r: RepoDraft): Promise<Project> {
+    const p = this.store.addRepo(projectId, r);
+    await this.setupOneRepo(projectId, p.repos.find((x) => x.path === r.path)!);
+    return this.project(projectId);
+  }
+
+  updateRepo(repoId: number, patch: { name?: string; kind?: RepoKind }): Project {
+    const p = this.store.updateRepo(repoId, { ...(patch.name != null ? { name: patch.name.trim() } : {}), ...(patch.kind ? { kind: patch.kind } : {}) });
+    this.emit('project', p);
+    return p;
+  }
+
+  removeRepo(repoId: number): Project {
+    const p = this.store.removeRepo(repoId);
+    this.emit('project', p);
+    this.emit('playbook', p.id);
+    return p;
   }
 
   /** Improve: the lead and up to 3 helpers explore the app and propose ranked features for the user to pick. */
@@ -418,7 +446,7 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   startPlan(projectId: number, lead: string, spec: string): Session {
-    if (!onlyRepo(this.project(projectId)).defaultBranch) throw new Error('Set up git for this project first.');
+    if (this.project(projectId).repos.some((r) => !r.defaultBranch)) throw new Error('Set up git for this project first.');
     return this.mgr.start({
       projectId, character: lead, role: 'lead', title: `Plan: ${spec.trim().split('\n')[0].slice(0, 50)}`,
       prompt: `Plan this work for the team:\n\n${spec.trim()}`,
@@ -427,14 +455,14 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** The lead's plan. It replaces any earlier plan the user hasn't approved yet. */
   proposePlan(projectId: number, leadSessionId: number, drafts: TicketDraft[]): Ticket[] {
-    for (const t of this.store.listTickets(projectId)) {
-      // A new plan replaces the lead's previous one, never tickets proposed in a chat (spec §25).
-      if (t.status === 'planned' && t.origin === 'plan') {
-        this.store.deleteTicket(t.id);
-        this.emit('ticketDeleted', t.id);
-      }
-    }
+    // A new plan replaces the lead's previous one, never tickets proposed in a chat (spec §25). A plan that is
+    // refused (an unknown dependency or repo) replaces nothing.
+    const previous = this.store.listTickets(projectId).filter((t) => t.status === 'planned' && t.origin === 'plan');
     const made = this.store.createTickets(projectId, drafts);
+    for (const t of previous) {
+      this.store.deleteTicket(t.id);
+      this.emit('ticketDeleted', t.id);
+    }
     for (const t of made) this.emit('ticket', t);
     this.resolveWhere((i) => i.projectId === projectId && i.kind === 'plan');
     const lead = this.store.getSession(leadSessionId)?.character ?? 'The lead';
@@ -478,7 +506,7 @@ export class Team extends EventEmitter implements TeamPort {
       if (!repo.defaultBranch || (repo.githubRepo && repo.startCommand)) continue;
       const githubRepo = repo.githubRepo ?? (await this.github.repoOf(repo.path));
       if (githubRepo !== repo.githubRepo) this.emit('project', this.store.updateRepo(repo.id, { githubRepo }));
-      if (!repo.startCommand) this.adoptStartCommand(p.id, repo.path);
+      if (!repo.startCommand) this.adoptStartCommand(p.id, repo);
       if (githubRepo && !repo.githubRepo) {
         // Tickets that were waiting for a local merge now go through the PR flow instead of getting stuck.
         for (const t of this.store.listTickets(p.id)) if (repoOf(p, t).id === repo.id && t.status === 'in_review' && !t.pr) await this.pipeline.devDone(t.id, { what: t.notes || t.title, howTested: '(built before the PR flow)' });
@@ -492,11 +520,11 @@ export class Team extends EventEmitter implements TeamPort {
     return this.store.updateTicket(t.id, { reviewer: t.reviewer ?? this.pick('reviewer', t), qa: t.qa ?? this.pick('qa', t) });
   }
 
-  /** A start command found in the project's files becomes the playbook's Start command, unless it has one. */
-  private adoptStartCommand(projectId: number, dir: string): void {
-    const found = detectDevCommand(dir);
-    if (!found || this.playbook.history(projectId, 'start').length) return;
-    try { this.playbook.update(projectId, 'start', found, 'Crewroom', 'Found in the project files'); this.emit('playbook', projectId); } catch { /* not a usable start command */ }
+  /** A start command found in a repo's files becomes its playbook page's Start command, unless it has one. */
+  private adoptStartCommand(projectId: number, repo: Repo): void {
+    const found = detectDevCommand(repo.path);
+    if (!found || this.playbook.history(projectId, 'start', repo.id).length) return;
+    try { this.playbook.update(projectId, 'start', found, 'Crewroom', 'Found in the project files', undefined, repo.id); this.emit('playbook', projectId); } catch { /* not a usable start command */ }
   }
 
   /**
@@ -517,7 +545,9 @@ export class Team extends EventEmitter implements TeamPort {
 
   editTicket(id: number, patch: EditablePatch): Ticket {
     this.planned(id);
-    const t = this.store.updateTicket(id, patch);
+    const { repoId, ...rest } = patch;
+    if (repoId != null) this.store.setTicketRepo(id, repoId);
+    const t = this.store.updateTicket(id, rest);
     this.emit('ticket', t);
     return t;
   }
@@ -531,7 +561,8 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** How QA tests the project: the web build, or also natively (phone apps only). */
   setTesting(projectId: number, testing: Testing): Project {
-    const repo = onlyRepo(this.project(projectId));
+    const repos = this.project(projectId).repos;
+    const repo = repos.find((r) => isMobileProject(r.path)) ?? repos[0];
     if (testing !== 'web' && !isMobileProject(repo.path)) throw new Error('Native testing is only for phone apps (React Native or Expo).');
     if (testing === 'android') throw new Error('Android phone checks are not yet available: use Web only or Web + iPhone for now.');
     const project = this.store.updateRepo(repo.id, { testing });
@@ -657,8 +688,9 @@ export class Team extends EventEmitter implements TeamPort {
     if (!o.fresh && cached && Date.now() - cached.at < 60_000) return cached.value;
     const p = this.project(projectId);
     const open = this.store.listTickets(projectId).filter((t) => t.branch && OPEN_WORK.includes(t.status));
-    const changes = await Promise.all(open.map(async (t) => ({ ticketId: t.id, files: await changedFiles(repoOf(p, t).path, repoOf(p, t).defaultBranch ?? 'main', t.branch!) })));
-    const value = findOverlaps(changes);
+    const changes = await Promise.all(open.map(async (t) => ({ ticketId: t.id, repoId: repoOf(p, t).id, files: await changedFiles(repoOf(p, t).path, repoOf(p, t).defaultBranch ?? 'main', t.branch!) })));
+    // The same path in two repos is two files: only tickets of one repo are compared.
+    const value = p.repos.flatMap((r) => findOverlaps(changes.filter((c) => c.repoId === r.id)));
     this.overlapCache.set(projectId, { at: Date.now(), value });
     return value;
   }
@@ -730,11 +762,13 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Spec §25: from a chat, one planned ticket next to any pending plan (nothing planned is replaced). */
-  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[] }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
+  proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[]; repo?: string }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     if (!devs.length) throw new Error('there is no dev to build it. Ask the user to add a character with the dev role.');
     const assignee = d.assignee && devs.includes(d.assignee) ? d.assignee : devs.includes(from) ? from : devs[0];
-    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee, touches: d.touches }], origin);
+    // A meeting's outcome names no repo: its ticket lands in the first one, and the user can move it before approving.
+    const repo = d.repo ?? (origin === 'meeting' ? this.project(projectId).repos[0].name : undefined);
+    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee, touches: d.touches, repo }], origin);
     this.emit('ticket', t);
     this.addItem({ projectId, kind: 'plan', text: `${from} proposed a ticket: ${t.title}` });
     return t;
@@ -744,14 +778,23 @@ export class Team extends EventEmitter implements TeamPort {
    * An agent fixes the playbook. A section someone else changed since this session read it is refused with its new
    * text, so the agent merges. The user hears about every change in the Inbox (it goes into every later prompt).
    */
-  updatePlaybook(ctx: ToolCtx, section: string, text: string, reason: string): void {
+  updatePlaybook(ctx: ToolCtx, section: string, text: string, reason: string, repoName?: string): void {
+    // One repo: its page is the whole playbook. Several: the repo named, else the repo of the agent's ticket, else the project page.
+    const p = this.project(ctx.projectId);
+    const several = p.repos.length > 1;
+    const named = repoName ? p.repos.find((r) => r.name.toLowerCase() === repoName.trim().toLowerCase()) : undefined;
+    if (several && repoName && !named) throw new Error(`no repo "${repoName}" in this project: ${p.repos.map((r) => r.name).join(' or ')}`);
+    const ticket = ctx.ticketId != null ? this.store.getTicket(ctx.ticketId) : undefined;
+    const repo = !several ? p.repos[0] : named ?? (ticket ? repoOf(p, ticket) : null);
+    const key = !several ? section : `${repo ? repo.id : 'page'}:${section}`;
     const seen = ctx.playbookSeen;
-    const rev = this.playbook.update(ctx.projectId, section, text, ctx.character, reason, seen ? (seen[section] ?? null) : undefined);
-    if (seen) seen[section] = rev.id;
+    const rev = this.playbook.update(ctx.projectId, section, text, ctx.character, reason, seen ? (seen[key] ?? null) : undefined, repo?.id ?? null);
+    if (seen) seen[key] = rev.id;
     if (rev.author !== ctx.character) return; // unchanged text: nothing new
     this.emit('playbook', ctx.projectId);
     const title = SECTIONS.find((s) => s.id === section)?.title ?? section;
-    this.addItem({ projectId: ctx.projectId, kind: 'playbook', sessionIds: [ctx.sessionId], ticketId: ctx.ticketId, text: `${ctx.character} changed the playbook's ${title}: ${reason.trim()}` });
+    const where = !several ? "the playbook's" : repo ? `the ${repo.name} playbook's` : "the project playbook's";
+    this.addItem({ projectId: ctx.projectId, kind: 'playbook', sessionIds: [ctx.sessionId], ticketId: ctx.ticketId, text: `${ctx.character} changed ${where} ${title}: ${reason.trim()}` });
   }
 
   /** Spec §23: a character on a ticket that isn't merged, or with a running session, can't be deleted. */
