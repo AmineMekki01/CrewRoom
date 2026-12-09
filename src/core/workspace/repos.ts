@@ -12,7 +12,7 @@ export function detectKind(dir: string): RepoKind {
   if (!has('package.json')) return has('Jenkinsfile') ? 'config' : 'app';
   let pkg: { scripts?: Record<string, string>; dependencies?: Record<string, string> } = {};
   try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch { /* unreadable: guess from nothing */ }
-  if (SERVERS.some((d) => pkg.dependencies?.[d])) return 'service';
+  if (SERVERS.some((d) => pkg.dependencies?.[d]) || /\bserver\b/.test(pkg.scripts?.start ?? '')) return 'service';
   return pkg.scripts?.dev || pkg.scripts?.start ? 'app' : 'library';
 }
 

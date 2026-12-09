@@ -16,6 +16,7 @@ test('the kind of a repo is read from its files', () => {
   const root = tmp('kinds-');
   expect(detectKind(make(root, 'web', { 'package.json': pkg({ scripts: { dev: 'vite' }, dependencies: { react: '18' } }) }))).toBe('app');
   expect(detectKind(make(root, 'api', { 'package.json': pkg({ scripts: { start: 'node server.js' }, dependencies: { express: '4' } }) }))).toBe('service');
+  expect(detectKind(make(root, 'plain-api', { 'package.json': pkg({ scripts: { start: 'node server.js' } }) }))).toBe('service'); // no framework: the start script says it
   expect(detectKind(make(root, 'ai', { 'pyproject.toml': '' }))).toBe('service');
   expect(detectKind(make(root, 'go', { 'go.mod': '' }))).toBe('service');
   expect(detectKind(make(root, 'types', { 'package.json': pkg({ name: 'types', scripts: { build: 'tsc' } }) }))).toBe('library');
