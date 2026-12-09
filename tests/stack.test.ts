@@ -57,21 +57,23 @@ test('start_app also starts the repos the app runs with, from a clean copy of th
   try {
     const out = await handlers.start_app(ctx(), {});
     expect(out).toContain(`running at http://localhost:${port}`);
-    expect(out).toMatch(new RegExp(`Also running: api at http://localhost:${port + 1} \\(its main branch, not part of your change\\)`));
-    expect(await s.body(`http://localhost:${port}`)).toBe(`http://localhost:${port + 1}`); // web was told where api is
-    expect(await s.body(`http://localhost:${port + 1}`)).toBe('api:main');
+    expect(out).toMatch(new RegExp(`Also running: api at http://localhost:${port + 10} \\(its main branch, not part of your change\\)`));
+    expect(await s.body(`http://localhost:${port}`)).toBe(`http://localhost:${port + 10}`); // web was told where api is
+    expect(await s.body(`http://localhost:${port + 10}`)).toBe('api:main');
+    // The ports right after the app's own stay free: its tests and its agent use them.
+    await expect(fetch(`http://localhost:${port + 1}`)).rejects.toThrow();
     // QA starts its own web on its own port; the same api keeps running for it.
     const qaDir = path.join(s.home, 'worktrees', String(s.acmeId), `${ticket().id}-qa`);
     git(s.webDir, ['worktree', 'add', '-q', '--detach', qaDir, ticket().branch!]);
-    expect(await handlers.start_app(ctx('qa'), {})).toContain(`Also running: api at http://localhost:${port + 1}`);
-    expect(await s.body(`http://localhost:${port + 5}`)).toBe(`http://localhost:${port + 1}`);
+    expect(await handlers.start_app(ctx('qa'), {})).toContain(`Also running: api at http://localhost:${port + 10}`);
+    expect(await s.body(`http://localhost:${port + 5}`)).toBe(`http://localhost:${port + 10}`);
     expect(await handlers.app_logs(ctx(), { repo: 'api' })).not.toMatch(/^Error/);
     expect(await handlers.app_logs(ctx(), { repo: 'nope' })).toMatch(/Error: no repo "nope" is running with your app/);
   } finally {
     await s.team.abandonTicket(ticket().id);
   }
   // Giving the ticket up stops everything it started and removes the copy of api.
-  await expect(fetch(`http://localhost:${port + 1}`)).rejects.toThrow();
+  await expect(fetch(`http://localhost:${port + 10}`)).rejects.toThrow();
   expect(fs.readdirSync(path.join(s.home, 'worktrees', String(s.acmeId)))).toEqual([]);
 }, 120000);
 

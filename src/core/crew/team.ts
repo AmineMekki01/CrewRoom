@@ -39,7 +39,9 @@ import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpe
 import type { Character, Feature, InboxItem, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../../shared/types';
 
 const PORT_BASE = 4100;
-const PORT_STEP = 10;
+/** Ports per ticket: ten for its own app, tests and agents, then the repos its app runs with. */
+const PORT_STEP = 20;
+const STACK_PORT_OFFSET = 10;
 const MAX_SLOTS = 50;
 // Tickets holding a port and worktree.
 const ACTIVE: Ticket['status'][] = ['in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa', 'ready_to_merge', 'blocked'];
@@ -1060,13 +1062,13 @@ export class Team extends EventEmitter implements TeamPort {
 
   /**
    * The repos `repo`'s app needs running: each is started once per ticket from a clean copy of its default branch,
-   * on the ports after the ticket's own (the dev, the reviewer and QA share them). Returns what the app is told
+   * on ports of the ticket that are away from its own ten (the dev, the reviewer and QA share them). Returns what the app is told
    * (its "Env for the app", with where each repo runs filled in) and what else is running.
    */
   private async startStack(t: Ticket, p: Project, repo: Repo, ownPort: number): Promise<{ env: Record<string, string>; also: { name: string; url: string }[] }> {
     const others = runsWith(p, repo).slice(0, MAX_RUNS_WITH);
     const at = (port: number) => ({ port, url: `http://localhost:${port}` });
-    const where = new Map([[repo.name, at(ownPort)], ...others.map((r, i) => [r.name, at(t.port! + 1 + i)] as const)]);
+    const where = new Map([[repo.name, at(ownPort)], ...others.map((r, i) => [r.name, at(t.port! + STACK_PORT_OFFSET + i)] as const)]);
     const env = fillAppEnv(repo, where);
     for (const r of others) {
       const key = `${t.id}-with-${r.id}`;
@@ -1397,7 +1399,9 @@ export class Team extends EventEmitter implements TeamPort {
       const designer = this.designerFor(t);
       if (designer) { this.startDesign(p, t, designer); return; }
     }
-    const used = new Set(tickets.filter((x) => x.port != null && ACTIVE.includes(x.status)).map((x) => (x.port! - (this.o.portBase ?? PORT_BASE)) / PORT_STEP));
+    // A ticket started when tickets were ten ports apart sits across two of today's slots: both stay taken.
+    const used = new Set(tickets.filter((x) => x.port != null && ACTIVE.includes(x.status))
+      .flatMap((x) => [0, PORT_STEP - 1].map((n) => Math.floor((x.port! - (this.o.portBase ?? PORT_BASE) + n) / PORT_STEP))));
     let slot = 0;
     while (used.has(slot) && slot < MAX_SLOTS) slot++;
     const port = (this.o.portBase ?? PORT_BASE) + slot * PORT_STEP;
