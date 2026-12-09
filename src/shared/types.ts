@@ -94,11 +94,16 @@ export interface Proposal {
   createdAt: number;
 }
 
+/** One repo a ticket changes, with its PR there. */
+export interface TicketPart { repoId: number; pr: number | null; mergedAt: number | null }
+
 export interface Ticket {
   id: number;
   projectId: number;
-  /** The repo its work happens in. */
+  /** The repo its work happens in (the first one, for a ticket across several). */
   repoId: number | null;
+  /** The repos it changes, in merge order. Nearly always one. */
+  parts: TicketPart[];
   title: string;
   spec: string;
   acceptance: string[];

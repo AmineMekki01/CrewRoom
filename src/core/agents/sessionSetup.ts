@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { gitDirsSync } from '../workspace/git';
-import { deniedGitCommand, devSandbox, readOnlySandbox, reviewSandbox, toolGuard } from '../safety/sandbox';
+import { deniedGitCommand, devSandbox, joinSandboxes, readOnlySandbox, reviewSandbox, toolGuard } from '../safety/sandbox';
 import { crewroomSecrets, isSecretPath, secretDenyRead, secretReadRules } from '../safety/secrets';
 import { timeline, timelineText } from '../crew/timeline';
 import { overview } from '../memory/overview';
@@ -15,7 +15,7 @@ import type { CrewMcpHttp } from '../crew/crewMcpHttp';
 import type { SessionSetup } from './sessionManager';
 import type { Team } from '../crew/team';
 import type { Project, Safety, Session, Ticket } from '../../shared/types';
-import { repoOf, wantsProof } from '../../shared/repos';
+import { appRepoOf, copyOf, reposOf, wantsProof } from '../../shared/repos';
 
 /** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
 export function agentCache(home: string): string {
@@ -84,13 +84,13 @@ export class SessionSetups {
     // .env files in the project, this session's folder and the dev's worktree (a reviewer's or QA's copy is elsewhere).
     const p = this.team.project(s.projectId);
     // A project with several repos: every agent can read all of them, and writes only where its role already lets it.
-    // Never the repo of its own ticket: the git data of its worktree (or review and QA copy) lives in that repo, and
+    // Never a repo of its own ticket: the git data of its worktree (or review and QA copy) lives in that repo, and
     // a commit writes there. What it may write in it is the role's own sandbox, as in a one-repo project.
-    const ownRepo = ticket ? repoOf(p, ticket).path : null;
-    const others = p.repos.length > 1 ? p.repos.map((r) => r.path).filter((d) => d !== setup.cwd && d !== ownRepo) : [];
+    const ownRepos = ticket ? reposOf(p, ticket).map((r) => r.path) : [];
+    const others = p.repos.length > 1 ? p.repos.map((r) => r.path).filter((d) => d !== setup.cwd && !ownRepos.includes(d)) : [];
     const readOnlyDirs = [...(setup.readOnlyDirs ?? []), ...others];
     const otherRepos = toolGuard({ readOnly: others, why: 'another repo of this project' });
-    const dirs = [...new Set([p.path, ...p.repos.map((r) => r.path), setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : []),
+    const dirs = [...new Set([p.path, ...p.repos.map((r) => r.path), setup.cwd, ...(ticket?.worktree ? reposOf(p, ticket).map((r) => copyOf(ticket, ticket.worktree!, r)) : []),
       ...(s.role === 'chief' ? this.team.store.listProjects().map((x) => x.path) : [])])]; // the chief reads every project
     const own = crewroomSecrets(this.o.home);
     const guard = setup.preCheck;
@@ -116,8 +116,10 @@ export class SessionSetups {
     if (!ch) throw new Error(`character not runnable: ${s.character}`);
     const devs = this.team.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     const ticket = s.ticketId != null ? this.team.store.getTicket(s.ticketId) : undefined;
-    // Without a ticket (the lead, a chat): what depends on a repo is read from the project's first one.
-    const repo = ticket ? repoOf(p, ticket) : p.repos[0];
+    // Without a ticket (the lead, a chat): what depends on a repo is read from the project's first one. A ticket
+    // across repos: from the one that gets started and looked at.
+    const repo = ticket ? appRepoOf(p, ticket) : p.repos[0];
+    const mine = ticket ? reposOf(p, ticket) : [];
     const ctx: ToolCtx = { team: this.team, sessionId: s.id, character: s.character, role: s.role, projectId: p.id, ticketId: ticket?.id ?? null, playbookSeen: p.repos.length > 1 ? this.team.playbook.seenIds(p.id, p.repos.map((r) => r.id)) : this.team.playbook.seenIds(p.id) };
     if (s.role === 'chief') {
       // Spec 2026-12-02: reads every project, writes none; its tools search and read all of them.
@@ -144,7 +146,7 @@ export class SessionSetups {
     this.team.memory.recordUse([...memory.preferences, ...memory.lessons, ...memory.project].map((n) => n.id), { sessionId: s.id, ticketId: ticket?.id ?? null, how: 'prompt' });
     const agentsMd = readAgentsMd(s.cwd ?? p.path);
     // Dev and QA work in sandboxed copies and may try commands; chats and meetings only read the playbook.
-    const playbook = this.team.playbook.promptFor(p, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain', ticket ? repo.id : undefined);
+    const playbook = this.team.playbook.promptFor(p, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain', ticket ? mine.map((r) => r.id) : undefined);
     const playbookToRead = this.team.playbook.promptFor(p, 'read');
     const designers = this.team.characters().filter((c) => c.roles.includes('designer') && !c.unsupported).map((c) => c.name);
     const phone = s.role === 'qa' && ticket?.needsNative && repo.testing === 'ios' ? ('ios' as const) : undefined;
@@ -246,17 +248,18 @@ export class SessionSetups {
         PORT: String(ticket.port), CREWROOM_AGENT_BRANCH: ticket.branch!, TMPDIR: tmpDir, ...agentCacheEnv(this.o.home), ...(devBrowser ? { CREWROOM_PROOF_DIR: devBrowser.proofDir } : {}),
       };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
-      const dirs = gitDirsSync(ticket.worktree, repo.defaultBranch ?? 'main');
+      // One worktree, or one per repo side by side in the ticket's folder: the dev writes in each and commits in each.
+      const copies = mine.map((r) => { const worktree = copyOf(ticket, ticket.worktree!, r); return { worktree, ...gitDirsSync(worktree, r.defaultBranch ?? 'main') }; });
       return {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,
         permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: ticket.worktree, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, agentCache: agentCache(this.o.home), hosts: hostsFor(p.safety) }),
+        sandbox: joinSandboxes(copies.map((c) => devSandbox({ worktree: c.worktree, tmpDir, gitDir: c.common, worktreeGitDir: c.own, userBranches: c.userBranches, agentCache: agentCache(this.o.home), hosts: hostsFor(p.safety) }))),
         // On Codex: commits need the worktree's and the repo's git data; the git hooks still refuse other branches.
         // On Codex (no deny list, and the hooks trust an env var the agent controls): only what a commit on its own
         // branch writes. Never the repo's config, hooks, HEAD or the user's branches (review of 5b, C1).
         codex: { sandboxMode: 'workspace-write', crew, browser: devBrowser?.mcpServers.playwright,
-          writable: [dirs.own, `${dirs.common}/objects`, `${dirs.common}/refs/heads/swarm`, `${dirs.common}/logs`, agentCache(this.o.home)] },
+          writable: [...copies.flatMap((c) => [...(mine.length > 1 ? [c.worktree] : []), c.own, `${c.common}/objects`, `${c.common}/refs/heads/swarm`, `${c.common}/logs`]), agentCache(this.o.home)] },
         additionalDirectories: [tmpDir, proofRoot], readOnlyDirs: [proofRoot],
         preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,

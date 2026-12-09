@@ -95,6 +95,12 @@ export function devSandbox(o: { worktree: string; gitDir: string; worktreeGitDir
  * Sandbox for a reviewer: it works in its own copy of the branch (so it can run tests and builds), but never writes the
  * dev's worktree or the shared git data (refs, hooks, config), which the app later uses outside any sandbox.
  */
+/** One sandbox for a session that works in several repos at once: everything each one allows and denies. */
+export function joinSandboxes(all: SandboxSettings[]): SandboxSettings {
+  const list = (pick: (s: SandboxSettings) => string[] | undefined) => [...new Set(all.flatMap((s) => pick(s) ?? []))];
+  return { ...all[0], filesystem: { ...all[0].filesystem, allowWrite: list((s) => s.filesystem?.allowWrite), denyWrite: list((s) => s.filesystem?.denyWrite) } };
+}
+
 export function reviewSandbox(o: { worktree: string; ownCopy: string; ownGitDir: string; tmpDir: string; gitDir: string; devGitDir: string; agentCache?: string }): SandboxSettings {
   return {
     enabled: true,

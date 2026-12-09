@@ -189,7 +189,7 @@ export function Board(p: {
                       {p.costs?.[t.id] && (p.costs[t.id].usd > 0 || p.costs[t.id].outputTokens > 0) && <span className="note" title={spendLine(p.costs[t.id])}>{spendShort(p.costs[t.id])}</span>}
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
                       {t.status === 'approved' && !waitingOn.length && (() => {
-                        const w = waitsFor(t, p.tickets);
+                        const w = waitsFor(t, p.tickets, p.project.repos);
                         if (w) return <span className="note" title={`Both change ${w.files.join(', ')}`}>waits for #{w.ticket}: same files ({w.files.slice(0, 2).join(', ')}{w.files.length > 2 ? '…' : ''})</span>;
                         return p.agents && p.agents.busy >= p.agents.max
                           ? <span className="note" title="Settings › General: Agents at once, all projects">waits for a free agent: {p.agents.busy} of {p.agents.max} busy in all projects</span> : null;

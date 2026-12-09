@@ -32,7 +32,7 @@ import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
 import type { Store } from '../data/store';
-import { repoOf, wantsProof } from '../../shared/repos';
+import { appRepoOf, copyOf, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
 import { MAX_RUNS_WITH, checkAppEnv, fillAppEnv, runsWith } from '../../shared/stack';
 import type { Repo, RepoDraft, RepoSettings } from '../../shared/types';
 import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend, HomeSummary } from '../../shared/types';
@@ -633,17 +633,26 @@ export class Team extends EventEmitter implements TeamPort {
         i.sessionIds.some((id) => this.store.getSession(id)?.role === 'dev'));
       if (asked) throw new Error("you're waiting for the user's answer to your question: finish what doesn't depend on it, then end your turn. The answer wakes you; hand in after it.");
       const p = this.project(t.projectId);
-      const repo = repoOf(p, t);
-      if (!t.worktree || !repo.defaultBranch) throw new Error('this ticket has no worktree');
-      // Screenshots saved with a file name land in the worktree: move them to the proof folder before checking it's clean.
-      if (repo.githubRepo) await sweepProof(t.worktree, evidenceDir(this.o.home, t, 'dev'));
-      const st = await branchStatus(t.worktree, repo.defaultBranch, t.branch ?? undefined);
-      if (st.midOperation) throw new Error('finish or abort the rebase or merge in progress first');
-      if (!st.onBranch) throw new Error(`your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`);
-      if (st.dirty) throw new Error('commit your work first (uncommitted changes)');
-      if (st.ahead === 0) throw new Error('commit your work first (no commits on your branch)');
+      const repos = reposOf(p, t);
+      // The repo whose rules decide the flow (PRs or a local merge) and whether a screenshot is asked for.
+      const repo = appRepoOf(p, t);
+      if (!t.worktree || repos.some((r) => !r.defaultBranch)) throw new Error('this ticket has no worktree');
+      const dirOf = (r: Repo) => copyOf(t, t.worktree!, r);
+      // A ticket across repos is told which repo a refusal is about, and its files are named from its folder.
+      const said = (r: Repo, why: string) => (repos.length > 1 ? `${r.name}: ${why}` : why);
+      const changed: Repo[] = [];
+      for (const r of repos) {
+        // Screenshots saved with a file name land in the worktree: move them to the proof folder before checking it's clean.
+        if (repo.githubRepo) await sweepProof(dirOf(r), evidenceDir(this.o.home, t, 'dev'));
+        const st = await branchStatus(dirOf(r), r.defaultBranch!, t.branch ?? undefined);
+        if (st.midOperation) throw new Error(said(r, 'finish or abort the rebase or merge in progress first'));
+        if (!st.onBranch) throw new Error(said(r, `your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`));
+        if (st.dirty) throw new Error(said(r, 'commit your work first (uncommitted changes)'));
+        if (st.ahead > 0) changed.push(r);
+      }
+      if (!changed.length) throw new Error('commit your work first (no commits on your branch)');
       // Never push a secret: the change's added lines are scanned first (the value is never repeated, here or to the user).
-      const hits = scanDiff(await addedDiff(t.worktree, repo.defaultBranch));
+      const hits = (await Promise.all(changed.map(async (r) => scanDiff(await addedDiff(dirOf(r), r.defaultBranch!)).map((h) => ({ ...h, file: repos.length > 1 ? `${r.name}/${h.file}` : h.file }))))).flat();
       if (hits.length) {
         const where = hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.kind})`).join(', ');
         this.addItem({ projectId: t.projectId, kind: 'alert', ticketId: t.id, sessionIds: [],
@@ -652,8 +661,9 @@ export class Team extends EventEmitter implements TeamPort {
       }
       // Kept once the work is accepted for review (a refused hand-in leaves nothing behind).
       const keep = async () => {
-        const size = await diffSize(t.worktree!, repo.defaultBranch!).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
-        const packages = await this.checkNewPackages(t, p).catch((e) => { console.error(`package check of #${t.id} failed:`, e); return null; });
+        const sizes = await Promise.all(changed.map((r) => diffSize(dirOf(r), r.defaultBranch!))).catch((e) => { console.error(`size of #${t.id} failed:`, e); return null; });
+        const size = sizes && sizes.reduce((a, b) => ({ files: a.files + b.files, added: a.added + b.added, removed: a.removed + b.removed }));
+        const packages = await this.checkNewPackages(t, changed).catch((e) => { console.error(`package check of #${t.id} failed:`, e); return null; });
         this.store.updateTicket(t.id, { size, packages, ...(done ? { handin: done } : {}) });
       };
       if (repo.githubRepo) {
@@ -665,11 +675,11 @@ export class Team extends EventEmitter implements TeamPort {
             throw new Error('Attach proof: take at least one screenshot of the feature working with browser_take_screenshot (no filename); for UI changes also record a short video (browser_start_video / browser_stop_video).');
           }
         }
-        done.checks = await this.checkHandIn(t, done);
+        done.checks = await this.checkHandIn(t, changed, done);
         await keep();
         return this.pipeline.devDone(ticketId, done);
       }
-      const checks = await this.checkHandIn(t, done);
+      const checks = await this.checkHandIn(t, changed, done);
       if (checks) done = { what: '', howTested: '', ...done, checks };
       await keep();
     }
@@ -734,7 +744,7 @@ export class Team extends EventEmitter implements TeamPort {
     if (!o.fresh && cached && Date.now() - cached.at < 60_000) return cached.value;
     const p = this.project(projectId);
     const open = this.store.listTickets(projectId).filter((t) => t.branch && OPEN_WORK.includes(t.status));
-    const changes = await Promise.all(open.map(async (t) => ({ ticketId: t.id, repoId: repoOf(p, t).id, files: await changedFiles(repoOf(p, t).path, repoOf(p, t).defaultBranch ?? 'main', t.branch!) })));
+    const changes = await Promise.all(open.flatMap((t) => reposOf(p, t).map(async (r) => ({ ticketId: t.id, repoId: r.id, files: await changedFiles(r.path, r.defaultBranch ?? 'main', t.branch!) }))));
     // The same path in two repos is two files: only tickets of one repo are compared.
     const value = p.repos.flatMap((r) => findOverlaps(changes.filter((c) => c.repoId === r.id)));
     this.overlapCache.set(projectId, { at: Date.now(), value });
@@ -923,7 +933,7 @@ export class Team extends EventEmitter implements TeamPort {
     const p = this.project(t.projectId);
     await this.pipeline.teardown(t, p);
     this.resolveTicketItems(t.id);
-    if (t.pr) await this.github.closePr(repoOf(p, t).path, t.pr, 'Abandoned in Crewroom.').catch((e) => console.error('close PR:', e));
+    for (const x of prsOf(p, t)) if (!x.mergedAt) await this.github.closePr(x.repo.path, x.pr, 'Abandoned in Crewroom.').catch((e) => console.error('close PR:', e));
     if (t.issue) await this.github.closeIssue(repoOf(p, t).path, t.issue, 'Abandoned in Crewroom.').catch((e) => console.error('close issue:', e));
     this.store.deleteTicket(t.id);
     this.emit('ticketDeleted', t.id);
@@ -1039,10 +1049,10 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** Runs the caller's app: a dev from its worktree on the ticket's port, QA from its copy on port + 5. */
   async startApp(ctx: ToolCtx): Promise<{ url: string; also: { name: string; url: string }[] }> {
-    const { key, cwd, port, p, repo } = this.appFor(ctx);
+    const { key, cwd, folder, port, p, repo } = this.appFor(ctx);
     if (!repo.startCommand) throw new Error("the playbook has no Start command. Work out the one line that starts the app on $PORT and write it with update_playbook (section start); if you can't, ask the user (ask_human).");
     const t = this.store.getTicket(ctx.ticketId!)!;
-    const stack = await this.startStack(t, p, repo, port);
+    const stack = await this.startStack(t, p, repo, port, folder, { fresh: true });
     const { url } = await this.apps.start(key, { cwd, command: repo.startCommand, port, env: stack.env, sandbox: this.appSandbox(p.id, cwd), ownRoots: this.ticketFolders(ctx) });
     if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
     if (ctx.role === 'reviewer') this.reviewerRan.add(`${t.id}:${t.round}`);
@@ -1060,18 +1070,42 @@ export class Team extends EventEmitter implements TeamPort {
     return path.join(this.o.home, 'worktrees', String(t.projectId), `${t.id}-with-${r.name}`);
   }
 
+  /** The ticket's other repos that can be started: they run from the ticket's own change, not from their main branch. */
+  private ownAlongside(t: Ticket, p: Project, repo: Repo): Repo[] {
+    return reposOf(p, t).filter((r) => r.id !== repo.id && r.startCommand);
+  }
+
+  /** What runs next to `repo`'s app: the ticket's other repos, then what it (and they) run with. */
+  private alongside(t: Ticket, p: Project, repo: Repo): Repo[] {
+    const own = this.ownAlongside(t, p, repo);
+    const all = [...own, ...runsWith(p, repo), ...own.flatMap((r) => runsWith(p, r))].filter((r) => r.id !== repo.id);
+    return [...new Map(all.map((r) => [r.id, r])).values()].slice(0, MAX_RUNS_WITH);
+  }
+
+  /** Which folder a repo started with a ticket's app runs from (a ticket's own repos run from the caller's copy). */
+  private ranFrom = new Map<string, string>();
+
   /**
-   * The repos `repo`'s app needs running: each is started once per ticket from a clean copy of its default branch,
-   * on ports of the ticket that are away from its own ten (the dev, the reviewer and QA share them). Returns what the app is told
-   * (its "Env for the app", with where each repo runs filled in) and what else is running.
+   * The repos `repo`'s app needs running, on ports of the ticket that are away from its own ten (the dev, the reviewer
+   * and QA share them). A repo the ticket itself changes runs from the caller's copy of it (`folder`), started again
+   * when `fresh`; any other is started once per ticket from a clean copy of its default branch. Returns what the app
+   * is told (its "Env for the app", with where each repo runs filled in) and what else is running.
    */
-  private async startStack(t: Ticket, p: Project, repo: Repo, ownPort: number): Promise<{ env: Record<string, string>; also: { name: string; url: string }[] }> {
-    const others = runsWith(p, repo).slice(0, MAX_RUNS_WITH);
+  private async startStack(t: Ticket, p: Project, repo: Repo, ownPort: number, folder: string, o: { fresh?: boolean } = {}): Promise<{ env: Record<string, string>; also: { name: string; url: string; own: boolean }[] }> {
+    const own = this.ownAlongside(t, p, repo);
+    const others = this.alongside(t, p, repo);
     const at = (port: number) => ({ port, url: `http://localhost:${port}` });
     const where = new Map([[repo.name, at(ownPort)], ...others.map((r, i) => [r.name, at(t.port! + STACK_PORT_OFFSET + i)] as const)]);
     const env = fillAppEnv(repo, where);
     for (const r of others) {
       const key = `${t.id}-with-${r.id}`;
+      if (own.includes(r)) {
+        const dir = copyOf(t, folder, r);
+        if (this.apps.running(key) && this.ranFrom.get(key) === dir && !o.fresh) continue;
+        await this.apps.start(key, { cwd: dir, command: r.startCommand!, port: where.get(r.name)!.port, env: fillAppEnv(r, where), sandbox: this.appSandbox(p.id, dir), ownRoots: [folder] });
+        this.ranFrom.set(key, dir);
+        continue;
+      }
       if (this.apps.running(key)) continue;
       if (!r.startCommand) throw new Error(`${repo.name} runs with ${r.name}, and ${r.name} has no Start command: write it with update_playbook (section start, repo "${r.name}").`);
       const dir = this.withDir(t, r);
@@ -1086,23 +1120,28 @@ export class Team extends EventEmitter implements TeamPort {
       }
       await this.apps.start(key, { cwd: dir, command: r.startCommand, port: where.get(r.name)!.port, env: fillAppEnv(r, where), sandbox: this.appSandbox(p.id, dir), ownRoots: [dir] });
     }
-    return { env, also: others.map((r) => ({ name: r.name, url: where.get(r.name)!.url })) };
+    return { env, also: others.map((r) => ({ name: r.name, url: where.get(r.name)!.url, own: own.includes(r) })) };
   }
 
   /** @internal Stops what a ticket's apps ran with and removes those copies (the ticket is merged or given up). */
   async stopStack(t: Ticket, p: Project): Promise<void> {
     for (const r of p.repos) {
       this.apps.stop(`${t.id}-with-${r.id}`);
+      this.ranFrom.delete(`${t.id}-with-${r.id}`);
       if (fs.existsSync(this.withDir(t, r))) await removeWorktree(r.path, this.withDir(t, r), '');
     }
   }
 
   /** New packages in the change, looked up on npm (anything odd shows on Ready to merge). */
-  private async checkNewPackages(t: Ticket, p: Project): Promise<PackageCheck[] | null> {
-    const base = repoOf(p, t).defaultBranch!;
-    const names = await newPackages(t.worktree!, base);
+  private async checkNewPackages(t: Ticket, repos: Repo[]): Promise<PackageCheck[] | null> {
+    const all = await Promise.all(repos.map((r) => this.newPackagesIn(copyOf(t, t.worktree!, r), r.defaultBranch!)));
+    return all.every((x) => x == null) ? null : all.flatMap((x) => x ?? []);
+  }
+
+  private async newPackagesIn(dir: string, base: string): Promise<PackageCheck[] | null> {
+    const names = await newPackages(dir, base);
     if (!names.length) return null;
-    const found = await checkPackages(names, await basePackages(t.worktree!, base), this.o.npm);
+    const found = await checkPackages(names, await basePackages(dir, base), this.o.npm);
     return found; // what's odd shows on Ready to merge, where the user decides
   }
 
@@ -1154,15 +1193,15 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Spec §28: a package.json script, run by Crewroom in the caller's folder under the app sandbox (ports, browsers). */
-  async runTests(ctx: ToolCtx, script: string, installBrowsers = false): Promise<string> {
+  async runTests(ctx: ToolCtx, script: string, installBrowsers = false, repoName?: string): Promise<string> {
     if (!['dev', 'reviewer', 'qa'].includes(ctx.role)) throw new Error('only devs, reviewers and QA run tests.');
-    const { key, cwd, port } = this.appFor(ctx);
+    const { key, cwd, folder, port, repo } = this.appFor(ctx, repoName);
     if (this.testing.has(key)) throw new Error('a run is already going in your folder; wait for its result.');
     this.testing.add(key);
     // The tests need the port, so the app stops for the run; one that was running is started again after it.
     const wasRunning = this.apps.running(key);
     try {
-      const out = await this.runTestsIn(ctx, key, cwd, port, script, installBrowsers);
+      const out = await this.runTestsIn(ctx, key, repo, folder, cwd, port, script, installBrowsers);
       if (!wasRunning) return out;
       const again = await this.startApp(ctx).then(({ url }) => `Your app was stopped for the run and started again at ${url}.`,
         (e) => `Your app was stopped for the run and didn't start again: ${(e as Error).message.split('\n')[0]} Call start_app.`);
@@ -1172,16 +1211,16 @@ export class Team extends EventEmitter implements TeamPort {
     }
   }
 
-  private async runTestsIn(ctx: ToolCtx, key: string, cwd: string, port: number, script: string, installBrowsers: boolean): Promise<string> {
+  private async runTestsIn(ctx: ToolCtx, key: string, repo: Repo, folder: string, cwd: string, port: number, script: string, installBrowsers: boolean): Promise<string> {
     let scripts: Record<string, string> = {};
     try { scripts = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package.json */ }
     if (!/^[\w:.-]+$/.test(script) || !Object.hasOwn(scripts, script)) throw new Error(`no script "${script}" in package.json. Scripts: ${Object.keys(scripts).join(', ') || '(none)'}`);
-    const r = await this.runScript({ projectId: ctx.projectId, ticketId: ctx.ticketId!, key, cwd, port, roots: this.ticketFolders(ctx), script, installBrowsers, timeoutMs: 10 * 60_000 });
+    const r = await this.runScript({ projectId: ctx.projectId, ticketId: ctx.ticketId!, key, repo, folder, cwd, port, roots: this.ticketFolders(ctx), script, installBrowsers, timeoutMs: 10 * 60_000 });
     return `${r.head}\n\n${r.output.split('\n').slice(-150).join('\n')}`;
   }
 
   /** One package.json script under the app sandbox, on the folder's port (its app is stopped for the run). */
-  private async runScript(o: { projectId: number; ticketId: number; key: string; cwd: string; port: number; roots: string[]; script: string; /** A command of the repo's own, run as it is (script is then its name). */ command?: string; installBrowsers?: boolean; timeoutMs: number }) {
+  private async runScript(o: { projectId: number; ticketId: number; key: string; /** The repo the script is in, and the caller's folder for the ticket. */ repo: Repo; folder: string; cwd: string; port: number; roots: string[]; script: string; /** A command of the repo's own, run as it is (script is then its name). */ command?: string; installBrowsers?: boolean; timeoutMs: number }) {
     this.apps.stop(o.key); // the tests start their own server on this port
     const busy = await freeOwnPort(o.port, o.roots);
     const cache = agentCache(this.o.home);
@@ -1189,7 +1228,7 @@ export class Team extends EventEmitter implements TeamPort {
     // Tests that call another repo get it running, and are told where it is, exactly as the app is.
     const t = this.store.getTicket(o.ticketId)!;
     const p = this.project(o.projectId);
-    const stack = await this.startStack(t, p, repoOf(p, t), o.port);
+    const stack = await this.startStack(t, p, o.repo, o.port, o.folder);
     const r = await runSandboxed({
       cwd: o.cwd, command: o.installBrowsers ? `npx playwright install chromium && ${run}` : run, timeoutMs: o.timeoutMs,
       writable: [path.join(this.o.home, 'tmp', String(o.projectId)), cache], hidden: crewroomSecrets(this.o.home),
@@ -1204,26 +1243,38 @@ export class Team extends EventEmitter implements TeamPort {
    * sends the work straight back with its output, so a reviewer never spends a turn on work that doesn't build.
    * Returns what to show the reviewer and the user, or undefined when the project has none of these scripts.
    */
-  private async checkHandIn(t: Ticket, done?: DevDone): Promise<string | undefined> {
-    // The repo's own checks when the user set some (run as written); else the package.json scripts.
-    const own = repoOf(this.project(t.projectId), t).checks;
-    const all = own.length ? own : checkScripts(t.worktree!);
-    const shown = (s: string) => (own.length ? s : `npm run ${s}`);
-    const skipped = (done?.skipChecks ?? []).filter((x) => all.includes(x.script) && x.why?.trim());
-    const scripts = all.filter((s) => !skipped.some((x) => x.script === s));
+  private async checkHandIn(t: Ticket, repos: Repo[], done?: DevDone): Promise<string | undefined> {
     const key = `${t.id}-dev`;
     if (this.testing.has(key)) throw new Error('a run_tests run is still going in your folder: wait for its result, then hand in.');
     this.testing.add(key);
     // ponytail: one budget for all checks, under Codex's 11-minute tool limit; a slow suite belongs in run_tests.
     const deadline = Date.now() + 9 * 60_000;
     try {
-      for (const script of scripts) {
-        const r = await this.runScript({ projectId: t.projectId, ticketId: t.id, key, cwd: t.worktree!, port: t.port!, roots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)], script, ...(own.length ? { command: script } : {}), timeoutMs: Math.max(1000, deadline - Date.now()) });
-        if (r.code === 0 && !r.timedOut) continue;
-        throw new Error(`before review Crewroom runs ${all.map(shown).join(', ')}, and ${shown(script)} failed (${r.timedOut ? 'out of time' : `exit ${r.code}`}). Nothing was handed in. Fix it, commit, and hand in again. If it fails without your change too (check on ${repoOf(this.project(t.projectId), t).defaultBranch}), hand in with skip_checks: [{ script: ${JSON.stringify(script)}, why }] and the user will see why.\n\n${r.output.split('\n').slice(-60).join('\n')}`);
+      // Each repo the ticket changed is checked on its own; with several, what is said names the repo.
+      const found: string[] = [];
+      for (const repo of repos) {
+        const said = await this.checkRepo(t, repo, key, deadline, done);
+        if (said) found.push(t.parts.length > 1 ? `${repo.name}: ${said}` : said);
       }
+      return found.length ? found.join(' · ') : undefined;
     } finally {
       this.testing.delete(key);
+    }
+  }
+
+  private async checkRepo(t: Ticket, repo: Repo, key: string, deadline: number, done?: DevDone): Promise<string | undefined> {
+    const dir = copyOf(t, t.worktree!, repo);
+    const where = t.parts.length > 1 ? ` in ${repo.name}` : '';
+    // The repo's own checks when the user set some (run as written); else the package.json scripts.
+    const own = repo.checks;
+    const all = own.length ? own : checkScripts(dir);
+    const shown = (s: string) => (own.length ? s : `npm run ${s}`);
+    const skipped = (done?.skipChecks ?? []).filter((x) => all.includes(x.script) && x.why?.trim());
+    const scripts = all.filter((s) => !skipped.some((x) => x.script === s));
+    for (const script of scripts) {
+      const r = await this.runScript({ projectId: t.projectId, ticketId: t.id, key, repo, folder: t.worktree!, cwd: dir, port: t.port!, roots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)], script, ...(own.length ? { command: script } : {}), timeoutMs: Math.max(1000, deadline - Date.now()) });
+      if (r.code === 0 && !r.timedOut) continue;
+      throw new Error(`before review Crewroom runs ${all.map(shown).join(', ')}${where}, and ${shown(script)} failed (${r.timedOut ? 'out of time' : `exit ${r.code}`}). Nothing was handed in. Fix it, commit, and hand in again. If it fails without your change too (check on ${repo.defaultBranch}), hand in with skip_checks: [{ script: ${JSON.stringify(script)}, why }] and the user will see why.\n\n${r.output.split('\n').slice(-60).join('\n')}`);
     }
     const parts = scripts.length ? [`${scripts.length > 1 ? `${scripts.slice(0, -1).join(', ')} and ${scripts.at(-1)}` : scripts[0]} passed`] : [];
     parts.push(...skipped.map((x) => `⚠ ${x.script} skipped: ${x.why.trim()}`));
@@ -1237,19 +1288,27 @@ export class Team extends EventEmitter implements TeamPort {
   appLogs(ctx: ToolCtx, repoName?: string): string {
     if (!repoName) return this.apps.logs(this.appFor(ctx).key);
     const { p, repo } = this.appFor(ctx);
-    const other = runsWith(p, repo).find((r) => r.name.toLowerCase() === repoName.trim().toLowerCase());
-    if (!other) throw new Error(`no repo "${repoName}" is running with your app${runsWith(p, repo).length ? ` (${runsWith(p, repo).map((r) => r.name).join(', ')})` : ''}.`);
+    const with_ = this.alongside(this.store.getTicket(ctx.ticketId!)!, p, repo);
+    const other = with_.find((r) => r.name.toLowerCase() === repoName.trim().toLowerCase());
+    if (!other) throw new Error(`no repo "${repoName}" is running with your app${with_.length ? ` (${with_.map((r) => r.name).join(', ')})` : ''}.`);
     return this.apps.logs(`${ctx.ticketId}-with-${other.id}`);
   }
 
-  private appFor(ctx: ToolCtx) {
+  /**
+   * What the caller runs: its ticket's app (or, for a test run in a ticket across repos, the repo it names), from its
+   * own folder for the ticket and on its own port.
+   */
+  private appFor(ctx: ToolCtx, repoName?: string) {
     const t = ctx.ticketId != null ? this.store.getTicket(ctx.ticketId) : undefined;
     if (!t?.worktree || t.port == null) throw new Error('You have no ticket with a worktree to run.');
     const p = this.project(t.projectId);
-    const repo = repoOf(p, t);
-    if (ctx.role === 'qa') return { key: `${t.id}-qa`, cwd: qaWorktree(this.o.home, t), port: t.port + QA_PORT_OFFSET, p, repo };
-    if (ctx.role === 'reviewer') return { key: `${t.id}-review`, cwd: reviewWorktree(this.o.home, t), port: t.port + REVIEW_PORT_OFFSET, p, repo };
-    return { key: `${t.id}-dev`, cwd: t.worktree, port: t.port, p, repo };
+    const mine = reposOf(p, t);
+    const repo = repoName?.trim() ? mine.find((r) => r.name.toLowerCase() === repoName.trim().toLowerCase()) : appRepoOf(p, t);
+    if (!repo) throw new Error(`no repo "${repoName}" in your ticket: ${mine.map((r) => r.name).join(' or ')}.`);
+    const [role, folder, port] = ctx.role === 'qa' ? ['qa', qaWorktree(this.o.home, t), t.port + QA_PORT_OFFSET] as const
+      : ctx.role === 'reviewer' ? ['review', reviewWorktree(this.o.home, t), t.port + REVIEW_PORT_OFFSET] as const
+      : ['dev', t.worktree, t.port] as const;
+    return { key: `${t.id}-${role}`, folder, cwd: copyOf(t, folder, repo), port, p, repo };
   }
 
   rosterText(projectId: number): string {
@@ -1378,14 +1437,14 @@ export class Team extends EventEmitter implements TeamPort {
     let tickets = this.store.listTickets(projectId);
     const merged = new Set(tickets.filter((t) => t.status === 'merged').map((t) => t.id));
     for (const t of tickets.filter((x) => x.status === 'approved')) {
-      if (!repoOf(p, t).defaultBranch) continue; // its repo isn't set up for git yet
+      if (reposOf(p, t).some((r) => !r.defaultBranch)) continue; // a repo of it isn't set up for git yet
       tickets = this.store.listTickets(projectId);
       // Without GitHub, in_review means "waiting for the user's merge", not agent work.
       if (busyCount(p, tickets) >= p.maxConcurrent) return;
       if (busyEverywhere(this.store) >= this.maxAgents()) return; // the cap across projects (Home shows it)
       if (!t.dependsOn.every((dep) => merged.has(dep))) continue;
       // Two tickets changing the same files at once end in a merge conflict: the later one waits.
-      if (waitsFor(t, tickets)) continue;
+      if (waitsFor(t, tickets, p.repos)) continue;
       // Every account the developer could use is full: starting now would only hold a slot while waiting.
       const who = t.needsDesign && !t.designBrief ? (this.designerFor(t) ?? t.assignee) : t.assignee;
       if (!this.mgr.roomFor(who)) { this.mgr.holdForRoom(projectId, who); continue; }
@@ -1409,21 +1468,23 @@ export class Team extends EventEmitter implements TeamPort {
     const worktree = path.join(this.o.home, 'worktrees', String(p.id), String(t.id));
     try {
       await this.lock(p.id).run(async () => {
-        // On GitHub, start from what is merged there: the project folder's main can be behind (pulled late, or not at all).
-        const repo = repoOf(p, t);
-        let base = repo.defaultBranch!;
-        if (repo.githubRepo) {
-          await fetchBranch(repo.path, base).then(() => { base = `origin/${base}`; },
-            (e) => console.error(`#${t.id} starts from the local ${base}: fetching it failed:`, (e as Error).message));
+        // A ticket across repos gets a worktree of each, side by side in its folder, all on the same branch name.
+        for (const repo of reposOf(p, t)) {
+          // On GitHub, start from what is merged there: the project folder's main can be behind (pulled late, or not at all).
+          let base = repo.defaultBranch!;
+          if (repo.githubRepo) {
+            await fetchBranch(repo.path, base).then(() => { base = `origin/${base}`; },
+              (e) => console.error(`#${t.id} starts from the local ${base}: fetching it failed:`, (e as Error).message));
+          }
+          await createWorktree(repo.path, copyOf(t, worktree, repo), branch, base);
         }
-        await createWorktree(repo.path, worktree, branch, base);
       });
     } catch (e) {
       this.blockTicket(t.id, `Could not create the worktree: ${(e as Error).message}`);
       return;
     }
     try {
-      await this.prepareCopy(t, repoOf(p, t), worktree);
+      for (const repo of reposOf(p, t)) await this.prepareCopy(t, repo, copyOf(t, worktree, repo));
     } catch (e) {
       // No dev starts on a copy that isn't ready. Retry runs the setup again.
       this.blockTicket(t.id, `Could not get the worktree ready: ${(e as Error).message}`);

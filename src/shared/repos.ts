@@ -3,7 +3,31 @@ import type { Project, Repo, Ticket } from './types';
 /** The repo a ticket's work happens in. */
 export const repoOf = (p: Project, t: Pick<Ticket, 'repoId'>): Repo => p.repos.find((r) => r.id === t.repoId) ?? p.repos[0];
 
+/** The repos a ticket changes, in merge order. Nearly always one. */
+export const reposOf = (p: Project, t: Pick<Ticket, 'parts'>): Repo[] => {
+  const repos = t.parts.map((x) => p.repos.find((r) => r.id === x.repoId)).filter((r): r is Repo => !!r);
+  return repos.length ? repos : [p.repos[0]];
+};
+
+/**
+ * Where a repo's checkout sits in one of a ticket's folders (the dev's, the reviewer's, QA's): the folder itself, or
+ * one folder per repo, side by side, when the ticket changes several.
+ */
+export const copyOf = (t: Pick<Ticket, 'parts'>, folder: string, repo: Pick<Repo, 'name'>): string => (t.parts.length > 1 ? `${folder}/${repo.name}` : folder);
+
+/** A ticket's open or merged PRs with their repos, in merge order. */
+export const prsOf = (p: Project, t: Pick<Ticket, 'parts' | 'pr' | 'repoId'>): { repo: Repo; pr: number; mergedAt: number | null }[] =>
+  t.parts.length > 1
+    ? t.parts.flatMap((x) => { const repo = p.repos.find((r) => r.id === x.repoId); return repo && x.pr != null ? [{ repo, pr: x.pr, mergedAt: x.mergedAt }] : []; })
+    : t.pr != null ? [{ repo: repoOf(p, t), pr: t.pr, mergedAt: t.parts[0]?.mergedAt ?? null }] : [];
+
 /** A screenshot proves the change: only for something people open, that Crewroom can start. */
 export const wantsProof = (r: Repo): boolean => r.kind === 'app' && !!r.startCommand;
 /** QA runs it: an app or a service. A library or a config repo has nothing to run. */
 export const needsQa = (r: Repo): boolean => r.kind === 'app' || r.kind === 'service';
+
+/** The repo of a ticket that gets started and looked at: its app, else its first with a Start command, else its first. */
+export const appRepoOf = (p: Project, t: Pick<Ticket, 'parts'>): Repo => {
+  const repos = reposOf(p, t);
+  return repos.find(wantsProof) ?? repos.find((r) => r.startCommand) ?? repos[0];
+};

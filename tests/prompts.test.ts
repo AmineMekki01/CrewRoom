@@ -5,7 +5,7 @@ const ch = (name: string, roles = ['dev']): Character => ({ name, tool: 'claude-
 const project: Project = { id: 1, path: '/p/app', name: 'app', createdAt: 0, maxConcurrent: 3, safety: 'balanced',
   repos: [{ id: 1, projectId: 1, name: 'app', path: '/p/app', kind: 'app', defaultBranch: 'main', githubRepo: null, startCommand: null, testing: 'web', position: 0, copyFiles: [], setupCommand: null, checks: [], mergingDeploys: false, runsWith: [], appEnv: [] }] };
 const ticket: Ticket = { origin: 'plan', needsDesign: false, needsNative: false, packages: null, designer: null, designBrief: null, touches: [], size: null, handin: null,
-  id: 7, projectId: 1, repoId: 1, title: 'Search', spec: 'Add search', acceptance: ['filters notes'], dependsOn: [], assignee: 'Amine',
+  id: 7, projectId: 1, repoId: 1, parts: [{ repoId: 1, pr: null, mergedAt: null }], title: 'Search', spec: 'Add search', acceptance: ['filters notes'], dependsOn: [], assignee: 'Amine',
   status: 'in_progress', notes: '', branch: 'swarm/7-search', worktree: '/w/7', port: 4100, createdAt: 0, updatedAt: 0,
   issue: null, pr: null, reviewer: null, qa: null, failures: 0, verdicts: [], round: 1, appRound: 0,
 };
