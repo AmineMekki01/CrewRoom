@@ -1109,7 +1109,9 @@ export class Team extends EventEmitter implements TeamPort {
         const dir = copyOf(t, folder, r);
         if (this.apps.running(key) && this.ranFrom.get(key) === dir && !o.fresh) continue;
         if (!r.startCommand) throw new Error(`${repo.name} runs with ${r.name}, and ${r.name} has no Start command: write it with update_playbook (section start, repo "${r.name}").`);
-        await this.apps.start(key, { cwd: dir, command: r.startCommand, port: where.get(r.name)!.port, env: fillAppEnv(r, where), sandbox: this.appSandbox(p.id, dir), ownRoots: [folder] });
+        await this.apps.start(key, { cwd: dir, command: r.startCommand, port: where.get(r.name)!.port, env: fillAppEnv(r, where), sandbox: this.appSandbox(p.id, dir),
+          // One left running from any of the ticket's folders (the dev's, before Crewroom restarted) is stopped, not in the way.
+          ownRoots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)] });
         this.ranFrom.set(key, dir);
         continue;
       }

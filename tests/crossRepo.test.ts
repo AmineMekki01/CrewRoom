@@ -5,6 +5,7 @@ import { crew, fakeGitHub, git, tmp } from './harness';
 import { acme } from './acme';
 import { waitsFor } from '../src/shared/parallel';
 import { handlers } from '../src/core/crew/teamTools';
+import { freeOwnPort } from '../src/core/workspace/apps';
 
 /** acme with one ticket across api and web (merged in that order), approved and started. */
 async function across(o: { repo?: string; designer?: boolean } = {}) {
@@ -326,12 +327,22 @@ test("start_app runs the ticket's app with its other repos from the dev's own co
     const reviewer = c.store.sessionForTicket(t.id, 'reviewer')!;
     const rctx = { ...ctx, sessionId: reviewer.id, character: reviewer.character, role: 'reviewer' as const };
     fs.writeFileSync(path.join(t.worktree!, 'api', 'data.txt'), 'dev edits after the hand-in');
+    // Crewroom closed without stopping the API the hand-in's test run started from the dev's folder: after a restart
+    // it knows nothing of it, and it still holds the port. The reviewer's start stops it instead of failing.
+    expect(await body(`http://localhost:${port + 10}`)).toBe('api:again');
+    (c.apps as unknown as { apps: Map<string, unknown> }).apps.clear();
+    (c.team as unknown as { ranFrom: Map<string, string> }).ranFrom.clear();
     const seen = await handlers.start_app(rctx, {});
     expect(seen).toContain(`running at http://localhost:${port + 7}`);
     expect(seen).toContain(`Also running from your folder: api at http://localhost:${port + 10}.`);
-    expect(await body(`http://localhost:${port + 10}`)).toBe('api:again');
+    fs.writeFileSync(path.join(reviewer.cwd!, 'api', 'data.txt'), 'reviewer');
+    await handlers.start_app(rctx, {});
+    expect(await body(`http://localhost:${port + 10}`)).toBe('api:reviewer'); // it is the reviewer's copy that runs
+    fs.writeFileSync(path.join(reviewer.cwd!, 'api', 'data.txt'), 'again');
+    await handlers.start_app(rctx, {});
     expect(await handlers.run_tests(rctx, { script: 'test', repo: 'web' })).toMatch(/^npm run test → exit 0/);
   } finally {
+    await freeOwnPort(port + 10, [path.join(c.home, 'worktrees')]);
     await c.team.abandonTicket(t.id);
   }
   await expect(fetch(`http://localhost:${port + 10}`)).rejects.toThrow();
