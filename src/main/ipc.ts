@@ -16,7 +16,7 @@ import type { Accounts } from '../core/accounts/accounts';
 import type { SessionManager } from '../core/agents/sessionManager';
 import type { Store } from '../core/data/store';
 import type { Team } from '../core/crew/team';
-import type { GitState, MeetingKind, NoteKind, RepoDraft, RepoKind, Safety, Testing } from '../shared/types';
+import type { GitState, MeetingKind, NoteKind, RepoDraft, RepoSettings, Safety, Testing } from '../shared/types';
 import { detectKind, findRepos } from '../core/workspace/repos';
 import { repoOf } from '../shared/repos';
 import type { notifications } from './notifications';
@@ -76,7 +76,7 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       if (!(st.repo && st.hasCommit) && !(await confirm(`Set up git in "${path.basename(dir)}"?`, setupLine(path.basename(dir), st), 'Set up git'))) return null;
       return team.addRepo(projectId, { path: dir, name: path.basename(dir).replace(/[^\w.-]+/g, '-').slice(0, 40), kind: detectKind(dir) });
     },
-    updateRepo: (repoId: number, patch: { name?: string; kind?: RepoKind }) => team.updateRepo(repoId, patch),
+    updateRepo: (repoId: number, patch: RepoSettings) => team.updateRepo(repoId, patch),
     removeRepo: async (repoId: number) => {
       const repo = store.listProjects().flatMap((p) => p.repos).find((x) => x.id === repoId);
       if (!repo || !(await confirm(`Remove ${repo.name} from the project?`, 'Its folder is not touched. Its playbook page is deleted.', 'Remove'))) return null;
@@ -146,7 +146,7 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       const detail = repo.githubRepo
         ? `Merges PR #${t.pr} on GitHub (${repo.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${repo.defaultBranch} here and removes the ticket's worktrees.`
         : `Merges ${t.branch} in ${repo.path}, then removes the ticket's worktree and branch.`;
-      if (!(await confirm(repo.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${repo.defaultBranch}?`, detail, 'Merge'))) return false;
+      if (!(await confirm(repo.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${repo.defaultBranch}?`, repo.mergingDeploys ? `${detail}\n\nMerging ${repo.name} deploys.` : detail, repo.mergingDeploys ? 'Merge and deploy' : 'Merge'))) return false;
       await team.merge(ticketId);
       return true;
     },

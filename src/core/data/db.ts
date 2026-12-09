@@ -140,6 +140,11 @@ export const migrations: string[] = [
   // A playbook page per repo: what was the project's playbook is its repo's page. No repo = the project page (what spans repos).
   `ALTER TABLE playbook_revisions ADD COLUMN repo_id INTEGER;
    UPDATE playbook_revisions SET repo_id = (SELECT id FROM repos WHERE project_id = playbook_revisions.project_id ORDER BY position, id LIMIT 1);`,
+  // What a fresh worktree of a repo needs, and how its changes are checked (all set by the user).
+  `ALTER TABLE repos ADD COLUMN copy_files TEXT NOT NULL DEFAULT '[]';
+   ALTER TABLE repos ADD COLUMN setup_command TEXT;
+   ALTER TABLE repos ADD COLUMN checks TEXT NOT NULL DEFAULT '[]';
+   ALTER TABLE repos ADD COLUMN merging_deploys INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDb(file: string): Db {

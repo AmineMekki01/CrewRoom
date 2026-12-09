@@ -15,7 +15,7 @@ import type { CrewMcpHttp } from '../crew/crewMcpHttp';
 import type { SessionSetup } from './sessionManager';
 import type { Team } from '../crew/team';
 import type { Project, Safety, Session, Ticket } from '../../shared/types';
-import { repoOf } from '../../shared/repos';
+import { repoOf, wantsProof } from '../../shared/repos';
 
 /** Agents' own npm and Playwright browser cache: ~/.npm holds code Crewroom itself runs (npx), so agents can't write it. */
 export function agentCache(home: string): string {
@@ -139,7 +139,7 @@ export class SessionSetups {
     const scratchDir = ticket ? path.join(this.o.home, 'tmp', String(p.id), String(ticket.id)) : undefined;
     const hasBrowserTests = hasPlaywrightTests(repo.path);
     // Proof is only asked for when the agent can make it: an app command and a browser (devs: on GitHub projects).
-    const canProve = !!repo.startCommand && !!this.team.browser && (s.role !== 'dev' || !!repo.githubRepo);
+    const canProve = wantsProof(repo) && !!this.team.browser && (s.role !== 'dev' || !!repo.githubRepo);
     const memory = this.team.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
     this.team.memory.recordUse([...memory.preferences, ...memory.lessons, ...memory.project].map((n) => n.id), { sessionId: s.id, ticketId: ticket?.id ?? null, how: 'prompt' });
     const agentsMd = readAgentsMd(s.cwd ?? p.path);

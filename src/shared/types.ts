@@ -27,7 +27,17 @@ export interface RepoChoice { dir: string; repos: RepoDraft[] }
 export interface Repo {
   id: number; projectId: number; name: string; path: string; kind: RepoKind;
   defaultBranch: string | null; githubRepo: string | null; startCommand: string | null; testing: Testing; position: number;
+  /** Ignored files (or folders) a fresh worktree lacks, copied from the user's checkout: paths inside the repo. */
+  copyFiles: string[];
+  /** One command Crewroom runs in each new worktree (installs, code generation). */
+  setupCommand: string | null;
+  /** Commands Crewroom runs at hand-in. Empty: the package.json typecheck, build and test scripts. */
+  checks: string[];
+  /** Merging a PR here deploys (ArgoCD config and the like): the user is warned before merging. */
+  mergingDeploys: boolean;
 }
+/** What the user sets on a repo. */
+export type RepoSettings = Partial<Pick<Repo, 'name' | 'kind' | 'copyFiles' | 'setupCommand' | 'checks' | 'mergingDeploys'>>;
 /** path: the project's folder (where the lead, chats and meetings run). The code lives in its repos. */
 export interface Project { id: number; path: string; name: string; createdAt: number; maxConcurrent: number; safety: Safety; repos: Repo[] }
 /** A package a change adds, as Crewroom found it on npm. flags: what to look at (empty: nothing odd). */
@@ -240,7 +250,7 @@ export interface SwarmApi {
   addProjectWith(dir: string, repos: RepoDraft[]): Promise<Project>;
   /** Picks a folder and adds it to the project as a repo. */
   addRepo(projectId: number): Promise<Project | null>;
-  updateRepo(repoId: number, patch: { name?: string; kind?: RepoKind }): Promise<Project>;
+  updateRepo(repoId: number, patch: RepoSettings): Promise<Project>;
   removeRepo(repoId: number): Promise<Project | null>;
   /** Asks the user to confirm, then removes the project and its history. Resolves true if removed. */
   removeProject(projectId: number): Promise<boolean>;

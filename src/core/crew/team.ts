@@ -32,8 +32,8 @@ import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
 import type { Store } from '../data/store';
-import { repoOf } from '../../shared/repos';
-import type { Repo, RepoDraft, RepoKind } from '../../shared/types';
+import { repoOf, wantsProof } from '../../shared/repos';
+import type { Repo, RepoDraft, RepoSettings } from '../../shared/types';
 import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend, HomeSummary } from '../../shared/types';
 import type { Character, Feature, InboxItem, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../../shared/types';
 
@@ -365,10 +365,43 @@ export class Team extends EventEmitter implements TeamPort {
     return this.project(projectId);
   }
 
-  updateRepo(repoId: number, patch: { name?: string; kind?: RepoKind }): Project {
-    const p = this.store.updateRepo(repoId, { ...(patch.name != null ? { name: patch.name.trim() } : {}), ...(patch.kind ? { kind: patch.kind } : {}) });
+  /** What the user sets on a repo. Agents have no way to call this: Crewroom runs the setup script and the checks itself. */
+  updateRepo(repoId: number, patch: RepoSettings): Project {
+    const lines = (xs: string[]) => xs.map((x) => x.trim()).filter(Boolean);
+    const copyFiles = patch.copyFiles && lines(patch.copyFiles);
+    for (const f of copyFiles ?? []) {
+      if (path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) throw new Error(`"${f}": files to copy are paths inside the repo (like .env.local or config/dev.json).`);
+    }
+    const p = this.store.updateRepo(repoId, {
+      ...(patch.name != null ? { name: patch.name.trim() } : {}), ...(patch.kind ? { kind: patch.kind } : {}),
+      ...(copyFiles ? { copyFiles } : {}), ...(patch.checks ? { checks: lines(patch.checks) } : {}),
+      ...(patch.setupCommand !== undefined ? { setupCommand: patch.setupCommand?.trim() || null } : {}),
+      ...(patch.mergingDeploys != null ? { mergingDeploys: patch.mergingDeploys } : {}),
+    });
     this.emit('project', p);
     return p;
+  }
+
+  /**
+   * @internal Makes a fresh copy of a repo (a ticket's worktree, the reviewer's or QA's copy) ready: the ignored
+   * files the user listed are copied from their checkout, then the repo's setup script runs in the app sandbox.
+   * Throws with the script's output when it fails.
+   */
+  async prepareCopy(t: Ticket, repo: Repo, dir: string): Promise<void> {
+    for (const f of repo.copyFiles) {
+      const from = path.join(repo.path, f);
+      if (fs.existsSync(from)) fs.cpSync(from, path.join(dir, f), { recursive: true });
+    }
+    if (!repo.setupCommand) return;
+    const cache = agentCache(this.o.home);
+    const r = await runSandboxed({
+      cwd: dir, command: repo.setupCommand, timeoutMs: 10 * 60_000,
+      writable: [path.join(this.o.home, 'tmp', String(t.projectId)), cache], hidden: crewroomSecrets(this.o.home),
+      env: { npm_config_cache: path.join(cache, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(cache, 'ms-playwright') },
+    });
+    if (r.code !== 0 || r.timedOut) {
+      throw new Error(`the setup script failed (${r.timedOut ? 'stopped after 10 minutes' : `exit ${r.code}`}): ${repo.setupCommand}\n${r.output.trim().split('\n').slice(-30).join('\n')}\nFix the script in Project settings (Repos), then retry.`);
+    }
   }
 
   removeRepo(repoId: number): Project {
@@ -613,7 +646,7 @@ export class Team extends EventEmitter implements TeamPort {
       if (repo.githubRepo) {
         if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
         // Spec §21: the dev proves it works, when proof is possible (an app command and a browser).
-        if (repo.startCommand && this.browser) {
+        if (wantsProof(repo) && this.browser) {
           if (t.appRound < t.round) throw new Error('Run the app first (start_app) and try your change in the browser.');
           if (!listProof(evidenceDir(this.o.home, t, 'dev')).some((x) => x.kind === 'image')) {
             throw new Error('Attach proof: take at least one screenshot of the feature working with browser_take_screenshot (no filename); for UI changes also record a short video (browser_start_video / browser_stop_video).');
@@ -1089,11 +1122,11 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** One package.json script under the app sandbox, on the folder's port (its app is stopped for the run). */
-  private async runScript(o: { projectId: number; key: string; cwd: string; port: number; roots: string[]; script: string; installBrowsers?: boolean; timeoutMs: number }) {
+  private async runScript(o: { projectId: number; key: string; cwd: string; port: number; roots: string[]; script: string; /** A command of the repo's own, run as it is (script is then its name). */ command?: string; installBrowsers?: boolean; timeoutMs: number }) {
     this.apps.stop(o.key); // the tests start their own server on this port
     const busy = await freeOwnPort(o.port, o.roots);
     const cache = agentCache(this.o.home);
-    const run = `npm run ${o.script}`;
+    const run = o.command ?? `npm run ${o.script}`;
     const r = await runSandboxed({
       cwd: o.cwd, command: o.installBrowsers ? `npx playwright install chromium && ${run}` : run, timeoutMs: o.timeoutMs,
       writable: [path.join(this.o.home, 'tmp', String(o.projectId)), cache], hidden: crewroomSecrets(this.o.home),
@@ -1109,7 +1142,10 @@ export class Team extends EventEmitter implements TeamPort {
    * Returns what to show the reviewer and the user, or undefined when the project has none of these scripts.
    */
   private async checkHandIn(t: Ticket, done?: DevDone): Promise<string | undefined> {
-    const all = checkScripts(t.worktree!);
+    // The repo's own checks when the user set some (run as written); else the package.json scripts.
+    const own = repoOf(this.project(t.projectId), t).checks;
+    const all = own.length ? own : checkScripts(t.worktree!);
+    const shown = (s: string) => (own.length ? s : `npm run ${s}`);
     const skipped = (done?.skipChecks ?? []).filter((x) => all.includes(x.script) && x.why?.trim());
     const scripts = all.filter((s) => !skipped.some((x) => x.script === s));
     const key = `${t.id}-dev`;
@@ -1119,9 +1155,9 @@ export class Team extends EventEmitter implements TeamPort {
     const deadline = Date.now() + 9 * 60_000;
     try {
       for (const script of scripts) {
-        const r = await this.runScript({ projectId: t.projectId, key, cwd: t.worktree!, port: t.port!, roots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)], script, timeoutMs: Math.max(1000, deadline - Date.now()) });
+        const r = await this.runScript({ projectId: t.projectId, key, cwd: t.worktree!, port: t.port!, roots: [t.worktree!, qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)], script, ...(own.length ? { command: script } : {}), timeoutMs: Math.max(1000, deadline - Date.now()) });
         if (r.code === 0 && !r.timedOut) continue;
-        throw new Error(`before review Crewroom runs ${all.map((s) => `npm run ${s}`).join(', ')}, and npm run ${script} failed (${r.timedOut ? 'out of time' : `exit ${r.code}`}). Nothing was handed in. Fix it, commit, and hand in again. If it fails without your change too (check on ${repoOf(this.project(t.projectId), t).defaultBranch}), hand in with skip_checks: [{ script: "${script}", why }] and the user will see why.\n\n${r.output.split('\n').slice(-60).join('\n')}`);
+        throw new Error(`before review Crewroom runs ${all.map(shown).join(', ')}, and ${shown(script)} failed (${r.timedOut ? 'out of time' : `exit ${r.code}`}). Nothing was handed in. Fix it, commit, and hand in again. If it fails without your change too (check on ${repoOf(this.project(t.projectId), t).defaultBranch}), hand in with skip_checks: [{ script: ${JSON.stringify(script)}, why }] and the user will see why.\n\n${r.output.split('\n').slice(-60).join('\n')}`);
       }
     } finally {
       this.testing.delete(key);
@@ -1315,6 +1351,13 @@ export class Team extends EventEmitter implements TeamPort {
       });
     } catch (e) {
       this.blockTicket(t.id, `Could not create the worktree: ${(e as Error).message}`);
+      return;
+    }
+    try {
+      await this.prepareCopy(t, repoOf(p, t), worktree);
+    } catch (e) {
+      // No dev starts on a copy that isn't ready. Retry runs the setup again.
+      this.blockTicket(t.id, `Could not get the worktree ready: ${(e as Error).message}`);
       return;
     }
     this.emit('ticket', this.store.updateTicket(t.id, { status: 'in_progress', branch, worktree, port }));

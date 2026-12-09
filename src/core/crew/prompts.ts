@@ -237,6 +237,20 @@ export function buildSystemPrompt(o: PromptInput): string {
       : 'You can read every repo.';
     parts.push(`## Repos\nThis project is made of several git repos.\n${list}\n${rule}`);
   }
+  // What the user set up for the ticket's repo: agents can't change it, so they are told what Crewroom does with it.
+  const own = o.ticket ? o.project.repos.find((r) => r.id === o.ticket!.repoId) ?? o.project.repos[0] : undefined;
+  if (own && ['dev', 'reviewer', 'qa'].includes(o.role)) {
+    const made = [
+      own.copyFiles.length ? `copied ${own.copyFiles.join(', ')} from the user's checkout (you can't read secrets files; the app can)` : '',
+      own.setupCommand ? `ran the setup script: ${own.setupCommand}` : '',
+    ].filter(Boolean);
+    const lines = [
+      made.length ? `Crewroom got your folder ready: it ${made.join(', and ')}.` : '',
+      own.checks.length ? `At hand-in Crewroom runs this repo's own checks, not the package.json scripts: ${own.checks.map((c) => `\`${c}\``).join(', ')}. Run them yourself first.` : '',
+      own.setupCommand || own.checks.length ? 'Only the user changes the setup script and the checks (Project settings): if one is wrong, say so when you hand in or block the ticket.' : '',
+    ].filter(Boolean);
+    if (lines.length) parts.push(`## This repo's setup\n${lines.join('\n')}`);
+  }
   if (o.chief) {
     parts.push(`## What you know now\n${o.chief.overview}`);
     if (o.chief.earlier) parts.push(`## Earlier in this chat\n${o.chief.earlier}`);

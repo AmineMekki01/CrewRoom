@@ -5,7 +5,7 @@ import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proo
 import type { Team } from './team';
 import { LARGE_CHANGE, packagesNote, sizeText } from '../../shared/review';
 import type { ConsoleError, CriterionCheck, Handin, Project, ScenarioResult, Ticket, Verdict } from '../../shared/types';
-import { repoOf } from '../../shared/repos';
+import { needsQa, repoOf, wantsProof } from '../../shared/repos';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -172,10 +172,10 @@ export class Pipeline {
     if (fs.existsSync(workdir)) await sweepProof(workdir, evidenceDir(this.o.home, t, step));
     await shortenVideos(evidenceDir(this.o.home, t, step));
     const proofs = listProof(evidenceDir(this.o.home, t, step));
-    if (step === 'review' && repo.startCommand && team.browser && !team.reviewerRan.has(`${t.id}:${t.round}`)) {
+    if (step === 'review' && wantsProof(repo) && team.browser && !team.reviewerRan.has(`${t.id}:${t.round}`)) {
       throw new Error('Run the app first (start_app) and look at the change, then review.');
     }
-    if (step === 'qa' && repo.startCommand && team.browser && !proofs.some((x) => x.kind === 'image')) {
+    if (step === 'qa' && wantsProof(repo) && team.browser && !proofs.some((x) => x.kind === 'image')) {
       throw new Error('Attach proof: screenshots of key passes and every failure, with browser_take_screenshot (no filename).');
     }
     const published = await team.lock(p.id).run(() => publishProof({ home: this.o.home, projectId: p.id, projectPath: repo.path,
@@ -356,6 +356,7 @@ export class Pipeline {
     try {
       await team.lock(p.id).run(() => createDetachedWorktree(repo.path, wt, t.branch!));
       await shareNodeModules(depsOf(t, p), wt, { replace: true });
+      await team.prepareCopy(t, repo, wt);
       fs.mkdirSync(scratchDir(this.o.home, t, '-review'), { recursive: true });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't prepare the reviewer's copy of the branch: ${(e as Error).message}`);
@@ -407,6 +408,8 @@ export class Pipeline {
   private async startQa(t: Ticket, p: Project): Promise<Ticket> {
     const { team } = this;
     const repo = repoOf(p, t);
+    // A library or a config repo has nothing to run: the review and Crewroom's checks are its test.
+    if (!needsQa(repo)) return this.ready(t, p);
     if (!t.qa) {
       team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `No character has the qa role, so #${t.id} skipped QA.` });
       return this.ready(t, p);
@@ -415,6 +418,7 @@ export class Pipeline {
     try {
       await team.lock(p.id).run(() => createDetachedWorktree(repo.path, wt, t.branch!));
       await shareNodeModules(depsOf(t, p), wt, { replace: true });
+      await team.prepareCopy(t, repo, wt);
       fs.mkdirSync(scratchDir(this.o.home, t, '-qa'), { recursive: true });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't prepare QA's copy of the branch: ${(e as Error).message}`);
@@ -451,6 +455,9 @@ export class Pipeline {
     const parts = [`built by ${t.assignee}`];
     if (review) parts.push(`reviewed by ${review.by} ✅`);
     if (qa) parts.push(`QA by ${qa.by} ✅${scenarioText(qa.scenarios)}`);
+    const repo = repoOf(p, t);
+    if (!needsQa(repo)) parts.push(`no QA: a ${repo.kind} repo has nothing to run`);
+    if (repo.mergingDeploys) parts.push(`⚠ merging deploys${p.repos.length > 1 ? ` (${repo.name})` : ''}`);
     const unverified = [review, qa].flatMap((v) => (v?.unverified ?? []).map((u) => `${u} (${v!.by})`));
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
     if (t.size) parts.push(t.size.added + t.size.removed > LARGE_CHANGE ? `⚠ large change: ${sizeText(t.size)}` : sizeText(t.size));
