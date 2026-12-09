@@ -641,6 +641,7 @@ export class Team extends EventEmitter implements TeamPort {
       // A ticket across repos is told which repo a refusal is about, and its files are named from its folder.
       const said = (r: Repo, why: string) => (repos.length > 1 ? `${r.name}: ${why}` : why);
       const changed: Repo[] = [];
+      if (repos.length > 1 && repo.githubRepo) await sweepProof(t.worktree, evidenceDir(this.o.home, t, 'dev'));
       for (const r of repos) {
         // Screenshots saved with a file name land in the worktree: move them to the proof folder before checking it's clean.
         if (repo.githubRepo) await sweepProof(dirOf(r), evidenceDir(this.o.home, t, 'dev'));
@@ -1070,14 +1071,12 @@ export class Team extends EventEmitter implements TeamPort {
     return path.join(this.o.home, 'worktrees', String(t.projectId), `${t.id}-with-${r.name}`);
   }
 
-  /** The ticket's other repos that can be started: they run from the ticket's own change, not from their main branch. */
-  private ownAlongside(t: Ticket, p: Project, repo: Repo): Repo[] {
-    return reposOf(p, t).filter((r) => r.id !== repo.id && r.startCommand);
-  }
-
-  /** What runs next to `repo`'s app: the ticket's other repos, then what it (and they) run with. */
+  /**
+   * What runs next to `repo`: the repos it runs with. Next to the app of a ticket across repos, also the ticket's
+   * other repos that can be started (and what they run with), so the whole change runs together.
+   */
   private alongside(t: Ticket, p: Project, repo: Repo): Repo[] {
-    const own = this.ownAlongside(t, p, repo);
+    const own = repo.id === appRepoOf(p, t).id ? reposOf(p, t).filter((r) => r.startCommand) : [];
     const all = [...own, ...runsWith(p, repo), ...own.flatMap((r) => runsWith(p, r))].filter((r) => r.id !== repo.id);
     return [...new Map(all.map((r) => [r.id, r])).values()].slice(0, MAX_RUNS_WITH);
   }
@@ -1092,17 +1091,25 @@ export class Team extends EventEmitter implements TeamPort {
    * is told (its "Env for the app", with where each repo runs filled in) and what else is running.
    */
   private async startStack(t: Ticket, p: Project, repo: Repo, ownPort: number, folder: string, o: { fresh?: boolean } = {}): Promise<{ env: Record<string, string>; also: { name: string; url: string; own: boolean }[] }> {
-    const own = this.ownAlongside(t, p, repo);
+    const own = reposOf(p, t).filter((r) => r.id !== repo.id); // the ticket's own repos run from its change
     const others = this.alongside(t, p, repo);
     const at = (port: number) => ({ port, url: `http://localhost:${port}` });
-    const where = new Map([[repo.name, at(ownPort)], ...others.map((r, i) => [r.name, at(t.port! + STACK_PORT_OFFSET + i)] as const)]);
+    // A repo keeps one port for the whole ticket, whichever repo it is started next to.
+    // ponytail: by its place in the project, so only a project's first ten repos can be started with an app.
+    const portOf = (r: Repo) => {
+      const i = p.repos.findIndex((x) => x.id === r.id);
+      if (i >= PORT_STEP - STACK_PORT_OFFSET) throw new Error(`${r.name} can't be started with ${repo.name}: only a project's first ${PORT_STEP - STACK_PORT_OFFSET} repos can.`);
+      return t.port! + STACK_PORT_OFFSET + i;
+    };
+    const where = new Map([[repo.name, at(ownPort)], ...others.map((r) => [r.name, at(portOf(r))] as const)]);
     const env = fillAppEnv(repo, where);
     for (const r of others) {
       const key = `${t.id}-with-${r.id}`;
       if (own.includes(r)) {
         const dir = copyOf(t, folder, r);
         if (this.apps.running(key) && this.ranFrom.get(key) === dir && !o.fresh) continue;
-        await this.apps.start(key, { cwd: dir, command: r.startCommand!, port: where.get(r.name)!.port, env: fillAppEnv(r, where), sandbox: this.appSandbox(p.id, dir), ownRoots: [folder] });
+        if (!r.startCommand) throw new Error(`${repo.name} runs with ${r.name}, and ${r.name} has no Start command: write it with update_playbook (section start, repo "${r.name}").`);
+        await this.apps.start(key, { cwd: dir, command: r.startCommand, port: where.get(r.name)!.port, env: fillAppEnv(r, where), sandbox: this.appSandbox(p.id, dir), ownRoots: [folder] });
         this.ranFrom.set(key, dir);
         continue;
       }
@@ -1149,7 +1156,7 @@ export class Team extends EventEmitter implements TeamPort {
   nativeFor(ctx: ToolCtx): boolean {
     if (ctx.role !== 'qa' || ctx.ticketId == null) return false;
     const t = this.store.getTicket(ctx.ticketId);
-    return !!t?.needsNative && repoOf(this.project(t.projectId), t).testing === 'ios';
+    return !!t?.needsNative && appRepoOf(this.project(t.projectId), t).testing === 'ios';
   }
 
   private phone(ctx: ToolCtx) {

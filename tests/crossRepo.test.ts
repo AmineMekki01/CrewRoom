@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from 'vitest';
-import { git } from './harness';
+import { crew, fakeGitHub, git, tmp } from './harness';
 import { acme } from './acme';
 import { waitsFor } from '../src/shared/parallel';
+import { handlers } from '../src/core/crew/teamTools';
 
 /** acme with one ticket across api and web (merged in that order), approved and started. */
 async function across(o: { repo?: string } = {}) {
@@ -147,3 +148,56 @@ test("files a ticket across repos will change start with the repo's name, and ar
   expect(waitsFor(w2, busy, p.repos)).toBeNull();
   expect(waitsFor(x, [x, { ...w, status: 'in_progress' as const }], p.repos)).toEqual({ ticket: w.id, files: ['web/App.js'] });
 });
+
+test("start_app runs the ticket's app with its other repos from the dev's own copies, started again on each call; a test run names its repo", async () => {
+  const github = fakeGitHub({ repo: 'me/notes' });
+  github.gh.repoOf = async (dir: string) => `me/${path.basename(dir)}`;
+  const c = await crew({ portBase: 24600, github, browser: null }); // away from the other test files' apps
+  const root = tmp('across-');
+  const mk = (name: string, files: Record<string, string>) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
+    git(dir, ['init', '-q', '-b', 'main']); git(dir, ['add', '-A']); git(dir, ['commit', '-qm', 'init']);
+    return dir;
+  };
+  // api answers what data.txt held when it started; web answers the API_URL it was started with.
+  const apiDir = mk('api', { 'data.txt': 'main', 'server.js': "const d=require('fs').readFileSync(__dirname+'/data.txt','utf8');require('http').createServer((q,s)=>s.end('api:'+d)).listen(Number(process.env.PORT))" });
+  const check = "fetch(process.env.API_URL).then((r) => r.text()).then((t) => { console.log('api said ' + t); process.exit(t === 'api:again' ? 0 : 1); })";
+  const webDir = mk('web', { 'server.js': "require('http').createServer((q,s)=>s.end(String(process.env.API_URL))).listen(Number(process.env.PORT))",
+    'package.json': JSON.stringify({ scripts: { test: `node -e "${check}"` } }) });
+  const p = c.store.addProject(root, [{ path: apiDir, name: 'api', kind: 'service' }, { path: webDir, name: 'web', kind: 'app' }]);
+  await c.team.setupProject(p.id);
+  const [api, web] = c.store.getProject(p.id)!.repos;
+  for (const r of [api, web]) c.team.playbook.update(p.id, 'start', 'node server.js', 'you', 'x', undefined, r.id);
+  c.team.updateRepo(web.id, { appEnv: ['API_URL={api.url}'] }); // no "Runs with": api is part of the ticket
+  const [t0] = c.team.proposePlan(p.id, 0, [{ ...c.draft('x'), repo: 'api, web' }]);
+  await c.team.approvePlan(p.id);
+  await c.team.tick(p.id);
+  const t = c.store.getTicket(t0.id)!;
+  const port = t.port!;
+  const ctx = { team: c.team, sessionId: c.store.sessionForTicket(t.id)!.id, character: 'Amine', role: 'dev' as const, projectId: p.id, ticketId: t.id };
+  const body = async (url: string) => (await fetch(url)).text();
+  expect(c.opened.at(-1)!.opts.systemPromptAppend).toMatch(/start_app starts web, and with it api from your folder too/);
+  expect(c.opened.at(-1)!.opts.systemPromptAppend).toMatch(/run_tests runs its package\.json scripts with repo: "web"/);
+  try {
+    fs.writeFileSync(path.join(t.worktree!, 'api', 'data.txt'), 'mine'); // not committed yet: the dev tries it first
+    const out = await handlers.start_app(ctx, {});
+    expect(out).toContain(`running at http://localhost:${port}`);
+    expect(out).toContain(`Also running from your folder: api at http://localhost:${port + 10}.`);
+    expect(await body(`http://localhost:${port}`)).toBe(`http://localhost:${port + 10}`);
+    expect(await body(`http://localhost:${port + 10}`)).toBe('api:mine');
+    fs.writeFileSync(path.join(t.worktree!, 'api', 'data.txt'), 'again');
+    await handlers.start_app(ctx, {});
+    expect(await body(`http://localhost:${port + 10}`)).toBe('api:again');
+    const ran = await handlers.run_tests(ctx, { script: 'test', repo: 'web' });
+    expect(ran).toMatch(/^npm run test → exit 0/);
+    expect(ran).toContain('api said api:again');
+    expect(await handlers.run_tests(ctx, { script: 'test', repo: 'mobile' })).toMatch(/Error: no repo "mobile" in your ticket: api or web/);
+    expect(await handlers.app_logs(ctx, { repo: 'api' })).not.toMatch(/^Error/);
+  } finally {
+    await c.team.abandonTicket(t.id);
+  }
+  await expect(fetch(`http://localhost:${port + 10}`)).rejects.toThrow();
+  expect(fs.existsSync(t.worktree!)).toBe(false);
+}, 120000);

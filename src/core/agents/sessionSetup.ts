@@ -144,7 +144,10 @@ export class SessionSetups {
     const canProve = wantsProof(repo) && !!this.team.browser && (s.role !== 'dev' || !!repo.githubRepo);
     const memory = this.team.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
     this.team.memory.recordUse([...memory.preferences, ...memory.lessons, ...memory.project].map((n) => n.id), { sessionId: s.id, ticketId: ticket?.id ?? null, how: 'prompt' });
-    const agentsMd = readAgentsMd(s.cwd ?? p.path);
+    // In the folder of a ticket across repos, each repo's own AGENTS.md is one level down.
+    const agentsMd = ticket && mine.length > 1 && s.cwd === ticket.worktree
+      ? mine.flatMap((r) => { const text = readAgentsMd(copyOf(ticket, s.cwd!, r)); return text ? [`### ${r.name}\n${text}`] : []; }).join('\n\n') || undefined
+      : readAgentsMd(s.cwd ?? p.path);
     // Dev and QA work in sandboxed copies and may try commands; chats and meetings only read the playbook.
     const playbook = this.team.playbook.promptFor(p, s.role === 'dev' || s.role === 'qa' ? 'discover' : 'maintain', ticket ? mine.map((r) => r.id) : undefined);
     const playbookToRead = this.team.playbook.promptFor(p, 'read');

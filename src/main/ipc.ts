@@ -18,7 +18,7 @@ import type { Store } from '../core/data/store';
 import type { Team } from '../core/crew/team';
 import type { GitState, MeetingKind, NoteKind, RepoDraft, RepoSettings, Safety, Testing } from '../shared/types';
 import { detectKind, findRepos } from '../core/workspace/repos';
-import { repoOf } from '../shared/repos';
+import { copyOf, repoOf, reposOf } from '../shared/repos';
 import type { notifications } from './notifications';
 
 export type Handlers = Record<string, (...a: any[]) => unknown>;
@@ -242,8 +242,10 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       if (s.provider === 'opencode' && s.cwd) {
         const p = store.getProject(s.projectId);
         const t = s.ticketId != null ? store.getTicket(s.ticketId) : undefined;
-        const base = (p && (t ? repoOf(p, t) : p.repos[0]).defaultBranch) ?? 'main';
-        const changed = await opencodeConfigChanges(s.cwd, base);
+        // A ticket across repos: each of its checkouts, side by side in the session's folder.
+        const copies = p && t && t.parts.length > 1 ? reposOf(p, t).map((r) => ({ dir: copyOf(t, s.cwd!, r), base: r.defaultBranch ?? 'main', name: `${r.name}/` }))
+          : [{ dir: s.cwd, base: (p && (t ? repoOf(p, t) : p.repos[0]).defaultBranch) ?? 'main', name: '' }];
+        const changed = (await Promise.all(copies.map(async (c) => (await opencodeConfigChanges(c.dir, c.base)).map((f) => c.name + f)))).flat();
         if (changed.length) throw new Error(`This branch changes OpenCode's project config (${changed.join(', ')}): taking over would run it on your machine. Review it first.`);
       }
       const { cwd, nativeId } = mgr.takeOver(sessionId);
