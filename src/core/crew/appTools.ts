@@ -9,7 +9,7 @@ export const appShapes = {
   },
   start_app: {},
   stop_app: {},
-  app_logs: {},
+  app_logs: { repo: z.string().optional().describe('A repo your app runs with: its output, not your own app\'s') },
   start_native: {},
   run_flow: {
     flow: z.string().describe('Maestro steps in YAML, one "- step" per line (no appId header: Crewroom adds it), e.g. - tapOn: "New note.*" / - inputText: "Milk" / - assertVisible: "Saved"'),
@@ -58,8 +58,9 @@ export const appHandlers: Record<keyof typeof appShapes, Handler> = {
   async start_app(ctx) {
     if (ctx.role !== 'dev' && ctx.role !== 'qa' && ctx.role !== 'reviewer') return 'Error: only devs, reviewers and QA run the app.';
     try {
-      const url = await ctx.team.startApp(ctx);
-      return `The app is running at ${url}. Open it with the browser tools. Call stop_app when you're done.`;
+      const { url, also } = await ctx.team.startApp(ctx);
+      const with_ = also.length ? ` Also running: ${also.map((a) => `${a.name} at ${a.url}`).join(', ')} (${also.length > 1 ? 'their' : 'its'} main branch, not part of your change).` : '';
+      return `The app is running at ${url}.${with_} Open it with the browser tools. Call stop_app when you're done.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }
@@ -68,7 +69,7 @@ export const appHandlers: Record<keyof typeof appShapes, Handler> = {
     ctx.team.stopApp(ctx);
     return 'Stopped.';
   },
-  async app_logs(ctx) {
-    return ctx.team.appLogs(ctx) || '(no output yet)';
+  async app_logs(ctx, a: { repo?: string } = {}) {
+    try { return ctx.team.appLogs(ctx, a.repo) || '(no output yet)'; } catch (e) { return `Error: ${(e as Error).message}`; }
   },
 };

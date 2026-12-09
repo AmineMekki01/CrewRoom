@@ -145,6 +145,9 @@ export const migrations: string[] = [
    ALTER TABLE repos ADD COLUMN setup_command TEXT;
    ALTER TABLE repos ADD COLUMN checks TEXT NOT NULL DEFAULT '[]';
    ALTER TABLE repos ADD COLUMN merging_deploys INTEGER NOT NULL DEFAULT 0;`,
+  // Running the whole stack: the repos an app needs running, and what it is told about them.
+  `ALTER TABLE repos ADD COLUMN runs_with TEXT NOT NULL DEFAULT '[]';
+   ALTER TABLE repos ADD COLUMN app_env TEXT NOT NULL DEFAULT '[]';`,
 ];
 
 export function openDb(file: string): Db {

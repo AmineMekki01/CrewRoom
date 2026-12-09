@@ -247,6 +247,10 @@ export function buildSystemPrompt(o: PromptInput): string {
     const lines = [
       made.length ? `Crewroom got your folder ready: it ${made.join(', and ')}.` : '',
       own.checks.length ? `At hand-in Crewroom runs this repo's own checks, not the package.json scripts: ${own.checks.map((c) => `\`${c}\``).join(', ')}. Run them yourself first.` : '',
+      own.runsWith.length ? (() => {
+        const names = own.runsWith.map((id) => o.project.repos.find((r) => r.id === id)?.name).filter(Boolean).join(', ');
+        return `start_app also starts ${names} from ${own.runsWith.length > 1 ? 'their' : 'its'} main branch (a clean copy, not part of your change)${own.appEnv.length ? `, and your app gets ${own.appEnv.join(', ')}` : ''}. app_logs with repo shows ${own.runsWith.length > 1 ? "one's" : 'its'} output.`;
+      })() : '',
       own.setupCommand || own.checks.length ? 'Only the user changes the setup script and the checks (Project settings): if one is wrong, say so when you hand in or block the ticket.' : '',
     ].filter(Boolean);
     if (lines.length) parts.push(`## This repo's setup\n${lines.join('\n')}`);

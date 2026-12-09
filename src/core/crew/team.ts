@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, addedDiff, branchStatus, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo } from '../workspace/git';
+import { GitLock, MergeConflictError, addedDiff, branchStatus, createDetachedWorktree, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo, shareNodeModules } from '../workspace/git';
 import { Playbook, SECTIONS } from '../memory/playbook';
 import { isMobileProject } from '../workspace/native';
 import { covers, ruleFor, type RuleDraft } from '../safety/rules';
@@ -33,6 +33,7 @@ import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
 import type { Store } from '../data/store';
 import { repoOf, wantsProof } from '../../shared/repos';
+import { MAX_RUNS_WITH, checkAppEnv, fillAppEnv, runsWith } from '../../shared/stack';
 import type { Repo, RepoDraft, RepoSettings } from '../../shared/types';
 import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend, HomeSummary } from '../../shared/types';
 import type { Character, Feature, InboxItem, Meeting, MeetingOutcome, MemoryNote, Provider, Message, NoteKind, RecallResult, PermissionRequest, Project, Proposal, Session, StoredEvent, Ticket, TicketDraft } from '../../shared/types';
@@ -372,7 +373,17 @@ export class Team extends EventEmitter implements TeamPort {
     for (const f of copyFiles ?? []) {
       if (path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) throw new Error(`"${f}": files to copy are paths inside the repo (like .env.local or config/dev.json).`);
     }
+    const before = this.store.listProjects().find((x) => x.repos.some((r) => r.id === repoId));
+    const repos = before?.repos ?? [];
+    const appEnv = patch.appEnv && lines(patch.appEnv);
+    if (appEnv) checkAppEnv(appEnv, repos);
+    for (const id of patch.runsWith ?? []) {
+      if (id === repoId) throw new Error('A repo can\'t run with itself.');
+      if (!repos.some((r) => r.id === id)) throw new Error('That repo is not in this project.');
+    }
+    if ((patch.runsWith?.length ?? 0) > MAX_RUNS_WITH) throw new Error(`An app runs with up to ${MAX_RUNS_WITH} other repos.`);
     const p = this.store.updateRepo(repoId, {
+      ...(appEnv ? { appEnv } : {}), ...(patch.runsWith ? { runsWith: patch.runsWith } : {}),
       ...(patch.name != null ? { name: patch.name.trim() } : {}), ...(patch.kind ? { kind: patch.kind } : {}),
       ...(copyFiles ? { copyFiles } : {}), ...(patch.checks ? { checks: lines(patch.checks) } : {}),
       ...(patch.setupCommand !== undefined ? { setupCommand: patch.setupCommand?.trim() || null } : {}),
@@ -1025,17 +1036,63 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   /** Runs the caller's app: a dev from its worktree on the ticket's port, QA from its copy on port + 5. */
-  async startApp(ctx: ToolCtx): Promise<string> {
+  async startApp(ctx: ToolCtx): Promise<{ url: string; also: { name: string; url: string }[] }> {
     const { key, cwd, port, p, repo } = this.appFor(ctx);
     if (!repo.startCommand) throw new Error("the playbook has no Start command. Work out the one line that starts the app on $PORT and write it with update_playbook (section start); if you can't, ask the user (ask_human).");
-    // The app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders.
-    const scratch = path.join(this.o.home, 'tmp', String(p.id));
-    const npmCache = path.join(agentCache(this.o.home), 'npm');
-    const { url } = await this.apps.start(key, { cwd, command: repo.startCommand, port, sandbox: { writable: [cwd, scratch, npmCache], npmCache, hidden: crewroomSecrets(this.o.home) }, ownRoots: this.ticketFolders(ctx) });
     const t = this.store.getTicket(ctx.ticketId!)!;
+    const stack = await this.startStack(t, p, repo, port);
+    const { url } = await this.apps.start(key, { cwd, command: repo.startCommand, port, env: stack.env, sandbox: this.appSandbox(p.id, cwd), ownRoots: this.ticketFolders(ctx) });
     if (ctx.role === 'dev') this.store.updateTicket(t.id, { appRound: t.round }); // the dev ran its change in this round
     if (ctx.role === 'reviewer') this.reviewerRan.add(`${t.id}:${t.round}`);
-    return url;
+    return { url, also: stack.also };
+  }
+
+  /** An app runs agent-editable code: sandboxed to its own copy and the ticket's scratch folders. */
+  private appSandbox(projectId: number, cwd: string) {
+    const npmCache = path.join(agentCache(this.o.home), 'npm');
+    return { writable: [cwd, path.join(this.o.home, 'tmp', String(projectId)), npmCache], npmCache, hidden: crewroomSecrets(this.o.home) };
+  }
+
+  /** Where a ticket keeps its clean copy of a repo its app runs with. */
+  private withDir(t: Ticket, r: Repo): string {
+    return path.join(this.o.home, 'worktrees', String(t.projectId), `${t.id}-with-${r.name}`);
+  }
+
+  /**
+   * The repos `repo`'s app needs running: each is started once per ticket from a clean copy of its default branch,
+   * on the ports after the ticket's own (the dev, the reviewer and QA share them). Returns what the app is told
+   * (its "Env for the app", with where each repo runs filled in) and what else is running.
+   */
+  private async startStack(t: Ticket, p: Project, repo: Repo, ownPort: number): Promise<{ env: Record<string, string>; also: { name: string; url: string }[] }> {
+    const others = runsWith(p, repo).slice(0, MAX_RUNS_WITH);
+    const at = (port: number) => ({ port, url: `http://localhost:${port}` });
+    const where = new Map([[repo.name, at(ownPort)], ...others.map((r, i) => [r.name, at(t.port! + 1 + i)] as const)]);
+    const env = fillAppEnv(repo, where);
+    for (const r of others) {
+      const key = `${t.id}-with-${r.id}`;
+      if (this.apps.running(key)) continue;
+      if (!r.startCommand) throw new Error(`${repo.name} runs with ${r.name}, and ${r.name} has no Start command: write it with update_playbook (section start, repo "${r.name}").`);
+      const dir = this.withDir(t, r);
+      if (!fs.existsSync(dir)) {
+        await this.lock(p.id).run(async () => {
+          let base = r.defaultBranch!;
+          if (r.githubRepo) await fetchBranch(r.path, base).then(() => { base = `origin/${base}`; }, () => undefined);
+          await createDetachedWorktree(r.path, dir, base);
+        });
+        await shareNodeModules(r.path, dir);
+        await this.prepareCopy(t, r, dir);
+      }
+      await this.apps.start(key, { cwd: dir, command: r.startCommand, port: where.get(r.name)!.port, env: fillAppEnv(r, where), sandbox: this.appSandbox(p.id, dir), ownRoots: [dir] });
+    }
+    return { env, also: others.map((r) => ({ name: r.name, url: where.get(r.name)!.url })) };
+  }
+
+  /** @internal Stops what a ticket's apps ran with and removes those copies (the ticket is merged or given up). */
+  async stopStack(t: Ticket, p: Project): Promise<void> {
+    for (const r of p.repos) {
+      this.apps.stop(`${t.id}-with-${r.id}`);
+      if (fs.existsSync(this.withDir(t, r))) await removeWorktree(r.path, this.withDir(t, r), '');
+    }
   }
 
   /** New packages in the change, looked up on npm (anything odd shows on Ready to merge). */
@@ -1105,7 +1162,7 @@ export class Team extends EventEmitter implements TeamPort {
     try {
       const out = await this.runTestsIn(ctx, key, cwd, port, script, installBrowsers);
       if (!wasRunning) return out;
-      const again = await this.startApp(ctx).then((url) => `Your app was stopped for the run and started again at ${url}.`,
+      const again = await this.startApp(ctx).then(({ url }) => `Your app was stopped for the run and started again at ${url}.`,
         (e) => `Your app was stopped for the run and didn't start again: ${(e as Error).message.split('\n')[0]} Call start_app.`);
       return `${out}\n\n${again}`;
     } finally {
@@ -1171,8 +1228,12 @@ export class Team extends EventEmitter implements TeamPort {
     this.apps.stop(this.appFor(ctx).key);
   }
 
-  appLogs(ctx: ToolCtx): string {
-    return this.apps.logs(this.appFor(ctx).key);
+  appLogs(ctx: ToolCtx, repoName?: string): string {
+    if (!repoName) return this.apps.logs(this.appFor(ctx).key);
+    const { p, repo } = this.appFor(ctx);
+    const other = runsWith(p, repo).find((r) => r.name.toLowerCase() === repoName.trim().toLowerCase());
+    if (!other) throw new Error(`no repo "${repoName}" is running with your app${runsWith(p, repo).length ? ` (${runsWith(p, repo).map((r) => r.name).join(', ')})` : ''}.`);
+    return this.apps.logs(`${ctx.ticketId}-with-${other.id}`);
   }
 
   private appFor(ctx: ToolCtx) {

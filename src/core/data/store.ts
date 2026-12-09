@@ -10,9 +10,10 @@ const toRepo = (r: Row): Repo => ({
   id: r.id, projectId: r.project_id, name: r.name, path: r.path, kind: r.kind, defaultBranch: r.default_branch,
   githubRepo: r.github_repo, startCommand: r.start_command, testing: r.testing, position: r.position,
   copyFiles: JSON.parse(r.copy_files ?? '[]'), setupCommand: r.setup_command ?? null, checks: JSON.parse(r.checks ?? '[]'), mergingDeploys: !!r.merging_deploys,
+  runsWith: JSON.parse(r.runs_with ?? '[]'), appEnv: JSON.parse(r.app_env ?? '[]'),
 });
 const repoColumns = { name: 'name', kind: 'kind', defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing',
-  copyFiles: 'copy_files', setupCommand: 'setup_command', checks: 'checks', mergingDeploys: 'merging_deploys' } as const;
+  copyFiles: 'copy_files', setupCommand: 'setup_command', checks: 'checks', mergingDeploys: 'merging_deploys', runsWith: 'runs_with', appEnv: 'app_env' } as const;
 /** Tickets with the repo each belongs to. */
 const TICKETS = 'SELECT *, (SELECT repo_id FROM ticket_repos WHERE ticket_id = tickets.id ORDER BY position LIMIT 1) AS repo_id FROM tickets';
 const toTicket = (r: Row): Ticket => ({
@@ -174,6 +175,10 @@ export class Store {
     if (this.db.prepare('SELECT 1 FROM ticket_repos WHERE repo_id = ?').get(id)) throw new Error(`${row.name} has tickets, so it stays in the project.`);
     if ((this.db.prepare('SELECT COUNT(*) AS n FROM repos WHERE project_id = ?').get(row.project_id) as { n: number }).n === 1) throw new Error(`${row.name} is the project's only repo.`);
     this.db.prepare('DELETE FROM playbook_revisions WHERE repo_id = ?').run(id);
+    // No other repo runs with it any more.
+    for (const o of this.getProject(row.project_id)!.repos) {
+      if (o.runsWith.includes(id)) this.db.prepare('UPDATE repos SET runs_with = ? WHERE id = ?').run(JSON.stringify(o.runsWith.filter((x) => x !== id)), o.id);
+    }
     this.db.prepare('DELETE FROM repos WHERE id = ?').run(id);
     return this.getProject(row.project_id)!;
   }

@@ -131,7 +131,7 @@ export class AppRunner {
   private apps = new Map<string, App>();
   private lastLogs = new Map<string, string[]>();
 
-  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[]; npmCache?: string; hidden?: string[] }; ownRoots?: string[] }): Promise<{ url: string }> {
+  async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[]; npmCache?: string; hidden?: string[] }; ownRoots?: string[]; /** What the app is told (where the repos it runs with are). */ env?: Record<string, string> }): Promise<{ url: string }> {
     await this.stopAndWait(key, o.port);
     if (o.ownRoots && (await portOpen(o.port))) await freeOwnPort(o.port, o.ownRoots); // a server this ticket left behind
     if (await portOpen(o.port)) throw new Error(`The app didn't start: port ${o.port} is already in use by another program.`);
@@ -142,7 +142,7 @@ export class AppRunner {
       : ['/bin/sh', ['-c', command]];
     const proc = spawn(bin, args, {
       cwd: o.cwd, detached: true,
-      env: { ...(o.sandbox ? appEnv() : process.env), PORT: String(o.port), BROWSER: 'none', CI: '1', ...(o.sandbox?.npmCache ? { npm_config_cache: o.sandbox.npmCache } : {}) },
+      env: { ...(o.sandbox ? appEnv() : process.env), ...o.env, PORT: String(o.port), BROWSER: 'none', CI: '1', ...(o.sandbox?.npmCache ? { npm_config_cache: o.sandbox.npmCache } : {}) },
     });
     const app: App = { proc, lines: [], exited: false };
     this.apps.set(key, app);

@@ -23,9 +23,9 @@ export interface TeamPort {
   submitDesignBrief(ctx: ToolCtx, brief: string): Ticket;
   submitDesignCheck(ctx: ToolCtx, v: { summary: string; findings: Finding[] }): Promise<Ticket>;
   /** Starts the caller's app on its port; resolves with the URL. */
-  startApp(ctx: ToolCtx): Promise<string>;
+  startApp(ctx: ToolCtx): Promise<{ url: string; also: { name: string; url: string }[] }>;
   stopApp(ctx: ToolCtx): void;
-  appLogs(ctx: ToolCtx): string;
+  appLogs(ctx: ToolCtx, repo?: string): string;
   remember(ctx: ToolCtx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }): MemoryNote;
   recall(ctx: ToolCtx, query: string): Promise<RecallResult>;
   /** A session's history as text, or null when the session isn't in the caller's project. */
