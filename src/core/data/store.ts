@@ -9,8 +9,10 @@ type Row = Record<string, any>;
 const toRepo = (r: Row): Repo => ({
   id: r.id, projectId: r.project_id, name: r.name, path: r.path, kind: r.kind, defaultBranch: r.default_branch,
   githubRepo: r.github_repo, startCommand: r.start_command, testing: r.testing, position: r.position,
+  copyFiles: JSON.parse(r.copy_files ?? '[]'), setupCommand: r.setup_command ?? null, checks: JSON.parse(r.checks ?? '[]'), mergingDeploys: !!r.merging_deploys,
 });
-const repoColumns = { name: 'name', kind: 'kind', defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing' } as const;
+const repoColumns = { name: 'name', kind: 'kind', defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing',
+  copyFiles: 'copy_files', setupCommand: 'setup_command', checks: 'checks', mergingDeploys: 'merging_deploys' } as const;
 /** Tickets with the repo each belongs to. */
 const TICKETS = 'SELECT *, (SELECT repo_id FROM ticket_repos WHERE ticket_id = tickets.id ORDER BY position LIMIT 1) AS repo_id FROM tickets';
 const toTicket = (r: Row): Ticket => ({
@@ -157,11 +159,11 @@ export class Store {
   }
 
   /** Changes one repo and returns its project. */
-  updateRepo(id: number, patch: Partial<Pick<Repo, 'name' | 'kind' | 'defaultBranch' | 'githubRepo' | 'startCommand' | 'testing'>>): Project {
+  updateRepo(id: number, patch: Partial<Omit<Repo, 'id' | 'projectId' | 'path' | 'position'>>): Project {
     const row = this.repoRow(id);
     if (patch.name != null) this.checkRepoName(row.project_id, patch.name, id);
     for (const [k, v] of Object.entries(patch)) {
-      this.db.prepare(`UPDATE repos SET ${repoColumns[k as keyof typeof repoColumns]} = ? WHERE id = ?`).run(v, id);
+      this.db.prepare(`UPDATE repos SET ${repoColumns[k as keyof typeof repoColumns]} = ? WHERE id = ?`).run(Array.isArray(v) ? JSON.stringify(v) : typeof v === 'boolean' ? Number(v) : v, id);
     }
     return this.getProject(row.project_id)!;
   }
