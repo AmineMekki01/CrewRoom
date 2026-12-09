@@ -84,7 +84,10 @@ export class SessionSetups {
     // .env files in the project, this session's folder and the dev's worktree (a reviewer's or QA's copy is elsewhere).
     const p = this.team.project(s.projectId);
     // A project with several repos: every agent can read all of them, and writes only where its role already lets it.
-    const others = p.repos.length > 1 ? p.repos.map((r) => r.path).filter((d) => d !== setup.cwd) : [];
+    // Never the repo of its own ticket: the git data of its worktree (or review and QA copy) lives in that repo, and
+    // a commit writes there. What it may write in it is the role's own sandbox, as in a one-repo project.
+    const ownRepo = ticket ? repoOf(p, ticket).path : null;
+    const others = p.repos.length > 1 ? p.repos.map((r) => r.path).filter((d) => d !== setup.cwd && d !== ownRepo) : [];
     const readOnlyDirs = [...(setup.readOnlyDirs ?? []), ...others];
     const otherRepos = toolGuard({ readOnly: others, why: 'another repo of this project' });
     const dirs = [...new Set([p.path, ...p.repos.map((r) => r.path), setup.cwd, ...(ticket?.worktree ? [ticket.worktree] : []),

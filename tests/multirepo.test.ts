@@ -88,7 +88,7 @@ test('the lead is told the repos and has to name one for each ticket', async () 
 });
 
 test("a dev is told its ticket's repo, can read the other repos, and writes the playbook page of its own repo", async () => {
-  const { team, store, opened, acmeId, draft, apiDir, web, api, ctx } = await acme({ github: false });
+  const { team, store, opened, acmeId, draft, apiDir, webDir, web, api, ctx } = await acme({ github: false });
   const [w] = team.proposePlan(acmeId, 0, [draft('w', 'web')]);
   await team.approvePlan(acmeId);
   await team.tick(acmeId);
@@ -97,6 +97,11 @@ test("a dev is told its ticket's repo, can read the other repos, and writes the 
   expect(dev.opts.systemPromptAppend).toContain('## Playbook of the web repo');
   expect(dev.opts.systemPromptAppend).not.toContain('## Playbook of the api repo');
   expect(dev.opts.additionalDirectories).toEqual(expect.arrayContaining([apiDir]));
+  // The other repo is read-only. Its own repo is not: the worktree's git data lives in it, and a commit writes there.
+  const denied = (dev.opts.sandbox as any).filesystem.denyWrite as string[];
+  expect(denied).toContain(apiDir);
+  expect(denied).not.toContain(webDir);
+  expect(dev.opts.additionalDirectories).not.toContain(webDir);
   const s = store.sessionForTicket(w.id)!;
   expect(await handlers.update_playbook(ctx(s.id), { section: 'setup', text: 'npm ci', reason: 'worked it out' })).toMatch(/^Updated/);
   expect(team.playbook.get(acmeId, web.id).find((r) => r.section === 'setup')?.text).toBe('npm ci');
