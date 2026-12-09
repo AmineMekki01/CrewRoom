@@ -7,8 +7,8 @@ import { waitsFor } from '../src/shared/parallel';
 import { handlers } from '../src/core/crew/teamTools';
 
 /** acme with one ticket across api and web (merged in that order), approved and started. */
-async function across(o: { repo?: string } = {}) {
-  const c = await acme({ browser: null });
+async function across(o: { repo?: string; designer?: boolean } = {}) {
+  const c = await acme({ browser: null, designer: o.designer });
   const [t0] = c.team.proposePlan(c.acmeId, 0, [c.draft('x', o.repo ?? 'api, web')]);
   await c.team.approvePlan(c.acmeId);
   await c.team.tick(c.acmeId);
@@ -108,6 +108,9 @@ test('handing in checks every repo, leaves out one with no change, and opens num
 test('the reviewer of a ticket across repos works in a folder with its own copy of each repo, and is told to check that they agree', async () => {
   const s = await across();
   s.commit('api'); s.commit('web');
+  fs.mkdirSync(path.join(s.webDir, 'deep', 'a', 'b'), { recursive: true });
+  fs.writeFileSync(path.join(s.webDir, 'deep', 'a', 'b', '.env'), 'KEY=1');
+  s.team.updateRepo(s.web.id, { copyFiles: ['deep'] });
   await s.handIn();
   const [apiPr, webPr] = s.ticket().parts.map((x) => x.pr!);
   expect(s.ticket().status).toBe('in_review');
@@ -126,6 +129,8 @@ test('the reviewer of a ticket across repos works in a folder with its own copy 
     expect(rules.denyWrite).toContain(`${common}/refs`);
     expect(rules.denyWrite).toContain(`${common}/hooks`);
   }
+  // Secrets copied into a repo's copy stay unreadable, as deep as in a ticket with one repo.
+  expect(rules.denyRead).toContain(path.join(s.copy('review'), 'web', 'deep', 'a', 'b', '.env'));
   const prompt = fake.opts.systemPromptAppend;
   expect(prompt).toMatch(/Your folder holds a copy of each, on the ticket's branch: api\/, web\//);
   expect(prompt).toMatch(/Run git inside a repo's folder/);
@@ -182,6 +187,24 @@ test('review and QA approve a ticket across repos: QA has a copy of each repo, a
   expect(item.text).toContain(`api PR #${apiPr} and web PR #${webPr} "Ticket x" ready: built by Amine · reviewed by Lea ✅ · QA by Kai ✅ (1/1 scenarios)`);
   expect(item.text).toContain('merge them on GitHub in this order: api, then web');
   await expect(s.team.pipeline.merge(s.ticket().id)).rejects.toThrow(new RegExp(`merge its PRs on GitHub in this order: api #${apiPr}, then web #${webPr}`));
+});
+
+test("the design check of a ticket across repos reads the dev's folder and goes on every PR, then QA starts", async () => {
+  const s = await across({ designer: true });
+  s.commit('api'); s.commit('web');
+  await s.handIn();
+  const [apiPr, webPr] = s.ticket().parts.map((x) => x.pr!);
+  s.store.updateTicket(s.ticket().id, { needsDesign: true });
+  await s.team.pipeline.verdict(s.ticket().id, s.from('reviewer'), { summary: 'Fine.', findings: [] });
+  expect(s.ticket()).toMatchObject({ status: 'in_design_check', designer: 'Maya' });
+  const d = s.sessionOf('designer');
+  expect(d.cwd).toBe(s.ticket().worktree);
+  expect(s.fakeOf('designer').send.mock.calls[0][0]).toContain(`Check the design of api PR #${apiPr} and web PR #${webPr} (one change across 2 repos)`);
+  expect(s.fakeOf('designer').opts.systemPromptAppend).toMatch(/Your folder holds a copy of each, on the ticket's branch: api\/, web\//);
+  await s.team.pipeline.designVerdict(s.ticket().id, { sessionId: d.id, character: 'Maya' }, { summary: 'Matches the brief.', findings: [] });
+  expect(s.github.called('comment').filter((x) => String(x.args[2]).startsWith('🎨 Design check by Maya: ✅ approved')).map((x) => [x.args[0], x.args[1]]))
+    .toEqual([[s.apiDir, apiPr], [s.webDir, webPr]]);
+  expect(s.ticket().status).toBe('in_qa');
 });
 
 test('a ticket across repos that was handed in but never reviewed gets its review when Crewroom opens', async () => {

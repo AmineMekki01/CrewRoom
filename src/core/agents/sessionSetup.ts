@@ -90,7 +90,8 @@ export class SessionSetups {
     const others = p.repos.length > 1 ? p.repos.map((r) => r.path).filter((d) => d !== setup.cwd && !ownRepos.includes(d)) : [];
     const readOnlyDirs = [...(setup.readOnlyDirs ?? []), ...others];
     const otherRepos = toolGuard({ readOnly: others, why: 'another repo of this project' });
-    const dirs = [...new Set([p.path, ...p.repos.map((r) => r.path), setup.cwd, ...(ticket?.worktree ? reposOf(p, ticket).map((r) => copyOf(ticket, ticket.worktree!, r)) : []),
+    // In a ticket across repos, also each checkout inside this session's folder (a reviewer's or QA's copies).
+    const dirs = [...new Set([p.path, ...p.repos.map((r) => r.path), setup.cwd, ...(ticket?.worktree ? reposOf(p, ticket).flatMap((r) => [copyOf(ticket, ticket.worktree!, r), copyOf(ticket, setup.cwd, r)]) : []),
       ...(s.role === 'chief' ? this.team.store.listProjects().map((x) => x.path) : [])])]; // the chief reads every project
     const own = crewroomSecrets(this.o.home);
     const guard = setup.preCheck;
