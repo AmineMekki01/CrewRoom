@@ -95,7 +95,7 @@ test('approve dispatches up to the limit', async () => {
   const devs = devSessions(opened);
   expect(devs).toHaveLength(2);
   expect(devs.every((o) => o.opts.cwd.startsWith(path.join(home, 'worktrees')))).toBe(true);
-  expect(devs.map((o) => o.opts.env!.PORT)).toEqual(['24100', '24110']);
+  expect(devs.map((o) => o.opts.env!.PORT)).toEqual(['24100', '24120']);
   expect(devs[0].opts.env!.CREWROOM_AGENT_BRANCH).toMatch(/^swarm\/\d+-ticket-a$/);
   expect(devs[0].opts.env!.TMPDIR).toBe(path.join(home, 'tmp', String(projectId), devs[0].opts.cwd.split('/').at(-1)!));
   expect(fs.existsSync(devs[0].opts.env!.TMPDIR)).toBe(true);
@@ -107,6 +107,20 @@ test('approve dispatches up to the limit', async () => {
   expect(allow).not.toContain(common);
   expect(devs[0].opts.sandbox!.filesystem!.denyWrite).toContain(`${common}/refs/heads/main`);
   expect(store.listTickets(projectId).map((t) => t.status)).toEqual(['in_progress', 'in_progress', 'approved']);
+});
+
+test('a ticket started on the old port spacing keeps every port it can use', async () => {
+  const { team, opened, store, projectId } = await setup();
+  team.setMaxConcurrent(projectId, 1);
+  team.proposePlan(projectId, 0, [d('a'), d('b', 'Nora')]);
+  team.approvePlan(projectId);
+  await team.tick(projectId);
+  expect(devSessions(opened)).toHaveLength(1);
+  // Before, tickets were 10 ports apart: this one can use 24110 to 24129 (its own ten, then what its app runs with).
+  store.updateTicket(store.listTickets(projectId)[0].id, { port: 24110 });
+  team.setMaxConcurrent(projectId, 2);
+  await team.tick(projectId);
+  expect(devSessions(opened).at(-1)!.opts.env!.PORT).toBe('24140');
 });
 
 test('dependencies wait for merge', async () => {
