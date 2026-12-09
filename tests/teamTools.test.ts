@@ -25,7 +25,7 @@ function setup(over: Partial<TeamPort> = {}) {
     submitDesignBrief: () => ({}) as any,
     submitDesignCheck: async () => ({}) as any,
     runTests: async () => '',
-    startApp: async () => 'http://localhost:4100',
+    startApp: async () => ({ url: 'http://localhost:4100', also: [] }),
     nativeFor: () => false,
     startNative: async () => '',
     runFlow: async () => '',
@@ -157,13 +157,13 @@ test('start_app needs an app command, and only devs and QA run apps', async () =
 });
 
 test('start_app returns the URL to open', async () => {
-  const { ctx } = setup({ startApp: async () => 'http://localhost:4105' });
+  const { ctx } = setup({ startApp: async () => ({ url: 'http://localhost:4105', also: [] }) });
   expect(await handlers.start_app(ctx({ role: 'qa', ticketId: 1 }), {})).toMatch(/http:\/\/localhost:4105/);
 });
 
 test('reviewers can start the app (they must run it before their verdict)', async () => {
   const calls: unknown[] = [];
-  const { ctx } = setup({ startApp: async (c: any) => { calls.push(c.role); return 'http://localhost:4107'; } });
+  const { ctx } = setup({ startApp: async (c: any) => { calls.push(c.role); return { url: 'http://localhost:4107', also: [] }; } });
   expect(await handlers.start_app(ctx({ role: 'reviewer', ticketId: 1 }), {})).toMatch(/http:\/\/localhost:4107/);
   expect(calls).toEqual(['reviewer']);
 });

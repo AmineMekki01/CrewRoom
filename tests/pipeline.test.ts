@@ -162,8 +162,8 @@ test('dev and QA run the real app on their own ports from their own folders', as
   t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
   const q = c.sessionOf(t.id, 'qa')!;
   const base = { team: c.team, projectId: c.projectId, ticketId: t.id };
-  const devUrl = await c.team.startApp({ ...base, sessionId: 1, character: 'Amine', role: 'dev' });
-  const qaUrl = await c.team.startApp({ ...base, sessionId: q.id, character: q.character, role: 'qa' });
+  const devUrl = (await c.team.startApp({ ...base, sessionId: 1, character: 'Amine', role: 'dev' })).url;
+  const qaUrl = (await c.team.startApp({ ...base, sessionId: q.id, character: q.character, role: 'qa' })).url;
   try {
     expect(devUrl).toBe(`http://localhost:${t.port}`);
     expect(qaUrl).toBe(`http://localhost:${t.port! + 5}`);
@@ -486,7 +486,7 @@ describe('a real review', () => {
     expect(ro.sandbox!.filesystem!.allowWrite).toContain(r.cwd);
     expect(ro.sandbox!.filesystem!.denyWrite).toEqual(expect.arrayContaining([t.worktree, `${common}/refs`, `${common}/hooks`]));
     c.team.playbook.update(c.projectId, 'start', `node -e "require('http').createServer((q,s)=>s.end(process.cwd())).listen(process.env.PORT)"`, 'you', 'test');
-    const url = await c.team.startApp({ team: c.team, sessionId: r.id, character: 'Lea', role: 'reviewer', projectId: c.projectId, ticketId: t.id });
+    const url = (await c.team.startApp({ team: c.team, sessionId: r.id, character: 'Lea', role: 'reviewer', projectId: c.projectId, ticketId: t.id })).url;
     try {
       expect(url).toBe(`http://localhost:${t.port! + 7}`);
       expect(fs.realpathSync(await (await fetch(url)).text())).toBe(fs.realpathSync(r.cwd!));

@@ -197,7 +197,7 @@ describe('repos', () => {
     const s = mem();
     const p = s.addProject('/tmp/x/my-app');
     expect(p.repos).toEqual([{ id: expect.any(Number), projectId: p.id, name: 'my-app', path: '/tmp/x/my-app', kind: 'app',
-      defaultBranch: null, githubRepo: null, startCommand: null, testing: 'web', position: 0, copyFiles: [], setupCommand: null, checks: [], mergingDeploys: false }]);
+      defaultBranch: null, githubRepo: null, startCommand: null, testing: 'web', position: 0, copyFiles: [], setupCommand: null, checks: [], mergingDeploys: false, runsWith: [], appEnv: [] }]);
     expect(s.addProject('/tmp/x/my-app').repos).toEqual(p.repos); // adding it again adds no second repo
     expect(s.listProjects()[0].repos).toEqual(p.repos);
   });
@@ -257,7 +257,7 @@ describe('repos', () => {
     const p = s.getProject(7)!;
     expect(p).toMatchObject({ name: 'Morrow', path: '/w/morrow' });
     expect(p.repos).toEqual([{ id: expect.any(Number), projectId: 7, name: 'Morrow', path: '/w/morrow', kind: 'app',
-      defaultBranch: 'main', githubRepo: 'me/morrow', startCommand: 'npx expo start --web --port $PORT', testing: 'ios', position: 0, copyFiles: [], setupCommand: null, checks: [], mergingDeploys: false }]);
+      defaultBranch: 'main', githubRepo: 'me/morrow', startCommand: 'npx expo start --web --port $PORT', testing: 'ios', position: 0, copyFiles: [], setupCommand: null, checks: [], mergingDeploys: false, runsWith: [], appEnv: [] }]);
     expect(s.getProject(8)!.repos).toHaveLength(1);
     expect(s.listTickets(7).map((t) => t.repoId)).toEqual([p.repos[0].id, p.repos[0].id]);
   });

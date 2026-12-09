@@ -55,6 +55,8 @@ export async function crew(o: {
   github?: ReturnType<typeof fakeGitHub>; browser?: import('../src/core/workspace/browser').Browser | null; codexCharacter?: boolean;
   ios?: import('../src/core/workspace/simulator').IosRunner;
   npm?: import('../src/core/safety/deps').FetchJson;
+  /** Where tickets' ports start: a test file that starts real apps takes its own, so files running at once don't clash. */
+  portBase?: number;
   /** Adds Maya, a designer. */
   designer?: boolean;
   /** Adds Sage, the chief (knows every project). */
@@ -140,7 +142,7 @@ export async function crew(o: {
   const github = o.github ?? fakeGitHub();
   const apps = new AppRunner();
   // Ports away from a Crewroom the user may be running (its tickets use 4100+).
-  team = new Team(store, mgr, { portBase: 24100, home, charactersDir: chars, github: github.gh, apps, complete, crewMcp, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser, ios: o.ios, npm: o.npm ?? (async () => null), resumeGapMs: 0 });
+  team = new Team(store, mgr, { portBase: o.portBase ?? 24100, home, charactersDir: chars, github: github.gh, apps, complete, crewMcp, browser: o.browser === undefined ? { channel: 'chrome' } : o.browser, ios: o.ios, npm: o.npm ?? (async () => null), resumeGapMs: 0 });
   const project = store.addProject(proj);
   await team.setupProject(project.id);
   const projectId = project.id;

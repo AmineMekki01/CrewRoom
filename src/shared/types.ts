@@ -35,9 +35,13 @@ export interface Repo {
   checks: string[];
   /** Merging a PR here deploys (ArgoCD config and the like): the user is warned before merging. */
   mergingDeploys: boolean;
+  /** Other repos of the project its app needs running (their ids): started with it, from their default branch. */
+  runsWith: number[];
+  /** What its app is told, one NAME=value per line. {api.url} and {api.port} stand for where the repo named api runs. */
+  appEnv: string[];
 }
 /** What the user sets on a repo. */
-export type RepoSettings = Partial<Pick<Repo, 'name' | 'kind' | 'copyFiles' | 'setupCommand' | 'checks' | 'mergingDeploys'>>;
+export type RepoSettings = Partial<Pick<Repo, 'name' | 'kind' | 'copyFiles' | 'setupCommand' | 'checks' | 'mergingDeploys' | 'runsWith' | 'appEnv'>>;
 /** path: the project's folder (where the lead, chats and meetings run). The code lives in its repos. */
 export interface Project { id: number; path: string; name: string; createdAt: number; maxConcurrent: number; safety: Safety; repos: Repo[] }
 /** A package a change adds, as Crewroom found it on npm. flags: what to look at (empty: nothing odd). */
