@@ -1,7 +1,7 @@
 import { KINDS } from './RepoPickDialog';
 import { usdText } from '../../../shared/spend';
 import { useEffect, useState } from 'react';
-import type { Account, Character, Decision, ModelChoice, NativeCheck, NativeFix, PermissionRule, Project, Provider, RepoKind, Safety, Testing, Usage } from '../../../shared/types';
+import type { Account, Character, Decision, ModelChoice, NativeCheck, NativeFix, PermissionRule, Project, Provider, RepoKind, Repo, RepoSettings, Safety, Testing, Usage } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
 import { personalityFor } from '../../../shared/characterCopy';
 import { swarm } from '../api';
@@ -457,6 +457,7 @@ function ReposSetting({ project }: { project: Project }) {
   const [error, setError] = useState<string | null>(null);
   const act = (fn: () => Promise<unknown>) => fn().then(() => setError(null), (e) => setError(message(e)));
   const tidy = (d: string) => d.replace(/^\/Users\/[^/]+/, '~');
+  const [open, setOpen] = useState<number | null>(null);
   return (
     <div className="setting-row repos">
       <div className="grow">
@@ -476,13 +477,45 @@ function ReposSetting({ project }: { project: Project }) {
                 {KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
               </select>
               <span className="note path">{tidy(r.path)} · {r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'} · {r.githubRepo ? `GitHub: ${r.githubRepo}` : 'no GitHub remote: merges stay on this Mac'}</span>
+              <button className="ibx-link" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'Hide setup' : 'Setup and checks'}</button>
               {project.repos.length > 1 && <button className="danger-link" onClick={() => void act(() => swarm.removeRepo(r.id))}>Remove</button>}
+              {open === r.id && <RepoSetup key={r.id} repo={r} onSave={(patch) => act(() => swarm.updateRepo(r.id, patch))} />}
             </li>
           ))}
         </ul>
         {error && <div className="error-row" role="alert">{error}</div>}
       </div>
     </div>
+  );
+}
+
+/** What a fresh copy of a repo needs and how its changes are checked. Only you set these: Crewroom runs them itself. */
+function RepoSetup({ repo, onSave }: { repo: Repo; onSave: (patch: RepoSettings) => Promise<unknown> }) {
+  const from = () => ({ copyFiles: repo.copyFiles.join('\n'), setupCommand: repo.setupCommand ?? '', checks: repo.checks.join('\n'), mergingDeploys: repo.mergingDeploys });
+  const [d, setD] = useState(from);
+  useEffect(() => setD(from()), [repo.copyFiles.join('\n'), repo.setupCommand, repo.checks.join('\n'), repo.mergingDeploys]);
+  const now = from();
+  const changed = d.copyFiles !== now.copyFiles || d.setupCommand !== now.setupCommand || d.checks !== now.checks || d.mergingDeploys !== now.mergingDeploys;
+  return (
+    <form className="repo-setup" onSubmit={(e) => { e.preventDefault(); void onSave({ copyFiles: d.copyFiles.split('\n'), setupCommand: d.setupCommand, checks: d.checks.split('\n'), mergingDeploys: d.mergingDeploys }); }}>
+      <label className="field">Files to copy into each new worktree (one per line)
+        <textarea rows={2} value={d.copyFiles} onChange={(e) => setD({ ...d, copyFiles: e.target.value })} placeholder=".env.local" />
+        <span className="note">Ignored files git does not carry, copied from your checkout. Agents still can't read secrets files; the app can.</span>
+      </label>
+      <label className="field">Setup script
+        <input value={d.setupCommand} onChange={(e) => setD({ ...d, setupCommand: e.target.value })} placeholder="npm ci" />
+        <span className="note">One command Crewroom runs in each new worktree, and in the reviewer's and QA's copies. If it fails, the ticket is blocked with its output.</span>
+      </label>
+      <label className="field">Checks at hand-in (one command per line)
+        <textarea rows={2} value={d.checks} onChange={(e) => setD({ ...d, checks: e.target.value })} placeholder={'pytest -q\nhelm template . > /dev/null'} />
+        <span className="note">Empty: the package.json typecheck, build and test scripts. A failing check sends the work back before review.</span>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={d.mergingDeploys} onChange={(e) => setD({ ...d, mergingDeploys: e.target.checked })} />
+        <span>Merging deploys <span className="note">(a merge here goes live, like ArgoCD config: you are warned before merging)</span></span>
+      </label>
+      <div className="row-actions"><button type="submit" className="primary" disabled={!changed}>Save</button></div>
+    </form>
   );
 }
 

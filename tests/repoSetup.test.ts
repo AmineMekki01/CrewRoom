@@ -62,6 +62,8 @@ describe("a repo's own checks run at hand-in", () => {
   test('they replace the package.json scripts, in order, and a failure sends the work back with its output', async () => {
     const ok = await started({ before: (c, repoId) => c.team.updateRepo(repoId, { checks: ['echo one >> order', 'echo two >> order'] }) });
     ok.commit('package.json', JSON.stringify({ scripts: { test: 'exit 1' } })); // not run: the repo has its own checks
+    const dev = ok.opened.find((o) => o.opts.cwd === ok.t().worktree)!;
+    expect(dev.opts.systemPromptAppend).toMatch(/## This repo's setup\n.*runs this repo's own checks, not the package\.json scripts: `echo one >> order`, `echo two >> order`/s);
     expect(await ok.handIn()).toMatch(/is now in_review/);
     expect(fs.readFileSync(path.join(ok.t().worktree!, 'order'), 'utf8')).toBe('one\ntwo\n');
     expect(ok.t().handin?.checks).toBe('echo one >> order and echo two >> order passed');
