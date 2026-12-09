@@ -159,8 +159,11 @@ export function TicketPanel(p: {
               <textarea rows={2} value={retryNote} onChange={(e) => setRetryNote(e.target.value)} placeholder="e.g. the answer to what blocked them" />
             </label>
           )}
+          {t.status === 'ready_to_merge' && prs.length > 1 && (
+            <div className="note">Reviewed and tested. Merge the PRs on GitHub in this order: {prs.map((x) => `${x.repo.name} #${x.pr}`).join(', then ')}. Then click Check GitHub.</div>
+          )}
           <div className="row-actions">
-            {((githubRepo && t.status === 'ready_to_merge') || (!githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge} title={p.repo.mergingDeploys ? `Merging ${p.repo.name} deploys` : undefined}>{p.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'}</button>}
+            {prs.length < 2 && ((githubRepo && t.status === 'ready_to_merge') || (!githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge} title={p.repo.mergingDeploys ? `Merging ${p.repo.name} deploys` : undefined}>{p.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'}</button>}
             {t.status === 'blocked' && <button className="primary" onClick={() => { p.onRetry(retryNote); setRetryNote(''); }}>Retry</button>}
             {p.session && <button onClick={() => p.onOpenSession(p.session!.id)}>Open session</button>}
             {t.status !== 'merged' && <button className="linkish" onClick={p.onAbandon}>Abandon</button>}

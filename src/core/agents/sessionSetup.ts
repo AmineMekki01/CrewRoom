@@ -145,7 +145,7 @@ export class SessionSetups {
     const memory = this.team.memory.forPrompt({ projectId: p.id, character: s.character, text: ticket ? `${ticket.title} ${ticket.spec}` : improve?.question ?? '' });
     this.team.memory.recordUse([...memory.preferences, ...memory.lessons, ...memory.project].map((n) => n.id), { sessionId: s.id, ticketId: ticket?.id ?? null, how: 'prompt' });
     // In the folder of a ticket across repos, each repo's own AGENTS.md is one level down.
-    const agentsMd = ticket && mine.length > 1 && s.cwd === ticket.worktree
+    const agentsMd = ticket && mine.length > 1 && s.cwd && s.cwd !== p.path
       ? mine.flatMap((r) => { const text = readAgentsMd(copyOf(ticket, s.cwd!, r)); return text ? [`### ${r.name}\n${text}`] : []; }).join('\n\n') || undefined
       : readAgentsMd(s.cwd ?? p.path);
     // Dev and QA work in sandboxed copies and may try commands; chats and meetings only read the playbook.
@@ -155,6 +155,8 @@ export class SessionSetups {
     const phone = s.role === 'qa' && ticket?.needsNative && repo.testing === 'ios' ? ('ios' as const) : undefined;
     const prompt = buildSystemPrompt({ character: ch, role: s.role, project: p, ticket, devs, roster, improve, scratchDir, hasBrowserTests, canProve, memory, agentsMd, playbook, designers, phone });
     const mcpServers = { crew: crewServer(ctx) };
+    // The ticket's checkouts in one of its folders (the dev's, the reviewer's, QA's): one, or one per repo side by side.
+    const copiesIn = (folder: string) => mine.map((r) => { const worktree = copyOf(ticket!, folder, r); return { worktree, ...gitDirsSync(worktree, r.defaultBranch ?? 'main') }; });
     // Codex reaches the same crew tools over the local MCP server (spec §24).
     const crew = this.o.crewMcp ? () => this.o.crewMcp!.register(ctx) : undefined;
     if (s.role === 'meeting') {
@@ -201,15 +203,16 @@ export class SessionSetups {
       fs.mkdirSync(tmpDir, { recursive: true });
       const proofDir = path.dirname(evidenceDir(this.o.home, ticket, 'review'));
       fs.mkdirSync(proofDir, { recursive: true });
-      const dev = gitDirsSync(ticket.worktree, repo.defaultBranch ?? 'main');
+      const dev = copiesIn(ticket.worktree);
       // A reviewer from before Stage 3.5 works in the dev's worktree: it resumes read-only (no copy of its own).
       const ownCopy = s.cwd && s.cwd !== ticket.worktree ? s.cwd : null;
-      const own = ownCopy ? gitDirsSync(ownCopy, repo.defaultBranch ?? 'main') : null;
+      const own = ownCopy ? copiesIn(ownCopy) : null;
       const review = ownCopy ? this.browserTools(ticket, 'review') : null;
       return {
         cwd: ownCopy ?? ticket.worktree, systemPromptAppend: prompt, permissionMode: 'default', disallowedTools: LEAD_NO_EDIT, mcpServers,
-        sandbox: reviewSandbox({ worktree: ticket.worktree, ownCopy: ownCopy ?? tmpDir, ownGitDir: own?.own ?? tmpDir, tmpDir,
-          gitDir: dev.common, devGitDir: dev.own, agentCache: agentCache(this.o.home) }),
+        // One rule set per repo of the ticket: its own copy is writable, the dev's worktree and the repo's git data are not.
+        sandbox: joinSandboxes(dev.map((d, i) => reviewSandbox({ worktree: d.worktree, ownCopy: own?.[i].worktree ?? tmpDir, ownGitDir: own?.[i].own ?? tmpDir, tmpDir,
+          gitDir: d.common, devGitDir: d.own, agentCache: agentCache(this.o.home) }))),
         additionalDirectories: [tmpDir, proofDir],
         preCheck: (tool, input) => (tool === 'Bash' ? deniedGitCommand(String(input.command ?? '')) : null),
         // A branch that never exists: the hooks then refuse every ref change from this session.
@@ -219,7 +222,7 @@ export class SessionSetups {
         },
         ...(review ? { mcpServers: { ...mcpServers, ...review.mcpServers }, allowedTools: review.allowedTools } : {}),
         // On Codex: writes only in its own copy (cwd), its git data and scratch; an old reviewer reads only.
-        codex: ownCopy ? { sandboxMode: 'workspace-write', writable: [own!.own], crew, browser: review?.mcpServers.playwright }
+        codex: own ? { sandboxMode: 'workspace-write', writable: own.map((c) => c.own), crew, browser: review?.mcpServers.playwright }
           : { sandboxMode: 'read-only', writable: [], crew },
       };
     }
@@ -228,17 +231,17 @@ export class SessionSetups {
       const tmpDir = scratchFor(this.o.home, ticket, '-qa');
       fs.mkdirSync(tmpDir, { recursive: true });
       const proofRoot = this.proofRoot(ticket);
-      const dirs = gitDirsSync(s.cwd, repo.defaultBranch ?? 'main');
+      const copies = copiesIn(s.cwd);
       return {
         cwd: s.cwd, systemPromptAppend: prompt, permissionMode: 'acceptEdits',
-        sandbox: devSandbox({ worktree: s.cwd, tmpDir, gitDir: dirs.common, worktreeGitDir: dirs.own, userBranches: dirs.userBranches, noRefs: true, agentCache: agentCache(this.o.home), hosts: hostsFor(p.safety) }),
+        sandbox: joinSandboxes(copies.map((c) => devSandbox({ worktree: c.worktree, tmpDir, gitDir: c.common, worktreeGitDir: c.own, userBranches: c.userBranches, noRefs: true, agentCache: agentCache(this.o.home), hosts: hostsFor(p.safety) }))),
         additionalDirectories: [tmpDir, proofRoot], readOnlyDirs: [proofRoot],
         preCheck: toolGuard({ readOnly: [proofRoot] }),
         disallowedTools: NO_CROSS_SESSION,
         env: { PORT: String(ticket.port! + QA_PORT_OFFSET), TMPDIR: tmpDir, CREWROOM_AGENT_BRANCH: `swarm/none-${ticket.id}-qa`, ...agentCacheEnv(this.o.home), ...(qaBrowser ? { CREWROOM_PROOF_DIR: qaBrowser.proofDir } : {}) },
         mcpServers: { ...mcpServers, ...qaBrowser?.mcpServers },
         allowedTools: qaBrowser?.allowedTools ?? [],
-        codex: { sandboxMode: 'workspace-write', writable: [dirs.own], crew, browser: qaBrowser?.mcpServers.playwright },
+        codex: { sandboxMode: 'workspace-write', writable: copies.map((c) => c.own), crew, browser: qaBrowser?.mcpServers.playwright },
       };
     }
     if (s.role === 'dev' && ticket?.worktree) {
@@ -252,7 +255,7 @@ export class SessionSetups {
       };
       for (let i = 1; i <= 9; i++) env[`SWARM_PORT_${i}`] = String(ticket.port! + i);
       // One worktree, or one per repo side by side in the ticket's folder: the dev writes in each and commits in each.
-      const copies = mine.map((r) => { const worktree = copyOf(ticket, ticket.worktree!, r); return { worktree, ...gitDirsSync(worktree, r.defaultBranch ?? 'main') }; });
+      const copies = copiesIn(ticket.worktree);
       return {
         cwd: ticket.worktree,
         systemPromptAppend: prompt,

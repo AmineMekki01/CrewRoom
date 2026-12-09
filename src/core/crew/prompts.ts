@@ -239,7 +239,12 @@ export function buildSystemPrompt(o: PromptInput): string {
         `Commit in each repo you change (run git inside a repo's folder, not in the folder above them); leave one you didn't need untouched. ` +
         `One PR is opened per repo and they are merged in this order: ${across.map((r) => r.name).join(', then ')}. Each must be safe to merge once the ones before it are in. ` +
         `Paths you report start with the repo's folder (${across[0].name}/...). Read the project's other repos when you need to look something up.`
-      : `This ticket changes ${across.length} repos, merged in this order: ${across.map((r) => r.name).join(', then ')}.`)
+      : `This ticket changes ${across.length} repos, merged in this order: ${across.map((r) => r.name).join(', then ')}. It is one change with one PR per repo.` + (
+        o.role === 'reviewer' || o.role === 'qa' || o.role === 'designer'
+          ? ` Your folder holds a copy of each, on the ticket's branch: ${across.map((r) => `${r.name}/`).join(', ')}. Run git inside a repo's folder, not in the folder above them (git diff <base>...HEAD in each); a repo with no diff was not changed.` : '') + (
+        o.role === 'reviewer'
+          ? ` Besides each repo's own code, check that the repos agree: what one sends is what the other reads (routes, field names, types, config keys), and each PR is safe to merge once the ones before it are in, in that order. Start each finding's file with the repo's folder (${across[0].name}/...): its comment then lands on that repo's PR.`
+          : o.role === 'qa' ? ' Test the change as a whole, the way a user meets it: the repos running together from your folder.' : ''))
       : mine ? `Your ticket is in the ${mine.name} repo: that is the only one you change. Read the others when you need to look something up (an API, a config key).`
       : o.role === 'lead' ? `Every ticket names the repo it changes (repo). Work that needs two repos is normally two tickets: the one that uses the other's change depends on it. In touches, paths start at the ticket's repo. ${acrossRule}`
       : o.role === 'chat' ? `You can read every repo. A ticket you propose names the repo it changes (repo). ${acrossRule}`
@@ -262,7 +267,7 @@ export function buildSystemPrompt(o: PromptInput): string {
     const lines = [
       made.length ? `Crewroom got your folder ready: it ${made.join(', and ')}.` : '',
       own.checks.length ? `At hand-in Crewroom runs this repo's own checks, not the package.json scripts: ${own.checks.map((c) => `\`${c}\``).join(', ')}. Run them yourself first.` : '',
-      several && own.id === app?.id && own.startCommand ? `start_app starts ${own.name}${mineToo.length ? `, and with it ${mineToo.map((r) => r.name).join(', ')} from your folder too (your change, started again each time you call it)` : ''}.` : '',
+      several && own.id === app?.id && own.startCommand ? `start_app starts ${own.name}${mineToo.length ? `, and with it ${mineToo.map((r) => r.name).join(', ')} from your folder too (${o.role === 'dev' ? 'your' : "the ticket's"} change, started again each time you call it)` : ''}.` : '',
       fromMain.length && (!several || own.id === app?.id) ? (() => {
         const names = fromMain.map((id) => o.project.repos.find((r) => r.id === id)?.name).filter(Boolean).join(', ');
         return `start_app also starts ${names} from ${fromMain.length > 1 ? 'their' : 'its'} main branch (a clean copy, not part of your change)${own.appEnv.length ? `, and your app gets ${own.appEnv.join(', ')}` : ''}. app_logs with repo shows ${fromMain.length > 1 ? "one's" : 'its'} output.`;

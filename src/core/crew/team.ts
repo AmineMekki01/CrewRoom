@@ -1289,7 +1289,24 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   stopApp(ctx: ToolCtx): void {
-    this.apps.stop(this.appFor(ctx).key);
+    const { key, folder } = this.appFor(ctx);
+    this.stopWith(key, folder);
+  }
+
+  /** @internal Stops the dev's, the reviewer's or QA's app of a ticket. */
+  stopAppOf(t: Ticket, role: 'dev' | 'review' | 'qa'): void {
+    const folder = role === 'qa' ? qaWorktree(this.o.home, t) : role === 'review' ? reviewWorktree(this.o.home, t) : t.worktree;
+    this.stopWith(`${t.id}-${role}`, folder ?? '');
+  }
+
+  /** Stops an app and the ticket's other repos that were started from the same folder (what runs from main stays for the next caller). */
+  private stopWith(key: string, folder: string): void {
+    this.apps.stop(key);
+    for (const [k, dir] of this.ranFrom) {
+      if (!dir.startsWith(`${folder}/`)) continue;
+      this.apps.stop(k);
+      this.ranFrom.delete(k);
+    }
   }
 
   appLogs(ctx: ToolCtx, repoName?: string): string {

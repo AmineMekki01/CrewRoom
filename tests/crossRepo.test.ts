@@ -20,7 +20,11 @@ async function across(o: { repo?: string } = {}) {
     git(dir(repo), ['commit', '-qm', `change ${repo}`]);
   };
   const handIn = () => c.team.setTicketStatus(t0.id, 'in_review', 'done', 'Amine', { what: 'a field through api and web', howTested: 'ran both' });
-  return { ...c, ticket, dir, commit, handIn };
+  const sessionOf = (role: string) => c.store.listSessions(c.acmeId).filter((x) => x.ticketId === t0.id && x.role === role).at(-1)!;
+  const fakeOf = (role: string) => c.opened.filter((x) => x.opts.cwd === sessionOf(role).cwd).at(-1)!;
+  const from = (role: 'reviewer' | 'qa') => ({ sessionId: sessionOf(role).id, character: sessionOf(role).character, role });
+  const copy = (kind: 'review' | 'qa') => path.join(c.home, 'worktrees', String(c.acmeId), `${t0.id}-${kind}`);
+  return { ...c, ticket, dir, commit, handIn, sessionOf, fakeOf, from, copy };
 }
 
 test('a ticket can name several repos: they are kept in the order given, which is the merge order', async () => {
@@ -99,6 +103,98 @@ test('handing in checks every repo, leaves out one with no change, and opens num
   expect(bodies.get(`${b.apiDir}#${apiPr}`)).toContain(`Part of #${t.issue}`);
   expect(bodies.get(`${b.webDir}#${webPr}`)).toContain(`Closes me/api#${t.issue}`);
   expect(t.status).toBe('in_review');
+});
+
+test('the reviewer of a ticket across repos works in a folder with its own copy of each repo, and is told to check that they agree', async () => {
+  const s = await across();
+  s.commit('api'); s.commit('web');
+  await s.handIn();
+  const [apiPr, webPr] = s.ticket().parts.map((x) => x.pr!);
+  expect(s.ticket().status).toBe('in_review');
+  expect(s.team.inbox(s.acmeId)).toEqual([]); // nothing waits for the user: the review is on
+  const r = s.sessionOf('reviewer');
+  expect(r).toMatchObject({ character: 'Lea', cwd: s.copy('review') });
+  expect(fs.readdirSync(s.copy('review')).sort()).toEqual(['api', 'web']);
+  for (const repo of ['api', 'web']) expect(fs.existsSync(path.join(s.copy('review'), repo, 'new.txt'))).toBe(true); // the branch, with the change
+  const fake = s.fakeOf('reviewer');
+  expect(fake.send.mock.calls[0][0]).toContain(`Review api PR #${apiPr} and web PR #${webPr} (one change across 2 repos) for ticket #${s.ticket().id}`);
+  const rules = fake.opts.sandbox!.filesystem!;
+  for (const repo of ['api', 'web']) {
+    const common = fs.realpathSync(path.join(repo === 'api' ? s.apiDir : s.webDir, '.git'));
+    expect(rules.allowWrite).toContain(path.join(s.copy('review'), repo)); // tests and builds run in its copies
+    expect(rules.denyWrite).toContain(s.dir(repo)); // never the dev's worktrees
+    expect(rules.denyWrite).toContain(`${common}/refs`);
+    expect(rules.denyWrite).toContain(`${common}/hooks`);
+  }
+  const prompt = fake.opts.systemPromptAppend;
+  expect(prompt).toMatch(/Your folder holds a copy of each, on the ticket's branch: api\/, web\//);
+  expect(prompt).toMatch(/Run git inside a repo's folder/);
+  expect(prompt).toMatch(/check that the repos agree/);
+  expect(prompt).toMatch(/Start each finding's file with the repo's folder \(api\/\.\.\.\)/);
+});
+
+test("a review of a ticket across repos goes on every PR, with each line comment on its own repo's PR; the fix reuses the PRs", async () => {
+  const s = await across();
+  s.commit('api'); s.commit('web');
+  await s.handIn();
+  const [apiPr, webPr] = s.ticket().parts.map((x) => x.pr!);
+  await s.team.pipeline.verdict(s.ticket().id, s.from('reviewer'), { summary: 'The field names differ.', findings: [
+    { severity: 'blocking', file: 'web/App.js', line: 1, text: 'reads served_at, the API sends servedAt' },
+    { severity: 'nit', file: 'api/server.py', line: 1, text: 'name' },
+    { severity: 'should_fix', text: 'no test covers both together' },
+  ] });
+  const reviews = s.github.called('review').map((x) => ({ dir: x.args[0], repo: x.args[1], pr: x.args[2], ...(x.args[3] as { body: string; comments: { path: string; line: number }[] }) }));
+  expect(reviews.map((x) => [x.dir, x.repo, x.pr, x.comments.map((c) => `${c.path}:${c.line}`)])).toEqual([
+    [s.apiDir, 'me/api', apiPr, ['server.py:1']], [s.webDir, 'me/web', webPr, ['App.js:1']],
+  ]);
+  expect(reviews[0].body).toBe(reviews[1].body);
+  expect(reviews[0].body).toMatch(/changes needed[\s\S]*web\/App\.js:1[\s\S]*api\/server\.py:1/);
+  expect(s.ticket()).toMatchObject({ status: 'changes_needed', round: 2 });
+  expect(s.fakeOf('dev').send.mock.calls.at(-1)![0]).toMatch(/Review by Lea asked for changes: .*web\/App\.js:1/);
+
+  s.commit('web', 'fix.txt');
+  await s.handIn();
+  expect(s.github.called('createPr')).toHaveLength(2); // the same two PRs
+  expect(s.ticket().parts.map((x) => x.pr)).toEqual([apiPr, webPr]);
+  expect(s.ticket().status).toBe('in_review');
+  expect(fs.existsSync(path.join(s.copy('review'), 'web', 'fix.txt'))).toBe(true); // the reviewer's copies follow the branch
+});
+
+test('review and QA approve a ticket across repos: QA has a copy of each repo, and ready to merge names the PRs and their order', async () => {
+  const s = await across();
+  s.commit('api'); s.commit('web');
+  await s.handIn();
+  const [apiPr, webPr] = s.ticket().parts.map((x) => x.pr!);
+  await s.team.pipeline.verdict(s.ticket().id, s.from('reviewer'), { summary: 'Both sides agree.', findings: [] });
+  expect(s.ticket().status).toBe('in_qa');
+  expect(s.sessionOf('qa')).toMatchObject({ character: 'Kai', cwd: s.copy('qa') });
+  expect(fs.readdirSync(s.copy('qa')).sort()).toEqual(['api', 'web']);
+  const qa = s.fakeOf('qa');
+  expect(qa.send.mock.calls[0][0]).toContain(`Test api PR #${apiPr} and web PR #${webPr} (one change across 2 repos) for ticket #${s.ticket().id}`);
+  for (const d of [s.apiDir, s.webDir]) expect(qa.opts.sandbox!.filesystem!.denyWrite).toContain(`${fs.realpathSync(path.join(d, '.git'))}/refs`); // QA never commits
+  expect(qa.opts.sandbox!.filesystem!.allowWrite).toEqual(expect.arrayContaining([path.join(s.copy('qa'), 'api'), path.join(s.copy('qa'), 'web')]));
+  expect(qa.opts.systemPromptAppend).toMatch(/Test the change as a whole/);
+  await s.team.pipeline.verdict(s.ticket().id, s.from('qa'), { summary: 'Works end to end.', results: [{ name: 'the page shows the field', ok: true }] });
+  expect(s.github.called('comment').filter((x) => String(x.args[2]).startsWith('🧪 QA by Kai: ✅ approved (1/1 scenarios)')).map((x) => [x.args[0], x.args[1]]))
+    .toEqual([[s.apiDir, apiPr], [s.webDir, webPr]]);
+  expect(s.ticket().status).toBe('ready_to_merge');
+  const item = s.team.inbox(s.acmeId).find((i) => i.kind === 'review')!;
+  expect(item.text).toContain(`api PR #${apiPr} and web PR #${webPr} "Ticket x" ready: built by Amine · reviewed by Lea ✅ · QA by Kai ✅ (1/1 scenarios)`);
+  expect(item.text).toContain('merge them on GitHub in this order: api, then web');
+  await expect(s.team.pipeline.merge(s.ticket().id)).rejects.toThrow(new RegExp(`merge its PRs on GitHub in this order: api #${apiPr}, then web #${webPr}`));
+});
+
+test('a ticket across repos that was handed in but never reviewed gets its review when Crewroom opens', async () => {
+  const s = await across();
+  s.commit('api'); s.commit('web');
+  await s.handIn();
+  // As the version before the review existed left it: in review, an alert, nobody on it.
+  s.mgr.close(s.sessionOf('reviewer').id);
+  s.store.db.prepare("UPDATE sessions SET ticket_id = NULL WHERE ticket_id = ? AND role = 'reviewer'").run(s.ticket().id);
+  s.team.addItem({ projectId: s.acmeId, kind: 'alert', ticketId: s.ticket().id, sessionIds: [], text: "The review of a ticket across several repos isn't built yet, so it waits here." });
+  await s.team.pipeline.restartStalled();
+  expect(s.sessionOf('reviewer')).toMatchObject({ character: 'Lea', cwd: s.copy('review') });
+  expect(s.team.inbox(s.acmeId).map((i) => i.kind)).toEqual(['resumed']); // the old alert is gone
 });
 
 test('a ticket across repos is merged when all its PRs are: one merged on GitHub leaves it open', async () => {
@@ -195,6 +291,23 @@ test("start_app runs the ticket's app with its other repos from the dev's own co
     expect(ran).toContain('api said api:again');
     expect(await handlers.run_tests(ctx, { script: 'test', repo: 'mobile' })).toMatch(/Error: no repo "mobile" in your ticket: api or web/);
     expect(await handlers.app_logs(ctx, { repo: 'api' })).not.toMatch(/^Error/);
+    // stop_app stops the app and the ticket's API that was started with it.
+    await handlers.stop_app(ctx, {});
+    await expect(fetch(`http://localhost:${port + 10}`)).rejects.toThrow();
+
+    // The reviewer runs the change from its own copies: what is committed, not what is in the dev's folder.
+    git(path.join(t.worktree!, 'api'), ['commit', '-qam', 'again']);
+    fs.writeFileSync(path.join(t.worktree!, 'web', 'note.txt'), 'x');
+    git(path.join(t.worktree!, 'web'), ['add', '-A']); git(path.join(t.worktree!, 'web'), ['commit', '-qm', 'note']);
+    await c.team.setTicketStatus(t.id, 'in_review', 'done', 'Amine', { what: 'both', howTested: 'ran both' });
+    const reviewer = c.store.sessionForTicket(t.id, 'reviewer')!;
+    const rctx = { ...ctx, sessionId: reviewer.id, character: reviewer.character, role: 'reviewer' as const };
+    fs.writeFileSync(path.join(t.worktree!, 'api', 'data.txt'), 'dev edits after the hand-in');
+    const seen = await handlers.start_app(rctx, {});
+    expect(seen).toContain(`running at http://localhost:${port + 7}`);
+    expect(seen).toContain(`Also running from your folder: api at http://localhost:${port + 10}.`);
+    expect(await body(`http://localhost:${port + 10}`)).toBe('api:again');
+    expect(await handlers.run_tests(rctx, { script: 'test', repo: 'web' })).toMatch(/^npm run test → exit 0/);
   } finally {
     await c.team.abandonTicket(t.id);
   }
