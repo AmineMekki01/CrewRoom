@@ -43,7 +43,7 @@ export function toChecks(rollup: Record<string, string>[] | null | undefined): P
 const LOG_LINES = 60;
 /** The last lines of `gh run view --log-failed`, without the job, step and time that start each one. */
 export const tidyLog = (out: string): string =>
-  out.trimEnd().split('\n').slice(-LOG_LINES).map((l) => l.replace(/^[^\t]*\t[^\t]*\t/, '').replace(/^\S*\d{4}-\d\d-\d\dT[\d:.]+Z /, '')).join('\n').slice(-6000);
+  out.replace(/\uFEFF|\x1b\[[\d;]*m/g, '').trimEnd().split('\n').slice(-LOG_LINES).map((l) => l.replace(/^[^\t]*\t[^\t]*\t/, '').replace(/^\S*\d{4}-\d\d-\d\dT[\d:.]+Z /, '')).join('\n').slice(-6000);
 
 const run = promisify(execFile);
 

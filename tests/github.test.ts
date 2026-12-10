@@ -105,4 +105,7 @@ test("checkLog gets the end of a failed GitHub Actions job's log, without the jo
   // A check that isn't a GitHub Actions job has no log to get.
   expect(await gh.checkLog('/p', 'https://ci.example.com/job/1')).toBe('');
   expect(calls).toHaveLength(1);
+  // What gh really prints: a byte-order mark before the first line's time, and colour codes.
+  const real = fake(() => 'test\tRun x\t\uFEFF2026-12-10T19:39:51.5505213Z ##[group]Run x\ntest\tRun x\t2026-12-10T19:39:51.5Z \x1b[36;1mtest -f CI_OK\x1b[0m');
+  expect(await real.gh.checkLog('/p', 'https://github.com/me/notes/actions/runs/7/job/9')).toBe('##[group]Run x\ntest -f CI_OK');
 });
