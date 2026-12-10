@@ -154,6 +154,8 @@ export const migrations: string[] = [
    UPDATE ticket_repos SET pr = (SELECT pr FROM tickets WHERE id = ticket_repos.ticket_id);`,
   // The CI checks of each PR's last commit, as last read from GitHub.
   'ALTER TABLE ticket_repos ADD COLUMN checks TEXT;',
+  // What teammates wrote on each PR that its dev was sent to answer.
+  'ALTER TABLE ticket_repos ADD COLUMN comments TEXT;',
 ];
 
 export function openDb(file: string): Db {

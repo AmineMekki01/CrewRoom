@@ -44,7 +44,7 @@ test('a ticket can name several repos: they are kept in the order given, which i
   expect(a.parts.map((x) => x.repoId)).toEqual([api.id, web.id]);
   expect(a.repoId).toBe(api.id);
   expect(b.parts.map((x) => x.repoId)).toEqual([web.id, api.id]);
-  expect(c.parts).toEqual([{ repoId: web.id, pr: null, mergedAt: null, checks: null }]);
+  expect(c.parts).toEqual([{ repoId: web.id, pr: null, mergedAt: null, checks: null, comments: null }]);
   expect(() => team.proposePlan(acmeId, 0, [draft('d', 'api, mobile')])).toThrow(/no repo "mobile" in this project: api or web/);
 });
 
@@ -451,3 +451,21 @@ test("start_app runs the ticket's app with its other repos from the dev's own co
   await expect(fetch(`http://localhost:${port + 10}`)).rejects.toThrow();
   expect(fs.existsSync(t.worktree!)).toBe(false);
 }, 120000);
+
+test("a teammate's comment on one repo's PR names that PR and its folder, and the answer goes on that PR", async () => {
+  const s = await across();
+  const [apiPr, webPr] = await s.ready();
+  s.github.comments.set(webPr, [{ id: 7, by: 'alice', text: 'Show it in bold?', file: 'page.html', line: 2 }]);
+  await s.team.pipeline.poll();
+  expect(s.ticket()).toMatchObject({ status: 'changes_needed', failures: 0 });
+  const said = s.fakeOf('dev').send.mock.calls.flat().join('\n');
+  expect(said).toContain(`alice left a comment on web PR #${webPr}`);
+  expect(said).toContain('1. alice on web/page.html line 2');
+  await s.team.setTicketStatus(s.ticket().id, 'in_review', 'done', 'Amine', { what: 'Answered.', howTested: 'No change.', replies: [{ comment: 1, reply: 'Bold is kept for errors.' }] });
+  expect(s.github.called('reply').map((x) => x.args.slice(0, 3))).toEqual([[s.webDir, 'me/web', webPr]]);
+  expect(s.github.called('reply')[0].args[4]).toBe('**Amine**: Bold is kept for errors.');
+  // Nothing new was committed: ready again, and Merge goes through both.
+  expect(s.ticket().status).toBe('ready_to_merge');
+  await s.team.merge(s.ticket().id);
+  expect(s.merged()).toEqual([[s.apiDir, apiPr], [s.webDir, webPr]]);
+});

@@ -5,7 +5,7 @@ import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proo
 import type { Team } from './team';
 import { LARGE_CHANGE, packagesNote, sizeText } from '../../shared/review';
 import type { ConsoleError, PrCheck, CriterionCheck, Handin, Project, Repo, ScenarioResult, Ticket, Verdict } from '../../shared/types';
-import { appRepoOf, copyOf, mergeStep, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
+import { appRepoOf, commentsOf, copyOf, mergeStep, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -115,6 +115,7 @@ export class Pipeline {
     let t = team.assignReviewers(team.store.getTicket(ticketId)!);
     const p = team.store.getProject(t.projectId)!;
     if (t.parts.length > 1) return this.devDoneAcross(t, p, done);
+    const before = t;
     const repo = repoOf(p, t);
     await shortenVideos(evidenceDir(this.o.home, t, 'dev')); // outside the git lock: nothing here needs it
     try {
@@ -129,15 +130,12 @@ export class Pipeline {
         return open ? t.pr! : team.github.createPr(repo.path, { head: t.branch!, base: repo.defaultBranch!, title: t.title, body });
       });
       team.store.updateTicket(t.id, { status: 'in_review', notes: done.what, pr });
-      t = team.store.setPart(t.id, repo.id, { pr, checks: null }); // a new commit: its checks start over
+      t = team.store.setPart(t.id, repo.id, { pr, checks: null, comments: null }); // a new commit: its checks start over
     } catch (e) {
       team.blockTicket(t.id, `Couldn't push or open the PR: ${(e as Error).message}`);
       return team.store.getTicket(t.id)!;
     }
-    team.resolveTicketItems(t.id);
-    team.emit('ticket', t);
-    await this.startReview(t, p);
-    return team.store.getTicket(t.id)!;
+    return this.handedIn(before, t, p, done);
   }
 
   /**
@@ -146,6 +144,7 @@ export class Pipeline {
    */
   private async devDoneAcross(t: Ticket, p: Project, done: DevDone): Promise<Ticket> {
     const { team } = this;
+    const before = t;
     const repos = reposOf(p, t);
     const app = appRepoOf(p, t);
     await shortenVideos(evidenceDir(this.o.home, t, 'dev'));
@@ -179,7 +178,7 @@ export class Pipeline {
           const reused = had != null && (await team.github.prState(repo.path, had)).state === 'OPEN';
           const pr = reused ? had! : await team.github.createPr(repo.path, { head: t.branch!, base: repo.defaultBranch!, title: title(i), body: body(repo) });
           set.push({ repo, pr, reused });
-          team.store.setPart(t.id, repo.id, { pr, checks: null }); // a new commit: its checks start over
+          team.store.setPart(t.id, repo.id, { pr, checks: null, comments: null }); // a new commit: its checks start over
         }
         // Every PR has its number now: each one's text names the others, and a PR from an earlier round gets this round's text.
         for (const [i, x] of set.entries()) {
@@ -193,10 +192,37 @@ export class Pipeline {
       team.blockTicket(t.id, `Couldn't push or open the PRs: ${(e as Error).message}`);
       return team.store.getTicket(t.id)!;
     }
+    return this.handedIn(before, t, p, done);
+  }
+
+  /** The work is pushed: the dev's answers go where teammates asked, then the review starts (or the ticket is ready again). */
+  private async handedIn(before: Ticket, t: Ticket, p: Project, done: DevDone): Promise<Ticket> {
+    const { team } = this;
     team.resolveTicketItems(t.id);
     team.emit('ticket', t);
+    const name = prName(prsOf(p, before).length > 1);
+    const refused: string[] = [];
+    for (const c of commentsOf(before)) {
+      const repo = p.repos.find((r) => r.id === c.repoId)!;
+      const reply = done.replies?.find((r) => r.comment === c.n)?.reply.trim();
+      if (reply) await team.github.reply(repo.path, repo.githubRepo!, c.pr, c, `**${t.assignee}**: ${reply}`)
+        .catch((e) => refused.push(`Couldn't post ${t.assignee}'s answer to ${c.by} on ${name({ repo, pr: c.pr })}: ${(e as Error).message}`));
+    }
+    // An unanswered comment would come straight back to the dev, round after round: the user looks instead.
+    if (refused.length) {
+      team.blockTicket(t.id, `${refused.join(' ')} The work is pushed; Retry asks for the answers again.`);
+      return team.store.getTicket(t.id)!;
+    }
+    // Sent back only to answer once everything had passed, and answered with no new commit: what was reviewed and tested still stands.
+    const last = before.verdicts.at(-1);
+    if (last?.step === 'comments' && last.tip && last.tip === await this.tips(t, p).catch(() => null)) return this.ready(t, p);
     await this.startReview(t, p);
     return team.store.getTicket(t.id)!;
+  }
+
+  /** Where the ticket's branch is in each repo still to merge. */
+  private async tips(t: Ticket, p: Project): Promise<string> {
+    return (await Promise.all(mergeStep(p, t).left.map((x) => tipOf(x.repo.path, t.branch!)))).join(' ');
   }
 
   /**
@@ -336,6 +362,8 @@ export class Pipeline {
     const p = team.store.getProject(t.projectId)!;
     const broken = await this.checksFailed(t, p);
     if (broken) throw new Error(`${broken}, so it went back to ${t.assignee}. It comes back through review and QA.`);
+    const asked = await this.commentsWaiting(t, p, true);
+    if (asked) throw new Error(`${asked}, so it went back to ${t.assignee} to answer.`);
     const step = mergeStep(p, t);
     const name = prName(step.prs.length > 1);
     // What is already in, said with an error that comes after part of the set merged.
@@ -423,8 +451,11 @@ export class Pipeline {
         }
         if (prs.every((x) => x.mergedAt)) await this.closeOut(t.id).catch((e) => console.error(`close-out of #${t.id} failed:`, e));
         else if (closed && t.status !== 'blocked') team.blockTicket(t.id, `PR #${closed.pr}${prs.length > 1 ? ` (${closed.repo.name})` : ''} was closed without merging.`);
-        // A check that fails once the ticket is waiting for the user's Merge sends it back; earlier, the next step looks.
-        else if (failing && t.status === 'ready_to_merge') await this.checksFailed(t, p).catch((e) => console.error(`checks of #${t.id} failed:`, e));
+        // A check that fails, or a teammate's comment, once the ticket is waiting for the user's Merge sends it back; earlier, the next step looks.
+        else if (t.status === 'ready_to_merge') {
+          await (failing ? this.checksFailed(t, p) : Promise.resolve(null)).then((held) => held ?? this.commentsWaiting(t, p, true))
+            .catch((e) => console.error(`checks and comments of #${t.id} failed:`, e));
+        }
       }
     }
   }
@@ -465,6 +496,45 @@ export class Pipeline {
     team.resolveTicketItems(t.id);
     this.fail(updated, 'CI', 'checks', `${what}.`, `${told.join('\n\n')}\n\nFix what your change broke, commit, then call update_ticket with in_review. ` +
       "If a check fails for a reason your change can't fix (it fails without your change too, or it needs something you don't have), call update_ticket with blocked and say which check and why.");
+    return what;
+  }
+
+  /** What on GitHub stops the ticket going on, in a sentence: a failing check, or comments to answer. It went back to its dev. */
+  private async heldBack(t: Ticket, p: Project, passed = false): Promise<string | null> {
+    return (await this.checksFailed(t, p)) ?? this.commentsWaiting(t, p, passed);
+  }
+
+  /**
+   * Teammates' comments nobody answered on the ticket's PRs send it back to its dev, who answers each one (Crewroom
+   * posts the answers at hand-in: the dev can't reach GitHub). Returns who left what in a sentence, or null when
+   * nothing waits. passed: review and QA are done, so an answer with no new commit makes it ready again.
+   */
+  private async commentsWaiting(t: Ticket, p: Project, passed: boolean): Promise<string | null> {
+    const { team } = this;
+    for (const x of mergeStep(p, t).left) {
+      if (!x.repo.githubRepo) continue;
+      const comments = await team.github.prComments(x.repo.path, x.repo.githubRepo, x.pr).catch(() => null);
+      if (comments) team.store.setPart(t.id, x.repo.id, { comments: comments.length ? comments : null });
+    }
+    const now = team.store.getTicket(t.id)!;
+    const asked = commentsOf(now);
+    if (!asked.length) return null;
+    const several = prsOf(p, now).length > 1;
+    const repo = (c: { repoId: number }) => p.repos.find((r) => r.id === c.repoId)!;
+    const by = and([...new Set(asked.map((c) => c.by))]);
+    const what = `${by} left ${asked.length > 1 ? `${asked.length} comments` : 'a comment'} on ${and([...new Set(asked.map((c) => prName(several)({ repo: repo(c), pr: c.pr })))])}`;
+    const where = (c: (typeof asked)[number]) => (c.file ? ` on ${several ? `${repo(c).name}/` : ''}${c.file}${c.line ? ` line ${c.line}` : ''}` : ', on the whole change');
+    const tip = passed ? await this.tips(now, p).catch(() => undefined) : undefined;
+    const updated = team.store.updateTicket(t.id, { verdicts: [...now.verdicts, { by, step: 'comments', ok: false, at: Date.now(), ...(tip ? { tip } : {}),
+      notes: asked.map((c) => `${c.n}. **${c.by}**${where(c)}: ${c.text.trim()}`).join('\n') }] });
+    team.resolveTicketItems(t.id);
+    // Their words are quoted, and cut where they run long.
+    const quoted = (text: string) => text.trim().slice(0, 2000).split('\n').map((l) => `   > ${l}`).join('\n');
+    this.fail(updated, by, 'comments', `${what}.`, `${what}. You can't reach GitHub: Crewroom posts your answers there.\n\n` +
+      `${asked.map((c) => `${c.n}. ${c.by}${where(c)}:\n${quoted(c.text)}`).join('\n')}\n\n` +
+      'For each one, make the change it asks for or decide not to, and commit what you changed. Then call update_ticket with in_review and replies: ' +
+      "one { comment: <its number>, reply: <what you changed, or why you didn't, in a line or two> } for every comment. A comment that only asks a question needs only its reply. " +
+      "If one asks for something outside this ticket, don't do it: say so in your reply.");
     return what;
   }
 
@@ -561,7 +631,7 @@ export class Pipeline {
   /** Spec §27: after the code review, work users see goes to its designer (when there is one), then QA. */
   private async afterReview(t: Ticket, p: Project): Promise<Ticket> {
     const { team } = this;
-    if (await this.checksFailed(t, p)) return team.store.getTicket(t.id)!;
+    if (await this.heldBack(t, p)) return team.store.getTicket(t.id)!;
     const designer = t.needsDesign ? team.designerFor(t) : null;
     if (!designer) return this.startQa(t, p);
     const updated = team.store.updateTicket(t.id, { status: 'in_design_check', designer });
@@ -593,7 +663,7 @@ export class Pipeline {
 
   private async startQa(t: Ticket, p: Project): Promise<Ticket> {
     const { team } = this;
-    if (await this.checksFailed(t, p)) return team.store.getTicket(t.id)!;
+    if (await this.heldBack(t, p)) return team.store.getTicket(t.id)!;
     // A library or a config repo has nothing to run: the review and Crewroom's checks are its test.
     if (!needsQa(appRepoOf(p, t))) return this.ready(t, p);
     if (!t.qa) {
@@ -631,7 +701,7 @@ export class Pipeline {
 
   private async ready(t: Ticket, p: Project): Promise<Ticket> {
     const { team } = this;
-    if (await this.checksFailed(t, p)) return team.store.getTicket(t.id)!;
+    if (await this.heldBack(t, p, true)) return team.store.getTicket(t.id)!;
     const updated = team.store.updateTicket(t.id, { status: 'ready_to_merge' });
     team.emit('ticket', updated);
     team.resolveTicketItems(t.id);
@@ -673,16 +743,17 @@ export class Pipeline {
   }
 
   private fail(t: Ticket, by: string, step: Verdict['step'], notes: string, forDev?: string): Ticket {
-    const label = { review: 'Review', qa: 'QA', design: 'Design check', checks: 'Checks' }[step];
+    const label = { review: 'Review', qa: 'QA', design: 'Design check', checks: 'Checks', comments: 'Comments' }[step];
     const { team } = this;
-    const failures = t.failures + 1;
+    // A teammate's comment is not a failed attempt: an exchange of any length never blocks the ticket.
+    const failures = t.failures + (step === 'comments' ? 0 : 1);
     team.store.updateTicket(t.id, { failures });
     if (failures >= FAILURE_LIMIT) {
       team.blockTicket(t.id, `#${t.id} failed review, design check or QA ${FAILURE_LIMIT} times. Last notes: ${notes}`);
       return team.store.getTicket(t.id)!;
     }
     // A new round: the dev runs the app and takes proof again.
-    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: step === 'checks' ? notes : `${label} by ${by}: ${notes}`, round: t.round + 1 });
+    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: step === 'checks' || step === 'comments' ? notes : `${label} by ${by}: ${notes}`, round: t.round + 1 });
     team.emit('ticket', updated);
     const dev = team.store.sessionForTicket(t.id);
     if (dev) {
