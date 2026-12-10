@@ -322,8 +322,8 @@ describe('several repos in a project', () => {
   test("a planned ticket's repo can be changed", () => {
     const { s, p } = two();
     const [a] = s.createTickets(p.id, [draft('a', 'web')]);
-    expect(s.setTicketRepo(a.id, p.repos[0].id).repoId).toBe(p.repos[0].id);
-    expect(() => s.setTicketRepo(a.id, 999)).toThrow(/not in this project/);
+    expect(s.setTicketRepos(a.id, [p.repos[0].id]).repoId).toBe(p.repos[0].id);
+    expect(() => s.setTicketRepos(a.id, [999])).toThrow(/not in this project/);
   });
 
   test('a repo with tickets stays; one without can be removed, but never the last', () => {

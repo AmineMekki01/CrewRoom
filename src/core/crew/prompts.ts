@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Character, MemoryNote, Project, Role, Ticket } from '../../shared/types';
+import type { Character, MemoryNote, Project, Repo, Role, Ticket } from '../../shared/types';
 import { appRepoOf, reposOf } from '../../shared/repos';
 
 const ROLE_TEXT: Record<Role, string> = {
@@ -233,6 +233,14 @@ export function buildSystemPrompt(o: PromptInput): string {
     const list = o.project.repos.map((r) => `- ${r.name} (${r.kind}): ${r.path}, ${r.githubRepo ? `GitHub ${r.githubRepo}` : 'no GitHub remote'}`).join('\n');
     const mine = o.ticket ? o.project.repos.find((r) => r.id === o.ticket!.repoId) : undefined;
     const across = o.ticket && o.ticket.parts.length > 1 ? reposOf(o.project, o.ticket) : null;
+    // A repo whose PR already merged is out of the work that is left.
+    const mergedIds = new Set((o.ticket?.parts ?? []).filter((x) => x.mergedAt).map((x) => x.repoId));
+    const names = (rs: Repo[]) => (rs.length > 1 ? `${rs.slice(0, -1).map((r) => r.name).join(', ')} and ${rs.at(-1)!.name}` : rs[0]?.name ?? '');
+    const be = (rs: Repo[]) => (rs.length > 1 ? 'are' : 'is');
+    const inAlready = across?.filter((r) => mergedIds.has(r.id)) ?? [];
+    const leftToDo = across?.filter((r) => !mergedIds.has(r.id)) ?? [];
+    const mergedRule = inAlready.length && leftToDo.length
+      ? ` ${names(inAlready)} ${be(inAlready)} already merged: ${o.role === 'dev' ? `change nothing there, only ${names(leftToDo)}` : `only ${names(leftToDo)} ${be(leftToDo)} left to check`}.` : '';
     const acrossRule = 'Only a small change that makes no sense in halves (a field added to the API and shown by the app) is one ticket across repos: name them in merge order (repo: "api, web"), each on GitHub, and start every path in touches with the repo\'s name.';
     const rule = across ? (o.role === 'dev'
       ? `Your ticket changes ${across.length} repos. Your folder holds a worktree of each, all on your branch: ${across.map((r) => `${r.name}/`).join(', ')}. ` +
@@ -244,7 +252,7 @@ export function buildSystemPrompt(o: PromptInput): string {
           ? ` Your folder holds a copy of each, on the ticket's branch: ${across.map((r) => `${r.name}/`).join(', ')}. Run git inside a repo's folder, not in the folder above them (git diff <base>...HEAD in each); a repo with no diff was not changed.` : '') + (
         o.role === 'reviewer'
           ? ` Besides each repo's own code, check that the repos agree: what one sends is what the other reads (routes, field names, types, config keys), and each PR is safe to merge once the ones before it are in, in that order. Start each finding's file with the repo's folder (${across[0].name}/...): its comment then lands on that repo's PR.`
-          : o.role === 'qa' ? ' Test the change as a whole, the way a user meets it: the repos running together from your folder.' : ''))
+          : o.role === 'qa' ? ' Test the change as a whole, the way a user meets it: the repos running together from your folder.' : '')) + mergedRule
       : mine ? `Your ticket is in the ${mine.name} repo: that is the only one you change. Read the others when you need to look something up (an API, a config key).`
       : o.role === 'lead' ? `Every ticket names the repo it changes (repo). Work that needs two repos is normally two tickets: the one that uses the other's change depends on it. In touches, paths start at the ticket's repo. ${acrossRule}`
       : o.role === 'chat' ? `You can read every repo. A ticket you propose names the repo it changes (repo). ${acrossRule}`

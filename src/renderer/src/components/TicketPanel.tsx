@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react';
 import { isLarge, sizeText } from '../../../shared/review';
 import type { Character, Repo, Session, Ticket, TicketSpend } from '../../../shared/types';
 import { spendBy, spendLine } from '../../../shared/spend';
-import { prsOf, reposOf } from '../../../shared/repos';
+import { mergeStep, prsOf, reposOf } from '../../../shared/repos';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
 import { Markdown } from './Markdown';
 
-type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative' | 'repoId'>>;
+type Patch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative' | 'repoId'>> & { repoIds?: number[] };
 
 /** One ticket: read it, edit it while planned, merge it when ready, jump to its session. */
 export function TicketPanel(p: {
@@ -35,14 +35,18 @@ export function TicketPanel(p: {
   // A ticket across repos: the repos it changes, in merge order, and its PR in each.
   const mine = reposOf(p, t);
   const prs = prsOf(p, t);
-  const fresh = () => ({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign, needsNative: t.needsNative, repoId: p.repo.id });
+  const fresh = () => ({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign, needsNative: t.needsNative, repoIds: mine.map((r) => r.id) });
   const [draft, setDraft] = useState(fresh);
-  useEffect(() => setDraft(fresh()), [t, p.repo.id]);
+  const repoKey = mine.map((r) => r.id).join(',');
+  useEffect(() => setDraft(fresh()), [t, repoKey]);
+  const step = mergeStep(p, t);
+  // A ticket across repos opens a PR in each: only repos on GitHub can join one.
+  const addable = p.repos.filter((r) => r.githubRepo && !draft.repoIds.includes(r.id) && draft.repoIds.every((id) => p.repos.find((x) => x.id === id)?.githubRepo));
   const devs = p.characters.filter((c) => c.roles.includes('dev') && !c.unsupported);
   const [retryNote, setRetryNote] = useState('');
   const [proof, setProof] = useState<{ folder: string; proofs: ProofLink[] }[]>([]);
   useEffect(() => { swarm.ticketProof(t.id).then(setProof); }, [t.id, t.status, t.verdicts.length]);
-  const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee || draft.needsDesign !== t.needsDesign || draft.needsNative !== t.needsNative || draft.repoId !== p.repo.id;
+  const changed = draft.title !== t.title || draft.spec !== t.spec || draft.acceptance !== t.acceptance.join('\n') || draft.assignee !== t.assignee || draft.needsDesign !== t.needsDesign || draft.needsNative !== t.needsNative || draft.repoIds.join(',') !== repoKey;
 
   return (
     <aside className="ticket-panel">
@@ -60,13 +64,28 @@ export function TicketPanel(p: {
               {devs.map((c) => <option key={c.name}>{c.name}</option>)}
             </select>
           </label>
-          {mine.length > 1 && <div className="note">Repos: {mine.map((r) => r.name).join(', then ')} (one PR per repo, merged in that order)</div>}
-          {several && mine.length === 1 && (
+          {several && draft.repoIds.length === 1 && (
             <label className="field">Repo
-              <select value={draft.repoId} onChange={(e) => setDraft({ ...draft, repoId: Number(e.target.value) })}>
+              <select value={draft.repoIds[0]} onChange={(e) => setDraft({ ...draft, repoIds: [Number(e.target.value)] })}>
                 {p.repos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
               </select>
             </label>
+          )}
+          {draft.repoIds.length > 1 && (
+            <div className="field">Repos <span className="note">(one PR per repo, merged in this order)</span>
+              <div className="repo-picks">
+                {draft.repoIds.map((id) => {
+                  const name = p.repos.find((r) => r.id === id)?.name;
+                  return <span key={id} className="chip-num repo">{name} <button type="button" className="linkish" aria-label={`Take ${name} out of this ticket`} onClick={() => setDraft({ ...draft, repoIds: draft.repoIds.filter((x) => x !== id) })}>×</button></span>;
+                })}
+              </div>
+            </div>
+          )}
+          {several && addable.length > 0 && (
+            <select className="add-repo" value="" aria-label="Add a repo to this ticket" onChange={(e) => e.target.value && setDraft({ ...draft, repoIds: [...draft.repoIds, Number(e.target.value)] })}>
+              <option value="">Add a repo to this ticket…</option>
+              {addable.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
           )}
           <label className="field">What to build
             <textarea rows={8} value={draft.spec} onChange={(e) => setDraft({ ...draft, spec: e.target.value })} />
@@ -88,7 +107,7 @@ export function TicketPanel(p: {
           )}
           <div className="row-actions">
             <button className="primary" disabled={!changed || !draft.title.trim()} onClick={() => p.onSave({
-              title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee, needsDesign: draft.needsDesign, needsNative: draft.needsNative, ...(draft.repoId !== p.repo.id ? { repoId: draft.repoId } : {}),
+              title: draft.title.trim(), spec: draft.spec, assignee: draft.assignee, needsDesign: draft.needsDesign, needsNative: draft.needsNative, ...(draft.repoIds.join(',') !== repoKey ? { repoIds: draft.repoIds } : {}),
               acceptance: draft.acceptance.split('\n').map((x) => x.trim()).filter(Boolean),
             })}>Save</button>
             <button onClick={p.onDelete}>Delete ticket</button>
@@ -159,10 +178,19 @@ export function TicketPanel(p: {
               <textarea rows={2} value={retryNote} onChange={(e) => setRetryNote(e.target.value)} placeholder="e.g. the answer to what blocked them" />
             </label>
           )}
-          {t.status === 'ready_to_merge' && prs.length > 1 && (
-            <div className="note">Reviewed and tested. Merge the PRs on GitHub in this order: {prs.map((x) => `${x.repo.name} #${x.pr}`).join(', then ')}. Then click Check GitHub.</div>
+          {t.status === 'ready_to_merge' && prs.length > 1 && step.now.length > 0 && (
+            <div className="note">
+              {step.left.length < prs.length ? `${prs.length - step.left.length} of ${prs.length} merged. ` : 'Reviewed and tested. '}
+              {step.now.length > 1 ? `Merge merges the PRs in this order: ${step.now.map((x) => `${x.repo.name} #${x.pr}`).join(', then ')}.` : `Merge merges ${step.now[0].repo.name} #${step.now[0].pr}.`}
+              {step.stopsAt && ` It stops before ${step.stopsAt.repo.name} #${step.stopsAt.pr}, whose merge deploys.`}
+            </div>
           )}
           <div className="row-actions">
+            {prs.length > 1 && t.status === 'ready_to_merge' && step.now.length > 0 && (
+              <button className="primary" onClick={p.onMerge} title={step.now[0].repo.mergingDeploys ? `Merging ${step.now[0].repo.name} deploys` : undefined}>
+                {step.now.length > 1 ? `Merge ${step.now.length} PRs` : `Merge ${step.now[0].repo.name}`}{step.now[0].repo.mergingDeploys ? ' and deploy' : ''}
+              </button>
+            )}
             {prs.length < 2 && ((githubRepo && t.status === 'ready_to_merge') || (!githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge} title={p.repo.mergingDeploys ? `Merging ${p.repo.name} deploys` : undefined}>{p.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'}</button>}
             {t.status === 'blocked' && <button className="primary" onClick={() => { p.onRetry(retryNote); setRetryNote(''); }}>Retry</button>}
             {p.session && <button onClick={() => p.onOpenSession(p.session!.id)}>Open session</button>}

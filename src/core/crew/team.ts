@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loadCharacters } from './characters';
-import { GitLock, MergeConflictError, addedDiff, branchStatus, createDetachedWorktree, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo, shareNodeModules } from '../workspace/git';
+import { GitLock, MergeConflictError, addedDiff, addedSinceMerge, branchStatus, createDetachedWorktree, createWorktree, diffSize, fetchBranch, installHooks, mergeBranch, removeWorktree, setupRepo, shareNodeModules } from '../workspace/git';
 import { Playbook, SECTIONS } from '../memory/playbook';
 import { isMobileProject } from '../workspace/native';
 import { covers, ruleFor, type RuleDraft } from '../safety/rules';
@@ -54,7 +54,7 @@ const issueBody = (t: Ticket) =>
 
 const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '') || 'ticket';
 
-type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative' | 'repoId'>>;
+type EditablePatch = Partial<Pick<Ticket, 'title' | 'spec' | 'acceptance' | 'assignee' | 'needsDesign' | 'needsNative' | 'repoId'>> & { /** The repos it changes, in merge order. */ repoIds?: number[] };
 
 /**
  * The team orchestrator: plan runs, approval, the scheduler, worktrees and local merge.
@@ -590,9 +590,16 @@ export class Team extends EventEmitter implements TeamPort {
   }
 
   editTicket(id: number, patch: EditablePatch): Ticket {
-    this.planned(id);
-    const { repoId, ...rest } = patch;
-    if (repoId != null) this.store.setTicketRepo(id, repoId);
+    const was = this.planned(id);
+    const { repoId, repoIds, ...rest } = patch;
+    const ids = repoIds ?? (repoId != null ? [repoId] : null);
+    if (ids) {
+      const now = this.store.setTicketRepos(id, ids);
+      // Its files are named from the repo's folder in one repo, and start with the repo's name across several.
+      const name = (rid: number | null) => this.project(was.projectId).repos.find((r) => r.id === rid)!.name;
+      if (was.parts.length < 2 && now.parts.length > 1) this.store.updateTicket(id, { touches: was.touches?.map((f) => `${name(was.repoId)}/${f}`) });
+      if (was.parts.length > 1 && now.parts.length < 2) this.store.updateTicket(id, { touches: was.touches?.filter((f) => f.startsWith(`${name(now.repoId)}/`)).map((f) => f.slice(name(now.repoId).length + 1)) });
+    }
     const t = this.store.updateTicket(id, rest);
     this.emit('ticket', t);
     return t;
@@ -649,6 +656,12 @@ export class Team extends EventEmitter implements TeamPort {
         if (st.midOperation) throw new Error(said(r, 'finish or abort the rebase or merge in progress first'));
         if (!st.onBranch) throw new Error(said(r, `your work is not on your branch ${t.branch}: check it out (git switch ${t.branch}) and bring your commits onto it`));
         if (st.dirty) throw new Error(said(r, 'commit your work first (uncommitted changes)'));
+        // A repo whose PR already merged is out of the hand-in: nothing more is pushed there.
+        const part = t.parts.find((x) => x.repoId === r.id);
+        if (repos.length > 1 && part?.mergedAt) {
+          if (await addedSinceMerge(r.path, t.id, t.branch!)) throw new Error(said(r, `PR #${part.pr} is already merged, so your new commits there would not ship. Take them out of your branch in ${r.name}/ (keep the change in a repo that is left, if it can live there). If ${r.name} really needs another change, hand in without it and say so in your notes: it needs its own ticket.`));
+          continue;
+        }
         if (st.ahead > 0) changed.push(r);
       }
       if (!changed.length) throw new Error('commit your work first (no commits on your branch)');
