@@ -18,7 +18,7 @@ import type { Store } from '../core/data/store';
 import type { Team } from '../core/crew/team';
 import type { GitState, MeetingKind, NoteKind, RepoDraft, RepoSettings, Safety, Testing } from '../shared/types';
 import { detectKind, findRepos } from '../core/workspace/repos';
-import { copyOf, mergeStep, repoOf, reposOf } from '../shared/repos';
+import { copyOf, mergeStep, repoOf, reposOf, ticketChecks } from '../shared/repos';
 import type { notifications } from './notifications';
 
 export type Handlers = Record<string, (...a: any[]) => unknown>;
@@ -144,6 +144,9 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       const p = store.getProject(t.projectId)!;
       const repo = repoOf(p, t);
       const step = mergeStep(p, t);
+      const ci = ticketChecks(t);
+      // Merging doesn't wait for CI: say so when something is still running.
+      const running = ci?.state === 'pending' ? `\n\n${ci.title} on GitHub. Merging now doesn't wait for them.` : '';
       if (step.prs.length > 1) {
         // A ticket across repos: what this click merges, in order, and where it stops.
         const [first] = step.now;
@@ -154,7 +157,7 @@ export function crewHandlers(ctx: IpcContext): Handlers {
           step.now.length > 1 ? `Merges them on GitHub in this order: ${named.join(', then ')}.` : `Merges ${named[0]} on GitHub (${first.repo.githubRepo}).`,
           step.stopsAt ? `Stops before ${step.stopsAt.repo.name} PR #${step.stopsAt.pr}: merging ${step.stopsAt.repo.name} deploys, so that one waits for your next Merge.` : "Then updates the default branches here and removes the ticket's worktrees.",
           first.repo.mergingDeploys ? `\nMerging ${first.repo.name} deploys.` : '',
-        ].filter(Boolean).join('\n');
+        ].filter(Boolean).join('\n') + running;
         if (!(await confirm(step.now.length > 1 ? `Merge ${step.now.length} PRs of "${t.title}"?` : `Merge ${named[0]} "${t.title}"?`, detail, first.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'))) return false;
         await team.merge(ticketId);
         return true;
@@ -162,7 +165,7 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       const detail = repo.githubRepo
         ? `Merges PR #${t.pr} on GitHub (${repo.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${repo.defaultBranch} here and removes the ticket's worktrees.`
         : `Merges ${t.branch} in ${repo.path}, then removes the ticket's worktree and branch.`;
-      if (!(await confirm(repo.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${repo.defaultBranch}?`, repo.mergingDeploys ? `${detail}\n\nMerging ${repo.name} deploys.` : detail, repo.mergingDeploys ? 'Merge and deploy' : 'Merge'))) return false;
+      if (!(await confirm(repo.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${repo.defaultBranch}?`, (repo.mergingDeploys ? `${detail}\n\nMerging ${repo.name} deploys.` : detail) + running, repo.mergingDeploys ? 'Merge and deploy' : 'Merge'))) return false;
       await team.merge(ticketId);
       return true;
     },

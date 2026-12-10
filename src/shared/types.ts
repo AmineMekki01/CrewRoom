@@ -67,7 +67,7 @@ export interface ConsoleError { errors: string[]; after: string[] }
 export interface ProofLink { name: string; kind: 'image' | 'video'; local: string; url: string | null; /** Identical screenshots folded into this one. */ repeats?: number }
 export interface ScenarioResult { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }
 export interface Verdict {
-  by: string; step: 'review' | 'qa' | 'design'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
+  by: string; step: 'review' | 'qa' | 'design' | 'checks'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
   summary?: string; findings?: Finding[]; questions?: string[];
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
   /** Spec §28: checks the acceptance criteria need that couldn't be run, each with why. */
@@ -95,7 +95,10 @@ export interface Proposal {
 }
 
 /** One repo a ticket changes, with its PR there. */
-export interface TicketPart { repoId: number; pr: number | null; mergedAt: number | null }
+/** One CI check on a PR, as GitHub reports it for the PR's last commit. */
+export interface PrCheck { name: string; state: 'pass' | 'fail' | 'pending'; link: string | null }
+/** checks: null until GitHub was asked about this PR's last commit. */
+export interface TicketPart { repoId: number; pr: number | null; mergedAt: number | null; checks: PrCheck[] | null }
 
 export interface Ticket {
   id: number;

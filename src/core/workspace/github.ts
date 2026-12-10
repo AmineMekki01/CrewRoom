@@ -3,11 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import type { PrCheck } from '../../shared/types';
 
 /** Runs a command and returns stdout; rejects with stderr in the message. */
 export type Exec = (cmd: string, args: string[], cwd: string) => Promise<string>;
 
-export interface PrState { state: 'OPEN' | 'MERGED' | 'CLOSED'; mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' }
+/** head: the PR's last commit. checks: its CI checks (left out when GitHub wasn't asked). */
+export interface PrState { state: 'OPEN' | 'MERGED' | 'CLOSED'; mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'; head?: string; checks?: PrCheck[] }
 
 /** What Crewroom does on GitHub. Only the app pushes and writes there, never the agents. */
 export interface GitHub {
@@ -23,7 +25,25 @@ export interface GitHub {
   editPr(projectPath: string, pr: number, body: string, title?: string): Promise<void>;
   /** A GitHub review (event COMMENT: agents push as the user, who can't approve their own PR) with line comments. */
   review(projectPath: string, repo: string, pr: number, r: { body: string; comments: { path: string; line: number; body: string }[] }): Promise<void>;
+  /** The end of what a failed check printed, from its link ('' when there is none to get: only GitHub Actions jobs have one). */
+  checkLog(projectPath: string, link: string): Promise<string>;
 }
+
+const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE'];
+// Skipped or cancelled says nothing about the change (a newer push cancels the older run).
+const NO_RESULT = ['NEUTRAL', 'SKIPPED', 'STALE', 'CANCELLED'];
+/** GitHub's statusCheckRollup (check runs and commit statuses) as checks that passed, failed or are still running. */
+export function toChecks(rollup: Record<string, string>[] | null | undefined): PrCheck[] {
+  return (rollup ?? []).flatMap((c) => {
+    const result = c.__typename === 'StatusContext' ? c.state : c.status === 'COMPLETED' ? c.conclusion : 'PENDING';
+    if (NO_RESULT.includes(result)) return [];
+    return [{ name: c.name ?? c.context, state: result === 'SUCCESS' ? 'pass' as const : FAILED.includes(result) ? 'fail' as const : 'pending' as const, link: c.detailsUrl || c.targetUrl || null }];
+  });
+}
+const LOG_LINES = 60;
+/** The last lines of `gh run view --log-failed`, without the job, step and time that start each one. */
+export const tidyLog = (out: string): string =>
+  out.replace(/\uFEFF|\x1b\[[\d;]*m/g, '').trimEnd().split('\n').slice(-LOG_LINES).map((l) => l.replace(/^[^\t]*\t[^\t]*\t/, '').replace(/^\S*\d{4}-\d\d-\d\dT[\d:.]+Z /, '')).join('\n').slice(-6000);
 
 const run = promisify(execFile);
 
@@ -64,10 +84,14 @@ export function ghCli(exec: Exec = defaultExec): GitHub {
     createPr: async (p, o) => numberFromUrl(await gh(p, 'pr', 'create', '--head', o.head, '--base', o.base, '--title', o.title, '--body', o.body)),
     comment: async (p, pr, body) => void (await gh(p, 'pr', 'comment', String(pr), '--body', body)),
     prState: async (p, pr) => {
-      const j = JSON.parse(await gh(p, 'pr', 'view', String(pr), '--json', 'state,mergeable'));
-      return { state: j.state, mergeable: j.mergeable };
+      const j = JSON.parse(await gh(p, 'pr', 'view', String(pr), '--json', 'state,mergeable,headRefOid,statusCheckRollup'));
+      return { state: j.state, mergeable: j.mergeable, head: j.headRefOid, checks: toChecks(j.statusCheckRollup) };
     },
     mergePr: async (p, pr) => void (await gh(p, 'pr', 'merge', String(pr), '--merge')),
+    checkLog: async (p, link) => {
+      const m = /\/actions\/runs\/(\d+)(?:\/job\/(\d+))?/.exec(link);
+      return m ? tidyLog(await gh(p, 'run', 'view', ...(m[2] ? ['--job', m[2]] : [m[1]]), '--log-failed')) : '';
+    },
     review: async (p, repo, pr, r) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-review-'));
       const file = path.join(dir, 'review.json');

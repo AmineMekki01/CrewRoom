@@ -15,6 +15,7 @@ function result(t: Ticket): string | null {
   if (!v) return null;
   const summary = v.summary ? `: ${v.summary}` : '';
   if (v.step === 'review') return `${v.ok ? 'review approved' : 'changes needed'}${summary}`;
+  if (v.step === 'checks') return `checks failing on GitHub: ${v.notes}`;
   if (v.step === 'design') return `${v.ok ? 'design approved' : 'design changes needed'}${summary}`;
   const runs = v.results ?? [];
   const score = runs.length ? ` ${runs.filter((r) => r.ok).length}/${runs.length}` : v.scenarios ? ` ${v.scenarios.passed}/${v.scenarios.total}` : '';

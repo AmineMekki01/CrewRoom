@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { isLarge, sizeText } from '../../../shared/review';
 import type { Character, Repo, Session, Ticket, TicketSpend } from '../../../shared/types';
 import { spendBy, spendLine } from '../../../shared/spend';
-import { mergeStep, prsOf, reposOf } from '../../../shared/repos';
+import { checksLabel, mergeStep, prsOf, reposOf } from '../../../shared/repos';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
@@ -121,11 +121,19 @@ export function TicketPanel(p: {
           {githubRepo && (t.issue || t.pr) && (
             <div className="row-actions">
               {t.issue ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${githubRepo}/issues/${t.issue}`)}>Issue #{t.issue}</button> : null}
-              {prs.map((x) => (
-                <button key={x.repo.id} className="linkish" title={x.mergedAt ? 'Merged' : undefined} onClick={() => swarm.openExternal(`https://github.com/${x.repo.githubRepo}/pull/${x.pr}`)}>
-                  {prs.length > 1 ? `${x.repo.name} ` : ''}PR #{x.pr}{x.mergedAt && prs.length > 1 ? ' ✓' : ''}
-                </button>
-              ))}
+              {prs.map((x) => {
+                const url = `https://github.com/${x.repo.githubRepo}/pull/${x.pr}`;
+                // CI on the PR's last commit, as GitHub last said (read every minute and on Check GitHub).
+                const ci = x.mergedAt ? null : checksLabel(t.parts.find((y) => y.repoId === x.repo.id)?.checks);
+                return (
+                  <span key={x.repo.id} className="pr-link">
+                    <button className="linkish" title={x.mergedAt ? 'Merged' : undefined} onClick={() => swarm.openExternal(url)}>
+                      {prs.length > 1 ? `${x.repo.name} ` : ''}PR #{x.pr}{x.mergedAt && prs.length > 1 ? ' ✓' : ''}
+                    </button>
+                    {ci && <button className={`chip-num check ${ci.state}`} title={ci.title} onClick={() => swarm.openExternal(ci.link ?? `${url}/checks`)}>{ci.text}</button>}
+                  </span>
+                );
+              })}
               {t.pr ? <button className="linkish" onClick={p.onCheckGitHub}>Check GitHub</button> : null}
             </div>
           )}
@@ -133,7 +141,7 @@ export function TicketPanel(p: {
             <div className="verdicts">
               {t.verdicts.map((v) => (
                 <div key={v.at} className={`verdict ${v.ok ? 'ok' : 'bad'}`}>
-                  <div className="verdict-head">{{ review: '🔍 Review', design: '🎨 Design check', qa: '🧪 QA' }[v.step]} by {v.by}: {v.ok ? '✅ approved' : '❌ changes needed'}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
+                  <div className="verdict-head">{{ review: '🔍 Review', design: '🎨 Design check', qa: '🧪 QA', checks: '⚙️ Checks' }[v.step]}{v.step === 'checks' ? ' on GitHub' : ` by ${v.by}`}: {v.ok ? '✅ approved' : v.step === 'checks' ? '❌ failing' : '❌ changes needed'}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
                   <VerdictDetail v={v} />
                 </div>
               ))}

@@ -1,4 +1,4 @@
-import type { Project, Repo, Ticket } from './types';
+import type { PrCheck, Project, Repo, Ticket } from './types';
 
 /** The repo a ticket's work happens in. */
 export const repoOf = (p: Pick<Project, 'repos'>, t: Pick<Ticket, 'repoId'>): Repo => p.repos.find((r) => r.id === t.repoId) ?? p.repos[0];
@@ -31,6 +31,19 @@ export const mergeStep = (p: Pick<Project, 'repos'>, t: Pick<Ticket, 'parts' | '
   const stop = left.findIndex((x, i) => i > 0 && x.repo.mergingDeploys);
   return { prs, left, now: stop < 0 ? left : left.slice(0, stop), stopsAt: stop < 0 ? null : left[stop] };
 };
+
+/** A PR's CI checks in a few words, the worst first: failing, then still running, then all passed. Null when it has none. */
+export const checksLabel = (checks: PrCheck[] | null | undefined): { state: PrCheck['state']; text: string; title: string; link: string | null } | null => {
+  if (!checks?.length) return null;
+  const fail = checks.filter((c) => c.state === 'fail');
+  const pending = checks.filter((c) => c.state === 'pending');
+  const names = (cs: PrCheck[]) => cs.map((c) => c.name).join(', ');
+  if (fail.length) return { state: 'fail', text: `✗ ${fail.length} failing`, title: `Failing: ${names(fail)}`, link: fail[0].link };
+  if (pending.length) return { state: 'pending', text: 'checks running', title: `Still running: ${names(pending)}`, link: pending[0].link };
+  return { state: 'pass', text: '✓ checks', title: `Passed: ${names(checks)}`, link: null };
+};
+/** The same for a whole ticket: the checks of every PR of it that isn't merged. */
+export const ticketChecks = (t: Pick<Ticket, 'parts'>) => checksLabel(t.parts.filter((x) => x.pr != null && !x.mergedAt).flatMap((x) => x.checks ?? []));
 
 /** A screenshot proves the change: only for something people open, that Crewroom can start. */
 export const wantsProof = (r: Repo): boolean => r.kind === 'app' && !!r.startCommand;
