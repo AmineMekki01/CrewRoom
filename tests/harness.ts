@@ -20,6 +20,8 @@ export function fakeGitHub(o: { repo?: string | null } = {}) {
   const failing = new Set<string>();
   let n = 10;
   const prStates = new Map<number, PrState>();
+  /** What a failing check printed, by the check's link. */
+  const logs = new Map<string, string>();
   const rec = <T>(method: string, args: unknown[], value: () => T): Promise<T> => {
     calls.push({ method, args });
     if (failing.delete(method)) return Promise.reject(new Error(`${method} failed: HTTP 502`));
@@ -37,8 +39,9 @@ export function fakeGitHub(o: { repo?: string | null } = {}) {
     closePr: (...a) => rec('closePr', a, () => { prStates.set(a[1] as number, { state: 'CLOSED', mergeable: 'UNKNOWN' }); }),
     editPr: (...a) => rec('editPr', a, () => undefined),
     review: (...a) => rec('review', a, () => undefined),
+    checkLog: (...a) => rec('checkLog', a, () => logs.get(a[1] as string) ?? ''),
   };
-  return { gh, calls, failNext: (m: string) => failing.add(m), setPr: (pr: number, s: PrState) => prStates.set(pr, s),
+  return { gh, calls, logs, failNext: (m: string) => failing.add(m), setPr: (pr: number, s: PrState) => prStates.set(pr, s),
     called: (m: string) => calls.filter((c) => c.method === m) };
 }
 

@@ -152,6 +152,8 @@ export const migrations: string[] = [
   `ALTER TABLE ticket_repos ADD COLUMN pr INTEGER;
    ALTER TABLE ticket_repos ADD COLUMN merged_at INTEGER;
    UPDATE ticket_repos SET pr = (SELECT pr FROM tickets WHERE id = ticket_repos.ticket_id);`,
+  // The CI checks of each PR's last commit, as last read from GitHub.
+  'ALTER TABLE ticket_repos ADD COLUMN checks TEXT;',
 ];
 
 export function openDb(file: string): Db {

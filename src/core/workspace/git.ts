@@ -111,6 +111,9 @@ export async function fetchBranch(repo: string, branch: string): Promise<void> {
   await git(repo, ['fetch', '-q', 'origin', branch]);
 }
 
+/** The commit a branch points at. */
+export const tipOf = (repo: string, branch: string): Promise<string> => git(repo, ['rev-parse', branch]);
+
 const mergedRef = (ticketId: number) => `refs/crewroom/merged/${ticketId}`;
 /** Remembers where a ticket's branch was when its PR in this repo merged: a later commit there would never ship. */
 export async function markMerged(repo: string, ticketId: number, branch: string): Promise<void> {

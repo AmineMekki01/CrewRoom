@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Db } from './db';
 import { turnRows, type TurnRow } from '../crew/cost';
-import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Repo, RepoDraft, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, TicketPart, Provider, Meeting, MeetingKind, MeetingMessage } from '../../shared/types';
+import type { Feature, InboxItem, PrCheck, PermissionRule, InboxKind, Message, Project, Proposal, Repo, RepoDraft, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, TicketPart, Provider, Meeting, MeetingKind, MeetingMessage } from '../../shared/types';
 
 type Row = Record<string, any>;
 
@@ -15,8 +15,8 @@ const toRepo = (r: Row): Repo => ({
 const repoColumns = { name: 'name', kind: 'kind', defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing',
   copyFiles: 'copy_files', setupCommand: 'setup_command', checks: 'checks', mergingDeploys: 'merging_deploys', runsWith: 'runs_with', appEnv: 'app_env' } as const;
 /** Tickets with the repo each belongs to. */
-const TICKETS = `SELECT *, (SELECT json_group_array(json_object('repoId', repo_id, 'pr', pr, 'mergedAt', merged_at))
-  FROM (SELECT repo_id, pr, merged_at FROM ticket_repos WHERE ticket_id = tickets.id ORDER BY position, rowid)) AS parts FROM tickets`;
+const TICKETS = `SELECT *, (SELECT json_group_array(json_object('repoId', repo_id, 'pr', pr, 'mergedAt', merged_at, 'checks', json(checks)))
+  FROM (SELECT repo_id, pr, merged_at, checks FROM ticket_repos WHERE ticket_id = tickets.id ORDER BY position, rowid)) AS parts FROM tickets`;
 const toTicket = (r: Row, parts: TicketPart[] = JSON.parse(r.parts)): Ticket => ({
   id: r.id, projectId: r.project_id, repoId: parts[0]?.repoId ?? null, parts, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
@@ -205,7 +205,8 @@ export class Store {
   }
 
   /** A ticket's PR in one of its repos, and when that PR merged. */
-  setPart(ticketId: number, repoId: number, patch: { pr?: number | null; mergedAt?: number | null }): Ticket {
+  setPart(ticketId: number, repoId: number, patch: { pr?: number | null; mergedAt?: number | null; checks?: PrCheck[] | null }): Ticket {
+    if (patch.checks !== undefined) this.db.prepare('UPDATE ticket_repos SET checks = ? WHERE ticket_id = ? AND repo_id = ?').run(patch.checks && JSON.stringify(patch.checks), ticketId, repoId);
     if (patch.pr !== undefined) this.db.prepare('UPDATE ticket_repos SET pr = ? WHERE ticket_id = ? AND repo_id = ?').run(patch.pr, ticketId, repoId);
     if (patch.mergedAt !== undefined) this.db.prepare('UPDATE ticket_repos SET merged_at = ? WHERE ticket_id = ? AND repo_id = ?').run(patch.mergedAt, ticketId, repoId);
     return this.getTicket(ticketId)!;

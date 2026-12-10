@@ -733,6 +733,11 @@ button.cm-tag:hover { color: var(--accent); border-color: var(--accent); }
 .repo-rows .path { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .setting-row.repos .repos-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .chip-num.repo { font-family: inherit; color: var(--text); }
+.chip-num.check { font-family: inherit; cursor: pointer; background: none; }
+.chip-num.check.pass { color: var(--ok); border-color: var(--ok); }
+.chip-num.check.fail { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
+.chip-num.check.pending { color: var(--warn); border-color: var(--warn); }
+.pr-link { display: inline-flex; align-items: center; gap: 6px; }
 .repo-picks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .add-repo { align-self: flex-start; }
 .repo-filter { align-self: flex-start; }

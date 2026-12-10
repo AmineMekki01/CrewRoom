@@ -174,11 +174,11 @@ test('dev and QA run the real app on their own ports from their own folders', as
   }
 });
 
-async function readyTicket(c: Awaited<ReturnType<typeof ghCrew>>) {
-  let t = await c.done();
-  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+async function readyAfter(c: Awaited<ReturnType<typeof ghCrew>>, t: { id: number }) {
+  await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
   return c.team.pipeline.verdict(t.id, qa(c, t), { ok: true, notes: 'ok', scenarios: { passed: 2, total: 2 } });
 }
+const readyTicket = async (c: Awaited<ReturnType<typeof ghCrew>>) => readyAfter(c, await c.done());
 
 test('merge merges the PR and closes out the ticket', async () => {
   const c = await ghCrew();
@@ -1024,3 +1024,71 @@ test("Crewroom's own checks reach the PR and the reviewer", async () => {
   const r = c.sessionOf(t.id, 'reviewer')!;
   expect(JSON.stringify(c.fakeOf(r.id).send.mock.calls)).toContain('Crewroom already ran the project\'s checks on this branch: typecheck and test passed');
 }, 60000);
+
+const RUN = 'https://github.com/me/notes/actions/runs/7/job/9';
+const devSaid = (c: any, t: any) => c.opened.filter((o: any) => o.opts.cwd === t.worktree && o.opts.permissionMode === 'acceptEdits').flatMap((o: any) => o.send.mock.calls.flat()).join('\n');
+
+test('a failing check on the PR sends the ticket back to its dev with the log, instead of starting QA', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  const checks = [{ name: 'test', state: 'fail' as const, link: RUN }, { name: 'lint', state: 'pass' as const, link: null }];
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', checks });
+  c.github.logs.set(RUN, 'AssertionError: expected 2 to be 3');
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  expect(t).toMatchObject({ status: 'changes_needed', round: 2, failures: 1 });
+  expect(c.sessionOf(t.id, 'qa')).toBeUndefined();
+  expect(t.verdicts.at(-1)).toMatchObject({ by: 'CI', step: 'checks', ok: false, notes: expect.stringContaining('test') });
+  expect(t.parts[0].checks).toEqual(checks);
+  const said = devSaid(c, t);
+  expect(said).toContain(`The check "test" is failing on PR #${t.pr}`);
+  expect(said).toContain('AssertionError: expected 2 to be 3');
+  expect(said).toMatch(/call update_ticket with blocked/);
+  expect(said).not.toContain('lint');
+
+  // The fix is a new commit: what GitHub said about the old one is forgotten.
+  fs.writeFileSync(path.join(t.worktree!, 'fix.txt'), 'fix');
+  git(t.worktree!, ['add', '-A']);
+  git(t.worktree!, ['commit', '-qm', 'fix the test']);
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE' });
+  await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Fixed the test.', howTested: 'Ran it.' });
+  expect(c.store.getTicket(t.id)).toMatchObject({ status: 'in_review', parts: [expect.objectContaining({ checks: null })] });
+});
+
+test('checks still running do not hold a ticket: it is ready and says so. One that then fails sends it back', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', checks: [{ name: 'test', state: 'pending', link: RUN }, { name: 'lint', state: 'pass', link: null }] });
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  t = await c.team.pipeline.verdict(t.id, qa(c, t), { ok: true, notes: 'ok', scenarios: { passed: 2, total: 2 } });
+  expect(t.status).toBe('ready_to_merge');
+  expect(c.team.inbox(c.projectId).find((i) => i.kind === 'review')!.text).toContain('⏳ checks still running: test');
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', checks: [{ name: 'test', state: 'fail', link: RUN }, { name: 'lint', state: 'pass', link: null }] });
+  await c.team.pipeline.poll();
+  expect(c.store.getTicket(t.id)).toMatchObject({ status: 'changes_needed', round: 2 });
+  expect(c.team.inbox(c.projectId).filter((i) => i.kind === 'review')).toEqual([]);
+  await c.team.pipeline.poll(); // sent back once, not on every check
+  expect(c.store.getTicket(t.id)).toMatchObject({ round: 2, failures: 1 });
+});
+
+test('passing checks are named on the ready card, and Merge refuses once one fails', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', checks: [{ name: 'test', state: 'pass', link: RUN }] });
+  t = await readyAfter(c, t);
+  expect(c.team.inbox(c.projectId).find((i) => i.kind === 'review')!.text).toContain('checks ✅');
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', checks: [{ name: 'test', state: 'fail', link: RUN }] });
+  await expect(c.team.merge(t.id)).rejects.toThrow(new RegExp(`The check "test" is failing on PR #${t.pr}, so it went back to Amine`));
+  expect(c.github.called('mergePr')).toEqual([]);
+  expect(c.store.getTicket(t.id)!.status).toBe('changes_needed');
+});
+
+test('a failed check GitHub still shows for an older commit is not held against the new one', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', head: 'an-older-commit', checks: [{ name: 'test', state: 'fail', link: RUN }] });
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  expect(t.status).toBe('in_qa');
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', head: git(t.worktree!, ['rev-parse', 'HEAD']), checks: [{ name: 'test', state: 'fail', link: RUN }] });
+  t = await c.team.pipeline.verdict(t.id, qa(c, t), { ok: true, notes: 'ok', scenarios: { passed: 2, total: 2 } });
+  expect(t.status).toBe('changes_needed');
+});

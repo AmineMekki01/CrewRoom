@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { branchStatus, createDetachedWorktree, fetchBranch, forgetMerged, markMerged, shareNodeModules, pullFastForward, removeWorktree } from '../workspace/git';
+import { branchStatus, createDetachedWorktree, fetchBranch, forgetMerged, markMerged, shareNodeModules, pullFastForward, removeWorktree, tipOf } from '../workspace/git';
 import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from '../workspace/evidence';
 import type { Team } from './team';
 import { LARGE_CHANGE, packagesNote, sizeText } from '../../shared/review';
-import type { ConsoleError, CriterionCheck, Handin, Project, Repo, ScenarioResult, Ticket, Verdict } from '../../shared/types';
+import type { ConsoleError, PrCheck, CriterionCheck, Handin, Project, Repo, ScenarioResult, Ticket, Verdict } from '../../shared/types';
 import { appRepoOf, copyOf, mergeStep, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
 
 export const FAILURE_LIMIT = 3;
@@ -129,7 +129,7 @@ export class Pipeline {
         return open ? t.pr! : team.github.createPr(repo.path, { head: t.branch!, base: repo.defaultBranch!, title: t.title, body });
       });
       team.store.updateTicket(t.id, { status: 'in_review', notes: done.what, pr });
-      t = team.store.setPart(t.id, repo.id, { pr });
+      t = team.store.setPart(t.id, repo.id, { pr, checks: null }); // a new commit: its checks start over
     } catch (e) {
       team.blockTicket(t.id, `Couldn't push or open the PR: ${(e as Error).message}`);
       return team.store.getTicket(t.id)!;
@@ -179,7 +179,7 @@ export class Pipeline {
           const reused = had != null && (await team.github.prState(repo.path, had)).state === 'OPEN';
           const pr = reused ? had! : await team.github.createPr(repo.path, { head: t.branch!, base: repo.defaultBranch!, title: title(i), body: body(repo) });
           set.push({ repo, pr, reused });
-          team.store.setPart(t.id, repo.id, { pr });
+          team.store.setPart(t.id, repo.id, { pr, checks: null }); // a new commit: its checks start over
         }
         // Every PR has its number now: each one's text names the others, and a PR from an earlier round gets this round's text.
         for (const [i, x] of set.entries()) {
@@ -334,6 +334,8 @@ export class Pipeline {
     const t = team.store.getTicket(ticketId)!;
     if (t.status !== 'ready_to_merge' || !t.pr) throw new Error('Only tickets that passed review and QA can be merged here.');
     const p = team.store.getProject(t.projectId)!;
+    const broken = await this.checksFailed(t, p);
+    if (broken) throw new Error(`${broken}, so it went back to ${t.assignee}. It comes back through review and QA.`);
     const step = mergeStep(p, t);
     const name = prName(step.prs.length > 1);
     // What is already in, said with an error that comes after part of the set merged.
@@ -410,17 +412,60 @@ export class Pipeline {
         const prs = t.status === 'merged' ? [] : prsOf(p, t).filter((x) => x.repo.githubRepo);
         if (!prs.length) continue;
         let closed: (typeof prs)[number] | null = null;
+        let failing = false;
         for (const x of prs) {
           if (x.mergedAt) continue;
           const state = await team.github.prState(x.repo.path, x.pr).catch(() => null);
+          if (state?.state === 'OPEN' && state.checks) failing ||= this.keepChecks(t, x.repo, state.checks).some((c) => c.state === 'fail');
           if (state?.state === 'MERGED') {
             await this.partMerged(t, x);
           } else if (state?.state === 'CLOSED') closed ??= x;
         }
         if (prs.every((x) => x.mergedAt)) await this.closeOut(t.id).catch((e) => console.error(`close-out of #${t.id} failed:`, e));
         else if (closed && t.status !== 'blocked') team.blockTicket(t.id, `PR #${closed.pr}${prs.length > 1 ? ` (${closed.repo.name})` : ''} was closed without merging.`);
+        // A check that fails once the ticket is waiting for the user's Merge sends it back; earlier, the next step looks.
+        else if (failing && t.status === 'ready_to_merge') await this.checksFailed(t, p).catch((e) => console.error(`checks of #${t.id} failed:`, e));
       }
     }
+  }
+
+  /** Keeps what GitHub says of a PR's checks on the ticket, for the board and the ticket panel. */
+  private keepChecks(t: Ticket, repo: Repo, checks: PrCheck[]): PrCheck[] {
+    const had = t.parts.find((x) => x.repoId === repo.id)?.checks;
+    if (JSON.stringify(had) !== JSON.stringify(checks)) this.team.emit('ticket', this.team.store.setPart(t.id, repo.id, { checks }));
+    return checks;
+  }
+
+  /**
+   * CI: a check failing on the last commit of one of the ticket's PRs sends the ticket back to its dev, with the end of
+   * the check's log (the dev can't reach GitHub). Returns what failed in a sentence, or null when nothing did.
+   */
+  private async checksFailed(t: Ticket, p: Project): Promise<string | null> {
+    const { team } = this;
+    const failing: { repo: Repo; pr: number; check: PrCheck }[] = [];
+    for (const x of mergeStep(p, t).left) {
+      if (!x.repo.githubRepo) continue;
+      const state = await team.github.prState(x.repo.path, x.pr).catch(() => null);
+      if (state?.state !== 'OPEN' || !state.checks) continue;
+      this.keepChecks(t, x.repo, state.checks);
+      // Until GitHub has seen the last push, what it shows is about an older commit.
+      if (state.head && t.branch && state.head !== await tipOf(x.repo.path, t.branch).catch(() => state.head)) continue;
+      failing.push(...state.checks.filter((c) => c.state === 'fail').map((check) => ({ ...x, check })));
+    }
+    if (!failing.length) return null;
+    const name = prName(prsOf(p, t).length > 1);
+    const what = failing.length > 1 ? `Checks are failing: ${failing.map((f) => `"${f.check.name}" on ${name(f)}`).join(', ')}` : `The check "${failing[0].check.name}" is failing on ${name(failing[0])}`;
+    const told: string[] = [];
+    for (const f of failing) {
+      const log = f.check.link ? await team.github.checkLog(f.repo.path, f.check.link).catch(() => '') : '';
+      told.push(`The check "${f.check.name}" is failing on ${name(f)}.` + (log ? ` The end of its log:\n${log}` : ' Its log could not be read from here: go by its name, and run the same thing in your folder.'));
+    }
+    const now = team.store.getTicket(t.id)!;
+    const updated = team.store.updateTicket(t.id, { verdicts: [...now.verdicts, { by: 'CI', step: 'checks', ok: false, notes: what, at: Date.now() }] });
+    team.resolveTicketItems(t.id);
+    this.fail(updated, 'CI', 'checks', `${what}.`, `${told.join('\n\n')}\n\nFix what your change broke, commit, then call update_ticket with in_review. ` +
+      "If a check fails for a reason your change can't fix (it fails without your change too, or it needs something you don't have), call update_ticket with blocked and say which check and why.");
+    return what;
   }
 
   /** The PR merged: record it first, then clean up (best effort), update the local branch and start what waited. */
@@ -516,6 +561,7 @@ export class Pipeline {
   /** Spec §27: after the code review, work users see goes to its designer (when there is one), then QA. */
   private async afterReview(t: Ticket, p: Project): Promise<Ticket> {
     const { team } = this;
+    if (await this.checksFailed(t, p)) return team.store.getTicket(t.id)!;
     const designer = t.needsDesign ? team.designerFor(t) : null;
     if (!designer) return this.startQa(t, p);
     const updated = team.store.updateTicket(t.id, { status: 'in_design_check', designer });
@@ -547,6 +593,7 @@ export class Pipeline {
 
   private async startQa(t: Ticket, p: Project): Promise<Ticket> {
     const { team } = this;
+    if (await this.checksFailed(t, p)) return team.store.getTicket(t.id)!;
     // A library or a config repo has nothing to run: the review and Crewroom's checks are its test.
     if (!needsQa(appRepoOf(p, t))) return this.ready(t, p);
     if (!t.qa) {
@@ -582,8 +629,9 @@ export class Pipeline {
     return !!dev && !!rev && dev.provider === rev.provider && (dev.model ?? '') === (rev.model ?? '');
   }
 
-  private ready(t: Ticket, p: Project): Ticket {
+  private async ready(t: Ticket, p: Project): Promise<Ticket> {
     const { team } = this;
+    if (await this.checksFailed(t, p)) return team.store.getTicket(t.id)!;
     const updated = team.store.updateTicket(t.id, { status: 'ready_to_merge' });
     team.emit('ticket', updated);
     team.resolveTicketItems(t.id);
@@ -611,6 +659,11 @@ export class Pipeline {
       parts.push(`⚠ the app logged errors during QA: ${first.errors[0]}${first.after.length ? ` (right after: ${first.after.at(-1)})` : ''}${errs.length > 1 ? ` and ${errs.length - 1} more (on the PR)` : ''}`);
     }
     const { prs, left, stopsAt } = mergeStep(p, updated);
+    // CI on the PRs: a failing check never gets here (it went back to the dev), a running one is said.
+    const checks = left.flatMap((x) => updated.parts.find((y) => y.repoId === x.repo.id)?.checks ?? []);
+    const running = checks.filter((c) => c.state === 'pending');
+    if (running.length) parts.push(`⏳ checks still running: ${running.map((c) => c.name).join(', ')}`);
+    else if (checks.length) parts.push('checks ✅');
     if (left.length > 1) parts.push(`Merge merges them in this order: ${left.map((x) => x.repo.name).join(', then ')}${stopsAt ? `. It stops before ${stopsAt.repo.name}, whose merge deploys` : ''}`);
     else if (prs.length > 1 && left.length) parts.push(`${prs.length - 1} of ${prs.length} merged: Merge merges ${left[0].repo.name}`);
     const dev = team.store.sessionForTicket(t.id);
@@ -619,8 +672,8 @@ export class Pipeline {
     return updated;
   }
 
-  private fail(t: Ticket, by: string, step: 'review' | 'qa' | 'design', notes: string): Ticket {
-    const label = { review: 'Review', qa: 'QA', design: 'Design check' }[step];
+  private fail(t: Ticket, by: string, step: Verdict['step'], notes: string, forDev?: string): Ticket {
+    const label = { review: 'Review', qa: 'QA', design: 'Design check', checks: 'Checks' }[step];
     const { team } = this;
     const failures = t.failures + 1;
     team.store.updateTicket(t.id, { failures });
@@ -629,13 +682,13 @@ export class Pipeline {
       return team.store.getTicket(t.id)!;
     }
     // A new round: the dev runs the app and takes proof again.
-    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `${label} by ${by}: ${notes}`, round: t.round + 1 });
+    const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: step === 'checks' ? notes : `${label} by ${by}: ${notes}`, round: t.round + 1 });
     team.emit('ticket', updated);
     const dev = team.store.sessionForTicket(t.id);
     if (dev) {
       team.mgr.close(dev.id); // reopens for the new round, so its browser saves proof to the new round's folder
-      team.mgr.deliver(dev.id, by, `${label} by ${by} asked for changes: ${notes}. ` +
-        'Fix them, commit, then call update_ticket with in_review.', { wake: true });
+      team.mgr.deliver(dev.id, by, forDev ?? (`${label} by ${by} asked for changes: ${notes}. ` +
+        'Fix them, commit, then call update_ticket with in_review.'), { wake: true });
     }
     return updated;
   }
