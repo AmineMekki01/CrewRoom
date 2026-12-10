@@ -25,7 +25,17 @@ async function across(o: { repo?: string; designer?: boolean } = {}) {
   const fakeOf = (role: string) => c.opened.filter((x) => x.opts.cwd === sessionOf(role).cwd).at(-1)!;
   const from = (role: 'reviewer' | 'qa') => ({ sessionId: sessionOf(role).id, character: sessionOf(role).character, role });
   const copy = (kind: 'review' | 'qa') => path.join(c.home, 'worktrees', String(c.acmeId), `${t0.id}-${kind}`);
-  return { ...c, ticket, dir, commit, handIn, sessionOf, fakeOf, from, copy };
+  /** Both repos changed, handed in, reviewed and tested: ready to merge. */
+  const ready = async () => {
+    commit('api'); commit('web');
+    await handIn();
+    await c.team.pipeline.verdict(t0.id, from('reviewer'), { summary: 'Both sides agree.', findings: [] });
+    await c.team.pipeline.verdict(t0.id, from('qa'), { summary: 'Works end to end.', results: [{ name: 'the page shows the field', ok: true }] });
+    expect(ticket().status).toBe('ready_to_merge');
+    return ticket().parts.map((x) => x.pr!);
+  };
+  const merged = () => c.github.called('mergePr').map((x) => [x.args[0], x.args[1]]);
+  return { ...c, ticket, dir, commit, handIn, sessionOf, fakeOf, from, copy, ready, merged };
 }
 
 test('a ticket can name several repos: they are kept in the order given, which is the merge order', async () => {
@@ -186,8 +196,101 @@ test('review and QA approve a ticket across repos: QA has a copy of each repo, a
   expect(s.ticket().status).toBe('ready_to_merge');
   const item = s.team.inbox(s.acmeId).find((i) => i.kind === 'review')!;
   expect(item.text).toContain(`api PR #${apiPr} and web PR #${webPr} "Ticket x" ready: built by Amine · reviewed by Lea ✅ · QA by Kai ✅ (1/1 scenarios)`);
-  expect(item.text).toContain('merge them on GitHub in this order: api, then web');
-  await expect(s.team.pipeline.merge(s.ticket().id)).rejects.toThrow(new RegExp(`merge its PRs on GitHub in this order: api #${apiPr}, then web #${webPr}`));
+  expect(item.text).toContain('Merge merges them in this order: api, then web');
+});
+
+test("Merge merges a ticket's PRs in order, then closes the ticket out", async () => {
+  const s = await across();
+  const [apiPr, webPr] = await s.ready();
+  const folder = s.ticket().worktree!;
+  await s.team.merge(s.ticket().id);
+  expect(s.merged()).toEqual([[s.apiDir, apiPr], [s.webDir, webPr]]);
+  expect(s.ticket().status).toBe('merged');
+  expect(s.ticket().parts.every((x) => x.mergedAt != null)).toBe(true);
+  expect(fs.existsSync(folder)).toBe(false);
+});
+
+test('Merge stops before a repo whose merge deploys, and the next Merge goes on from there', async () => {
+  const s = await across();
+  s.store.updateRepo(s.web.id, { mergingDeploys: true });
+  const [apiPr, webPr] = await s.ready();
+  expect(s.team.inbox(s.acmeId).find((i) => i.kind === 'review')!.text).toContain('Merge merges them in this order: api, then web. It stops before web, whose merge deploys');
+  const t = await s.team.merge(s.ticket().id);
+  expect(s.merged()).toEqual([[s.apiDir, apiPr]]);
+  expect(t.status).toBe('ready_to_merge');
+  expect(t.parts.map((x) => x.mergedAt != null)).toEqual([true, false]);
+  expect(fs.existsSync(t.worktree!)).toBe(true);
+  await s.team.merge(t.id);
+  expect(s.merged()).toEqual([[s.apiDir, apiPr], [s.webDir, webPr]]);
+  expect(s.ticket().status).toBe('merged');
+});
+
+test('a deploy the user confirmed is not asked about twice: Merge goes through the first repo even when it deploys', async () => {
+  const s = await across();
+  s.store.updateRepo(s.api.id, { mergingDeploys: true });
+  await s.ready();
+  await s.team.merge(s.ticket().id);
+  expect(s.merged().map((x) => x[0])).toEqual([s.apiDir, s.webDir]);
+  expect(s.ticket().status).toBe('merged');
+});
+
+test('a PR GitHub refuses to merge leaves the ticket where it is, with what already merged kept', async () => {
+  const s = await across();
+  const [apiPr, webPr] = await s.ready();
+  const real = s.github.gh.mergePr;
+  s.github.gh.mergePr = async (dir, pr) => { if (pr === webPr) throw new Error('required status check is failing'); return real(dir, pr); };
+  await expect(s.team.merge(s.ticket().id)).rejects.toThrow(new RegExp(`GitHub couldn't merge web PR #${webPr}: required status check is failing\\. api PR #${apiPr} is merged`));
+  expect(s.ticket().status).toBe('ready_to_merge');
+  expect(s.ticket().parts.map((x) => x.mergedAt != null)).toEqual([true, false]);
+  s.github.gh.mergePr = real;
+  await s.team.merge(s.ticket().id);
+  expect(s.ticket().status).toBe('merged');
+});
+
+test('a conflict after the first repo merged sends back only the repo that is left; its fix is reviewed and posted on that PR alone', async () => {
+  const s = await across();
+  const [apiPr, webPr] = await s.ready();
+  s.github.setPr(webPr, { state: 'OPEN', mergeable: 'CONFLICTING' });
+  await expect(s.team.merge(s.ticket().id)).rejects.toThrow(new RegExp(`web PR #${webPr} conflicts with main, so it went back to Amine to rebase.*api PR #${apiPr} is merged`, 's'));
+  expect(s.merged()).toEqual([[s.apiDir, apiPr]]);
+  expect(s.ticket()).toMatchObject({ status: 'changes_needed', round: 2 });
+  expect(s.ticket().parts.map((x) => x.mergedAt != null)).toEqual([true, false]);
+  const told = s.fakeOf('dev').send.mock.calls.at(-1)![0] as string;
+  expect(told).toContain(`web PR #${webPr} now conflicts`);
+  expect(told).toContain('in web/');
+  expect(told).toContain(`api PR #${apiPr} is already merged: change nothing in api/`);
+
+  // A commit in the merged repo would never ship: the hand-in says so instead of dropping it.
+  s.commit('api', 'late.txt');
+  await expect(s.handIn()).rejects.toThrow(new RegExp(`api: PR #${apiPr} is already merged, so your new commits there would not ship`));
+  git(s.dir('api'), ['reset', '-q', '--hard', 'HEAD~1']);
+
+  const before = { push: s.github.called('pushBranch').length, create: s.github.called('createPr').length, comment: s.github.called('comment').length, review: s.github.called('review').length };
+  s.commit('web', 'rebased.txt');
+  await s.handIn();
+  expect(s.github.called('pushBranch').slice(before.push).map((x) => x.args[0])).toEqual([s.webDir]);
+  expect(s.github.called('createPr').length).toBe(before.create);
+  expect(s.ticket()).toMatchObject({ status: 'in_review' });
+  expect(s.ticket().parts.map((x) => x.pr)).toEqual([apiPr, webPr]);
+  expect(s.fakeOf('reviewer').send.mock.calls[0][0]).toContain(`Review web PR #${webPr} for ticket #${s.ticket().id}`);
+  expect(s.fakeOf('reviewer').opts.systemPromptAppend).toContain('api is already merged: only web is left to check');
+  await s.team.pipeline.verdict(s.ticket().id, s.from('reviewer'), { summary: 'Rebased cleanly.', findings: [] });
+  const posted = [...s.github.called('review').slice(before.review), ...s.github.called('comment').slice(before.comment)].map((x) => x.args[0]);
+  expect(posted.length).toBeGreaterThan(0);
+  expect(new Set(posted)).toEqual(new Set([s.webDir]));
+});
+
+test("a planned ticket's repos can be changed: add a repo, and the order given is the merge order", async () => {
+  const c = await acme({ browser: null });
+  const [t] = c.team.proposePlan(c.acmeId, 0, [c.draft('x', 'web')]);
+  c.store.updateTicket(t.id, { touches: ['App.js'] });
+  expect(c.team.editTicket(t.id, { repoIds: [c.api.id, c.web.id] }).parts.map((x) => x.repoId)).toEqual([c.api.id, c.web.id]);
+  expect(c.store.getTicket(t.id)!.touches).toEqual(['web/App.js']); // its files are named from the folder above the repos now
+  expect(c.team.editTicket(t.id, { repoIds: [c.web.id] }).parts.map((x) => x.repoId)).toEqual([c.web.id]);
+  expect(c.store.getTicket(t.id)!.touches).toEqual(['App.js']);
+  expect(() => c.team.editTicket(t.id, { repoIds: [] })).toThrow(/at least one repo/);
+  c.store.updateRepo(c.api.id, { githubRepo: null });
+  expect(() => c.team.editTicket(t.id, { repoIds: [c.api.id, c.web.id] })).toThrow(/a ticket across several repos opens one PR per repo, and api has no GitHub remote/);
 });
 
 test("the design check of a ticket across repos reads the dev's folder and goes on every PR, then QA starts", async () => {

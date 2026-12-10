@@ -175,7 +175,7 @@ export function Board(p: {
                       {several && reposOf(p.project, t).map((r, i, all) => <span key={r.id} className="chip-num repo" title={all.length > 1 ? `Changes ${all.map((x) => x.name).join(', then ')}: one PR per repo, merged in that order` : `In the ${r.name} repo`}>{r.name}</span>)}
                       {s && t.status === 'in_progress' && <span className={`dot ${s.status}`} title={s.status} />}
                       {t.issue ? <span className="chip-num">#{t.issue}</span> : null}
-                      {t.pr ? <span className="chip-num">{prsOf(p.project, t).length > 1 ? `${prsOf(p.project, t).length} PRs` : `PR ${t.pr}`}</span> : null}
+                      {t.pr ? <span className="chip-num">{prsOf(p.project, t).length > 1 ? (prsOf(p.project, t).some((x) => x.mergedAt) && t.status !== 'merged' ? `${prsOf(p.project, t).filter((x) => x.mergedAt).length} of ${prsOf(p.project, t).length} merged` : `${prsOf(p.project, t).length} PRs`) : `PR ${t.pr}`}</span> : null}
                       {labelFor(t.status, github) && <span className={`tag ${t.status}`}>{labelFor(t.status, github)}</span>}
                       {t.needsDesign && (t.status === 'planned' || t.status === 'approved') && <span className="tag in_design" title="Needs design: the designer writes a brief first and checks the result">Design</span>}
                       {t.needsNative && repoOf(p.project, t).testing !== 'web' && t.status !== 'merged' && <span className="tag" title="QA also checks it on a phone">Phone</span>}

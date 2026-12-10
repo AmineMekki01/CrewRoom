@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { branchStatus, createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from '../workspace/git';
+import { branchStatus, createDetachedWorktree, fetchBranch, forgetMerged, markMerged, shareNodeModules, pullFastForward, removeWorktree } from '../workspace/git';
 import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from '../workspace/evidence';
 import type { Team } from './team';
 import { LARGE_CHANGE, packagesNote, sizeText } from '../../shared/review';
 import type { ConsoleError, CriterionCheck, Handin, Project, Repo, ScenarioResult, Ticket, Verdict } from '../../shared/types';
-import { appRepoOf, copyOf, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
+import { appRepoOf, copyOf, mergeStep, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -92,10 +92,13 @@ export const prLabel = (p: Project, t: Ticket): string => {
   const prs = prsOf(p, t);
   return t.parts.length > 1 && prs.length ? and(prs.map((x) => `${x.repo.name} PR #${x.pr}`)) : `PR #${t.pr}`;
 };
-/** The same, for the agent asked to look at them: several PRs are one change. */
+/** One PR in a sentence: "PR #7", or "web PR #13" where the ticket has several. */
+const prName = (several: boolean) => (x: { repo: Repo; pr: number }) => `${several ? `${x.repo.name} ` : ''}PR #${x.pr}`;
+/** The PRs still to look at, for the agent asked to: several are one change, and one that merged is out of it. */
 const prsToCheck = (p: Project, t: Ticket): string => {
-  const n = prsOf(p, t).length;
-  return prLabel(p, t) + (t.parts.length > 1 && n > 1 ? ` (one change across ${n} repos)` : '');
+  const { prs, left } = mergeStep(p, t);
+  if (!left.length || left.length === prs.length) return prLabel(p, t) + (t.parts.length > 1 && prs.length > 1 ? ` (one change across ${prs.length} repos)` : '');
+  return and(left.map(prName(true))) + (left.length > 1 ? ` (one change across ${left.length} repos)` : '');
 };
 export const scratchDir = (home: string, t: Ticket, suffix = '') => path.join(home, 'tmp', String(t.projectId), `${t.id}${suffix}`);
 
@@ -147,9 +150,11 @@ export class Pipeline {
     const app = appRepoOf(p, t);
     await shortenVideos(evidenceDir(this.o.home, t, 'dev'));
     try {
+      // A repo whose PR already merged keeps its place in the set, and nothing more is pushed there.
+      const merged = (r: Repo) => t.parts.find((x) => x.repoId === r.id && x.mergedAt)?.pr ?? null;
       const changed: Repo[] = [];
-      for (const r of repos) if ((await branchStatus(copyOf(t, t.worktree!, r), r.defaultBranch!, t.branch!)).ahead > 0) changed.push(r);
-      const set: { repo: Repo; pr: number; reused: boolean }[] = [];
+      for (const r of repos) if (merged(r) != null || (await branchStatus(copyOf(t, t.worktree!, r), r.defaultBranch!, t.branch!)).ahead > 0) changed.push(r);
+      const set: { repo: Repo; pr: number; reused: boolean; merged?: boolean }[] = [];
       await team.lock(p.id).run(async () => {
         // Proof is published once, where the app is; the other PRs point to it.
         const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: app.path, repo: app.githubRepo!, ticketId: t.id,
@@ -166,6 +171,8 @@ export class Pipeline {
           });
         };
         for (const [i, repo] of changed.entries()) {
+          const was = merged(repo);
+          if (was != null) { set.push({ repo, pr: was, reused: false, merged: true }); continue; }
           await team.github.pushBranch(repo.path, t.branch!);
           // A PR closed on GitHub is replaced by a new one, as for a ticket in one repo.
           const had = t.parts.find((x) => x.repoId === repo.id)?.pr ?? null;
@@ -176,7 +183,7 @@ export class Pipeline {
         }
         // Every PR has its number now: each one's text names the others, and a PR from an earlier round gets this round's text.
         for (const [i, x] of set.entries()) {
-          if (set.length > 1 || x.reused) await team.github.editPr(x.repo.path, x.pr, body(x.repo), title(i)).catch((e) => console.error('PR body update failed:', e));
+          if (!x.merged && (set.length > 1 || x.reused)) await team.github.editPr(x.repo.path, x.pr, body(x.repo), title(i)).catch((e) => console.error('PR body update failed:', e));
         }
       });
       const left = repos.filter((r) => !changed.includes(r));
@@ -291,9 +298,9 @@ export class Pipeline {
     return next;
   }
 
-  /** Posts on the ticket's PR, or on each PR of a ticket across repos. A failure becomes an alert: the verdict still counts. */
+  /** Posts on the ticket's PR, or on each PR of a ticket across repos that isn't merged yet. A failure becomes an alert: the verdict still counts. */
   private async post(p: Project, t: Ticket, what: string, send: (x: { repo: Repo; pr: number }) => Promise<unknown>): Promise<void> {
-    for (const x of prsOf(p, t)) {
+    for (const x of mergeStep(p, t).left) {
       await send(x).catch((e) => this.team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id,
         text: `Couldn't post ${what} on ${t.parts.length > 1 ? `${x.repo.name} ` : ''}PR #${x.pr}: ${(e as Error).message}` }));
     }
@@ -318,42 +325,70 @@ export class Pipeline {
     return this.ready(updated, p);
   }
 
-  /** The user's Merge: merge the PR on GitHub, then close out. A conflict sends the ticket back to its dev. */
+  /**
+   * The user's Merge: merge the ticket's PRs on GitHub in order, then close out. It stops before a later repo whose
+   * merge deploys (the next Merge goes on from there). A conflict sends the ticket back to its dev.
+   */
   async merge(ticketId: number): Promise<Ticket> {
     const { team } = this;
     const t = team.store.getTicket(ticketId)!;
     if (t.status !== 'ready_to_merge' || !t.pr) throw new Error('Only tickets that passed review and QA can be merged here.');
     const p = team.store.getProject(t.projectId)!;
-    // ponytail: merging a set in order from here is the next part; until then the user merges on GitHub and the poll closes it out.
-    if (t.parts.length > 1) throw new Error(`Merging a ticket across repos from here isn't built yet: merge its PRs on GitHub in this order: ${prsOf(p, t).map((x) => `${x.repo.name} #${x.pr}`).join(', then ')}. Then click Check GitHub.`);
-    const repo = repoOf(p, t);
-    const state = await team.github.prState(repo.path, t.pr);
-    if (state.state === 'MERGED') return this.closeOut(t.id);
-    if (state.state === 'CLOSED') throw new Error(`PR #${t.pr} is closed on GitHub. Reopen it there, or abandon the ticket.`);
-    if (state.mergeable === 'CONFLICTING') {
-      const updated = team.store.updateTicket(t.id, { status: 'changes_needed', notes: `PR #${t.pr} conflicts with ${repo.defaultBranch}.`, round: t.round + 1 });
-      team.emit('ticket', updated);
-      team.resolveTicketItems(t.id);
-      // The dev can't reach GitHub from its sandbox: fetch what GitHub has, so origin/<base> is current whatever the
-      // project folder has checked out.
-      const base = repo.defaultBranch!;
-      await team.lock(p.id).run(() => fetchBranch(repo.path, base)).catch((e) =>
-        team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't fetch ${base} from GitHub for #${t.id}'s rebase: ${(e as Error).message}` }));
-      const dev = team.store.sessionForTicket(t.id);
-      if (dev) {
-        team.mgr.close(dev.id);
-        team.mgr.deliver(dev.id, 'Crewroom', `${base} changed on GitHub and PR #${t.pr} now conflicts with it. ` +
-          `Rebase your branch onto it (git rebase origin/${base}), resolve the conflicts keeping both changes working, ` +
-          'run your checks again, commit, then call update_ticket with in_review.', { wake: true });
+    const step = mergeStep(p, t);
+    const name = prName(step.prs.length > 1);
+    // What is already in, said with an error that comes after part of the set merged.
+    const done = () => {
+      const merged = prsOf(p, team.store.getTicket(t.id)!).filter((x) => x.mergedAt);
+      return merged.length && step.prs.length > 1 ? ` ${and(merged.map(name))} ${merged.length > 1 ? 'are' : 'is'} merged.` : '';
+    };
+    for (const x of step.now) {
+      const state = await team.github.prState(x.repo.path, x.pr);
+      if (state.state === 'CLOSED') throw new Error(`${name(x)} is closed on GitHub. Reopen it there, or abandon the ticket.${done()}`);
+      if (state.state !== 'MERGED') {
+        if (state.mergeable === 'CONFLICTING') {
+          await this.conflicted(t, p, x);
+          throw new Error(`${name(x)} conflicts with ${x.repo.defaultBranch}, so it went back to ${t.assignee} to rebase. It comes back through review and QA.${done()}`);
+        }
+        try {
+          await team.github.mergePr(x.repo.path, x.pr);
+        } catch (e) {
+          const said = done();
+          throw new Error(`GitHub couldn't merge ${name(x)}: ${(e as Error).message}${said && `.${said}`}`);
+        }
       }
-      throw new Error(`PR #${t.pr} conflicts with ${repo.defaultBranch}, so it went back to ${t.assignee} to rebase. It comes back through review and QA.`);
+      await this.partMerged(t, x);
     }
-    try {
-      await team.github.mergePr(repo.path, t.pr);
-    } catch (e) {
-      throw new Error(`GitHub couldn't merge PR #${t.pr}: ${(e as Error).message}`);
-    }
-    return this.closeOut(t.id);
+    return step.stopsAt ? team.store.getTicket(t.id)! : this.closeOut(t.id);
+  }
+
+  /** One of the ticket's PRs is merged. In a ticket across repos, where its branch was is kept: a later commit there would never ship. */
+  private async partMerged(t: Ticket, x: { repo: Repo; pr: number; mergedAt: number | null }): Promise<void> {
+    x.mergedAt = Date.now();
+    // ponytail: the local branch is taken as what merged; read the PR's head from GitHub if a dev can be mid-work when a PR is merged there by hand.
+    if (t.parts.length > 1 && t.branch) await markMerged(x.repo.path, t.id, t.branch).catch((e) => console.error(`marking #${t.id} merged in ${x.repo.name} failed:`, e));
+    this.team.emit('ticket', this.team.store.setPart(t.id, x.repo.id, { mergedAt: x.mergedAt }));
+  }
+
+  /** A PR that conflicts with its base goes back to the dev to rebase. What already merged is not its to change any more. */
+  private async conflicted(t: Ticket, p: Project, x: { repo: Repo; pr: number }): Promise<void> {
+    const { team } = this;
+    const prs = prsOf(p, team.store.getTicket(t.id)!);
+    const name = prName(prs.length > 1);
+    const base = x.repo.defaultBranch!;
+    team.emit('ticket', team.store.updateTicket(t.id, { status: 'changes_needed', notes: `${name(x)} conflicts with ${base}.`, round: t.round + 1 }));
+    team.resolveTicketItems(t.id);
+    // The dev can't reach GitHub from its sandbox: fetch what GitHub has, so origin/<base> is current whatever the
+    // project folder has checked out.
+    await team.lock(p.id).run(() => fetchBranch(x.repo.path, base)).catch((e) =>
+      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't fetch ${base} from GitHub for #${t.id}'s rebase: ${(e as Error).message}` }));
+    const dev = team.store.sessionForTicket(t.id);
+    if (!dev) return;
+    const merged = prs.filter((y) => y.mergedAt);
+    team.mgr.close(dev.id);
+    team.mgr.deliver(dev.id, 'Crewroom', `${base} changed on GitHub and ${name(x)} now conflicts with it. ` +
+      `Rebase your branch onto it${t.parts.length > 1 ? ` in ${x.repo.name}/` : ''} (git rebase origin/${base}), resolve the conflicts keeping both changes working, ` +
+      'run your checks again, commit, then call update_ticket with in_review.' +
+      (merged.length ? ` ${and(merged.map(name))} ${merged.length > 1 ? 'are' : 'is'} already merged: change nothing in ${and(merged.map((y) => `${y.repo.name}/`))}.` : ''), { wake: true });
   }
 
   /** Checks GitHub for PRs merged or closed outside the app (also run once at startup). Network errors are ignored. */
@@ -379,8 +414,7 @@ export class Pipeline {
           if (x.mergedAt) continue;
           const state = await team.github.prState(x.repo.path, x.pr).catch(() => null);
           if (state?.state === 'MERGED') {
-            x.mergedAt = Date.now();
-            team.emit('ticket', team.store.setPart(t.id, x.repo.id, { mergedAt: x.mergedAt }));
+            await this.partMerged(t, x);
           } else if (state?.state === 'CLOSED') closed ??= x;
         }
         if (prs.every((x) => x.mergedAt)) await this.closeOut(t.id).catch((e) => console.error(`close-out of #${t.id} failed:`, e));
@@ -430,6 +464,7 @@ export class Pipeline {
         for (const repo of reposOf(p, t)) {
           if (t.worktree && t.branch) await removeWorktree(repo.path, copyOf(t, t.worktree, repo), t.branch);
           for (const f of folders) await removeWorktree(repo.path, copyOf(t, f, repo), '');
+          if (t.parts.length > 1) await forgetMerged(repo.path, t.id);
         }
         // A ticket across repos: the folders that held its worktrees side by side.
         if (t.parts.length > 1) for (const f of [t.worktree, ...folders]) if (f) fs.rmSync(f, { recursive: true, force: true });
@@ -575,8 +610,9 @@ export class Pipeline {
       const first = errs[0];
       parts.push(`⚠ the app logged errors during QA: ${first.errors[0]}${first.after.length ? ` (right after: ${first.after.at(-1)})` : ''}${errs.length > 1 ? ` and ${errs.length - 1} more (on the PR)` : ''}`);
     }
-    const prs = prsOf(p, t);
-    if (t.parts.length > 1 && prs.length > 1) parts.push(`merge them on GitHub in this order: ${prs.map((x) => x.repo.name).join(', then ')}, then click Check GitHub`);
+    const { prs, left, stopsAt } = mergeStep(p, updated);
+    if (left.length > 1) parts.push(`Merge merges them in this order: ${left.map((x) => x.repo.name).join(', then ')}${stopsAt ? `. It stops before ${stopsAt.repo.name}, whose merge deploys` : ''}`);
+    else if (prs.length > 1 && left.length) parts.push(`${prs.length - 1} of ${prs.length} merged: Merge merges ${left[0].repo.name}`);
     const dev = team.store.sessionForTicket(t.id);
     team.addItem({ projectId: p.id, kind: 'review', ticketId: t.id, sessionIds: dev ? [dev.id] : [],
       text: `${prLabel(p, t)} "${t.title}" ready: ${parts.join(' · ')}` });

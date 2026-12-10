@@ -184,13 +184,21 @@ export class Store {
     return this.getProject(row.project_id)!;
   }
 
-  /** Moves a ticket to another repo of its project. */
-  setTicketRepo(ticketId: number, repoId: number): Ticket {
+  /** Sets the repos a ticket changes, in merge order (nearly always one). */
+  setTicketRepos(ticketId: number, repoIds: number[]): Ticket {
     const t = this.getTicket(ticketId)!;
-    if (!this.getProject(t.projectId)!.repos.some((r) => r.id === repoId)) throw new Error('That repo is not in this project.');
+    const all = this.getProject(t.projectId)!.repos;
+    const mine = [...new Set(repoIds)].map((id) => {
+      const repo = all.find((r) => r.id === id);
+      if (!repo) throw new Error('That repo is not in this project.');
+      return repo;
+    });
+    if (!mine.length) throw new Error('A ticket changes at least one repo.');
+    const local = mine.length > 1 && mine.find((r) => !r.githubRepo);
+    if (local) throw new Error(`a ticket across several repos opens one PR per repo, and ${local.name} has no GitHub remote. Make it one ticket per repo instead.`);
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM ticket_repos WHERE ticket_id = ?').run(ticketId);
-      this.db.prepare('INSERT INTO ticket_repos (ticket_id, repo_id) VALUES (?, ?)').run(ticketId, repoId);
+      mine.forEach((repo, i) => this.db.prepare('INSERT INTO ticket_repos (ticket_id, repo_id, position) VALUES (?, ?, ?)').run(ticketId, repo.id, i));
       this.db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(Date.now(), ticketId);
     })();
     return this.getTicket(ticketId)!;

@@ -111,6 +111,19 @@ export async function fetchBranch(repo: string, branch: string): Promise<void> {
   await git(repo, ['fetch', '-q', 'origin', branch]);
 }
 
+const mergedRef = (ticketId: number) => `refs/crewroom/merged/${ticketId}`;
+/** Remembers where a ticket's branch was when its PR in this repo merged: a later commit there would never ship. */
+export async function markMerged(repo: string, ticketId: number, branch: string): Promise<void> {
+  await git(repo, ['update-ref', mergedRef(ticketId), branch]);
+}
+/** Commits on the ticket's branch since its PR in this repo merged (0 when nothing was remembered). */
+export async function addedSinceMerge(repo: string, ticketId: number, branch: string): Promise<number> {
+  return Number(await git(repo, ['rev-list', '--count', `${mergedRef(ticketId)}..${branch}`]).catch(() => 0));
+}
+export async function forgetMerged(repo: string, ticketId: number): Promise<void> {
+  await git(repo, ['update-ref', '-d', mergedRef(ticketId)]).catch(() => undefined);
+}
+
 /** After a PR merged on GitHub: fast-forward the project's branch, only when it's checked out and clean. */
 export async function pullFastForward(repo: string, branch: string): Promise<{ updated: boolean; note?: string }> {
   const current = await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '');

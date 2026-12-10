@@ -18,7 +18,7 @@ import type { Store } from '../core/data/store';
 import type { Team } from '../core/crew/team';
 import type { GitState, MeetingKind, NoteKind, RepoDraft, RepoSettings, Safety, Testing } from '../shared/types';
 import { detectKind, findRepos } from '../core/workspace/repos';
-import { copyOf, repoOf, reposOf } from '../shared/repos';
+import { copyOf, mergeStep, repoOf, reposOf } from '../shared/repos';
 import type { notifications } from './notifications';
 
 export type Handlers = Record<string, (...a: any[]) => unknown>;
@@ -143,6 +143,22 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       const t = store.getTicket(ticketId)!;
       const p = store.getProject(t.projectId)!;
       const repo = repoOf(p, t);
+      const step = mergeStep(p, t);
+      if (step.prs.length > 1) {
+        // A ticket across repos: what this click merges, in order, and where it stops.
+        const [first] = step.now;
+        const named = step.now.map((x) => `${x.repo.name} PR #${x.pr}`);
+        const done = step.prs.length - step.left.length;
+        const detail = [
+          done ? `${done} of ${step.prs.length} already merged.` : '',
+          step.now.length > 1 ? `Merges them on GitHub in this order: ${named.join(', then ')}.` : `Merges ${named[0]} on GitHub (${first.repo.githubRepo}).`,
+          step.stopsAt ? `Stops before ${step.stopsAt.repo.name} PR #${step.stopsAt.pr}: merging ${step.stopsAt.repo.name} deploys, so that one waits for your next Merge.` : "Then updates the default branches here and removes the ticket's worktrees.",
+          first.repo.mergingDeploys ? `\nMerging ${first.repo.name} deploys.` : '',
+        ].filter(Boolean).join('\n');
+        if (!(await confirm(step.now.length > 1 ? `Merge ${step.now.length} PRs of "${t.title}"?` : `Merge ${named[0]} "${t.title}"?`, detail, first.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'))) return false;
+        await team.merge(ticketId);
+        return true;
+      }
       const detail = repo.githubRepo
         ? `Merges PR #${t.pr} on GitHub (${repo.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${repo.defaultBranch} here and removes the ticket's worktrees.`
         : `Merges ${t.branch} in ${repo.path}, then removes the ticket's worktree and branch.`;

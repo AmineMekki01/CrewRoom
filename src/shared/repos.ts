@@ -21,6 +21,17 @@ export const prsOf = (p: Pick<Project, 'repos'>, t: Pick<Ticket, 'parts' | 'pr' 
     ? t.parts.flatMap((x) => { const repo = p.repos.find((r) => r.id === x.repoId); return repo && x.pr != null ? [{ repo, pr: x.pr, mergedAt: x.mergedAt }] : []; })
     : t.pr != null ? [{ repo: repoOf(p, t), pr: t.pr, mergedAt: t.parts[0]?.mergedAt ?? null }] : [];
 
+/**
+ * What Merge does next on a ticket: the PRs it merges now, in order, and the one it stops before. It goes through the
+ * first PR that is left (the user just confirmed that one) and stops before any later repo whose merge deploys.
+ */
+export const mergeStep = (p: Pick<Project, 'repos'>, t: Pick<Ticket, 'parts' | 'pr' | 'repoId'>) => {
+  const prs = prsOf(p, t);
+  const left = prs.filter((x) => !x.mergedAt);
+  const stop = left.findIndex((x, i) => i > 0 && x.repo.mergingDeploys);
+  return { prs, left, now: stop < 0 ? left : left.slice(0, stop), stopsAt: stop < 0 ? null : left[stop] };
+};
+
 /** A screenshot proves the change: only for something people open, that Crewroom can start. */
 export const wantsProof = (r: Repo): boolean => r.kind === 'app' && !!r.startCommand;
 /** QA runs it: an app or a service. A library or a config repo has nothing to run. */
