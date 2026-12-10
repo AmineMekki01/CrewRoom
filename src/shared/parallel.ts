@@ -1,4 +1,4 @@
-import type { Ticket } from './types';
+import type { Repo, Ticket } from './types';
 
 /** Statuses whose branch still has unmerged work on its files (blocked included: its work is not gone). */
 export const BUSY: Ticket['status'][] = ['in_design', 'in_progress', 'changes_needed', 'in_review', 'in_design_check', 'in_qa'];
@@ -24,14 +24,30 @@ export function sameFiles(a: string[], b: string[]): string[] {
   }).map(tidy);
 }
 
+/**
+ * A ticket's files, each with its repo. A ticket across repos names the repo first ("api/src/notes.py"); a file it
+ * gives without one counts for each of its repos.
+ */
+function filesOf(t: Ticket, repos: Pick<Repo, 'id' | 'name'>[]): { repoId: number | null; path: string; raw: string }[] {
+  if (t.parts.length < 2) return (t.touches ?? []).map((raw) => ({ repoId: t.repoId, path: raw, raw }));
+  const mine = t.parts.map((x) => repos.find((r) => r.id === x.repoId)).filter((r) => !!r);
+  return (t.touches ?? []).flatMap((raw) => {
+    const [first, ...rest] = tidy(raw).split('/');
+    const repo = mine.find((r) => r.name.toLowerCase() === first.toLowerCase());
+    return repo ? [{ repoId: repo.id, path: rest.join('/') || '.', raw }] : mine.map((r) => ({ repoId: r.id, path: raw, raw }));
+  });
+}
+
 /** The ticket a ready one should wait for because both would change the same files, or null. */
-export function waitsFor(t: Ticket, tickets: Ticket[]): { ticket: number; files: string[] } | null {
-  if (!t.touches?.length) return null;
+export function waitsFor(t: Ticket, tickets: Ticket[], repos: Pick<Repo, 'id' | 'name'>[] = []): { ticket: number; files: string[] } | null {
+  const mine = filesOf(t, repos);
+  if (!mine.length) return null;
   for (const o of tickets) {
+    if (o.id === t.id || !HOLDS_FILES.includes(o.status) || !o.touches?.length) continue;
     // The same path in another repo is another file.
-    if (o.id === t.id || o.repoId !== t.repoId || !HOLDS_FILES.includes(o.status) || !o.touches?.length) continue;
-    const files = sameFiles(o.touches, t.touches);
-    if (files.length) return { ticket: o.id, files };
+    const theirs = filesOf(o, repos);
+    const hit = mine.filter((m) => theirs.some((x) => x.repoId === m.repoId && sameFiles([x.path], [m.path]).length));
+    if (hit.length) return { ticket: o.id, files: [...new Set(hit.map((m) => tidy(m.raw)))] };
   }
   return null;
 }

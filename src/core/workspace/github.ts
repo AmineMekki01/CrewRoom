@@ -20,7 +20,7 @@ export interface GitHub {
   prState(projectPath: string, pr: number): Promise<PrState>;
   mergePr(projectPath: string, pr: number): Promise<void>;
   closePr(projectPath: string, pr: number, comment: string): Promise<void>;
-  editPr(projectPath: string, pr: number, body: string): Promise<void>;
+  editPr(projectPath: string, pr: number, body: string, title?: string): Promise<void>;
   /** A GitHub review (event COMMENT: agents push as the user, who can't approve their own PR) with line comments. */
   review(projectPath: string, repo: string, pr: number, r: { body: string; comments: { path: string; line: number; body: string }[] }): Promise<void>;
 }
@@ -78,7 +78,7 @@ export function ghCli(exec: Exec = defaultExec): GitHub {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     },
-    editPr: async (p, pr, body) => void (await gh(p, 'pr', 'edit', String(pr), '--body', body)),
+    editPr: async (p, pr, body, title) => void (await gh(p, 'pr', 'edit', String(pr), '--body', body, ...(title ? ['--title', title] : []))),
     closePr: async (p, pr, comment) => void (await gh(p, 'pr', 'close', String(pr), '--delete-branch', '--comment', comment)),
   };
 }

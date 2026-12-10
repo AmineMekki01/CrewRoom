@@ -88,7 +88,7 @@ test('QA gets the phone guide only on a ticket with a phone check', async () => 
   const { buildSystemPrompt } = await import('../src/core/crew/prompts');
   const project = { id: 1, path: '/p', name: 'p', createdAt: 0, maxConcurrent: 3, safety: 'balanced' as const, repos: [{ id: 1, projectId: 1, name: 'p', path: '/p', kind: 'app' as const, defaultBranch: 'main', githubRepo: null, startCommand: 'x', testing: 'ios' as const, position: 0, copyFiles: [], setupCommand: null, checks: [], mergingDeploys: false, runsWith: [], appEnv: [] }] };
   const ch = { name: 'Kai', roles: ['qa'], tool: 'codex', personality: 'Kai.' } as any;
-  const ticket = { id: 9, title: 't', spec: 's', acceptance: ['a'], branch: 'b', port: 4100 } as any;
+  const ticket = { id: 9, title: 't', spec: 's', acceptance: ['a'], branch: 'b', port: 4100, parts: [] } as any;
   expect(buildSystemPrompt({ character: ch, role: 'qa', project, ticket, devs: [], roster: [] })).not.toMatch(/start_native/);
   const p = buildSystemPrompt({ character: ch, role: 'qa', project, ticket, devs: [], roster: [], phone: 'ios' });
   expect(p).toMatch(/## Phone check/);

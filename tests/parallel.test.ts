@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { sameFiles, waitsFor } from '../src/shared/parallel';
 import type { Ticket } from '../src/shared/types';
 
-const t = (id: number, status: Ticket['status'], touches: string[]) => ({ id, status, touches }) as Ticket;
+const t = (id: number, status: Ticket['status'], touches: string[]) => ({ id, status, touches, repoId: null, parts: [] }) as unknown as Ticket;
 
 test('files count as the same when equal, or one is a folder holding the other', () => {
   expect(sameFiles(['App.js', 'src/list/'], ['./App.js'])).toEqual(['App.js']);

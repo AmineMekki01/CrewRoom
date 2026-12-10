@@ -113,14 +113,15 @@ export class Playbook {
    * What an agent gets. One repo: its page, as the project playbook. Several: the project page, then the page of
    * `repoId` (the repo of the agent's ticket), or every repo's page for someone who works across them.
    */
-  promptFor(p: { id: number; repos: { id: number; name: string }[] }, mode: PlaybookMode = 'discover', repoId?: number): string {
+  promptFor(p: { id: number; repos: { id: number; name: string }[] }, mode: PlaybookMode = 'discover', repoId?: number | number[]): string {
     if (p.repos.length <= 1) return this.promptText(p.id, mode);
     const about = this.get(p.id, null).map((s) => `### ${title(s.section)}\n${s.text}`).join('\n\n');
     const what = 'About the project as a whole: what each repo is and how they fit together.';
     const projectPage = about
       ? `## Project playbook\n${what} Hints, not facts.\n\n${about}`
       : mode === 'read' ? '' : `## Project playbook\n${what} It is empty: write it with update_playbook (section about, no repo) once you know.`;
-    const pages = p.repos.filter((r) => repoId == null || r.id === repoId).map((r) => this.promptText(p.id, mode, r));
+    const only = repoId == null ? null : [repoId].flat();
+    const pages = p.repos.filter((r) => !only || only.includes(r.id)).map((r) => this.promptText(p.id, mode, r));
     return [projectPage, ...pages].filter(Boolean).join('\n\n');
   }
 

@@ -6,6 +6,7 @@ export const appShapes = {
   run_tests: {
     script: z.string().describe('A script in package.json, e.g. "test" or "test:e2e"'),
     install_browsers: z.boolean().optional().describe('Run npx playwright install chromium first (only if the run says a browser is missing)'),
+    repo: z.string().optional().describe('Only when your ticket changes several repos: the repo whose package.json has the script'),
   },
   start_app: {},
   stop_app: {},
@@ -32,9 +33,9 @@ export const appDescribe: Record<keyof typeof appShapes, string> = {
 };
 
 export const appHandlers: Record<keyof typeof appShapes, Handler> = {
-  async run_tests(ctx, { script, install_browsers }: { script: string; install_browsers?: boolean }) {
+  async run_tests(ctx, { script, install_browsers, repo }: { script: string; install_browsers?: boolean; repo?: string }) {
     try {
-      return await ctx.team.runTests(ctx, script, install_browsers);
+      return await ctx.team.runTests(ctx, script, install_browsers, repo);
     } catch (e) {
       return `Error: ${(e as Error).message}`;
     }
@@ -59,7 +60,13 @@ export const appHandlers: Record<keyof typeof appShapes, Handler> = {
     if (ctx.role !== 'dev' && ctx.role !== 'qa' && ctx.role !== 'reviewer') return 'Error: only devs, reviewers and QA run the app.';
     try {
       const { url, also } = await ctx.team.startApp(ctx);
-      const with_ = also.length ? ` Also running: ${also.map((a) => `${a.name} at ${a.url}`).join(', ')} (${also.length > 1 ? 'their' : 'its'} main branch, not part of your change).` : '';
+      // What runs with the app: a ticket's own repos from the caller's copy, the rest from their main branch.
+      const list = (own: boolean) => also.filter((a) => !!a.own === own).map((a) => `${a.name} at ${a.url}`);
+      const [mine, main] = [list(true), list(false)];
+      const with_ = [
+        mine.length ? ` Also running from your folder: ${mine.join(', ')}.` : '',
+        main.length ? ` Also running: ${main.join(', ')} (${main.length > 1 ? 'their' : 'its'} main branch, not part of your change).` : '',
+      ].join('');
       return `The app is running at ${url}.${with_} Open it with the browser tools. Call stop_app when you're done.`;
     } catch (e) {
       return `Error: ${(e as Error).message}`;

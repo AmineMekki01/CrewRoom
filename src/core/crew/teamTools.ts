@@ -19,11 +19,11 @@ export interface TeamPort {
   askHuman(projectId: number, sessionId: number, from: string, text: string, options?: string[]): number;
   proposeFeatures(projectId: number, sessionId: number, features: Feature[]): Proposal;
   submitVerdict(ctx: ToolCtx, v: VerdictInput): Promise<Ticket>;
-  runTests(ctx: ToolCtx, script: string, installBrowsers?: boolean): Promise<string>;
+  runTests(ctx: ToolCtx, script: string, installBrowsers?: boolean, repo?: string): Promise<string>;
   submitDesignBrief(ctx: ToolCtx, brief: string): Ticket;
   submitDesignCheck(ctx: ToolCtx, v: { summary: string; findings: Finding[] }): Promise<Ticket>;
   /** Starts the caller's app on its port; resolves with the URL. */
-  startApp(ctx: ToolCtx): Promise<{ url: string; also: { name: string; url: string }[] }>;
+  startApp(ctx: ToolCtx): Promise<{ url: string; also: { name: string; url: string; own?: boolean }[] }>;
   stopApp(ctx: ToolCtx): void;
   appLogs(ctx: ToolCtx, repo?: string): string;
   remember(ctx: ToolCtx, i: { text: string; kind: Exclude<NoteKind, 'preference'>; scope: 'project' | 'me'; replaces?: number }): MemoryNote;
@@ -68,7 +68,7 @@ const draftShape = z.object({
   needsDesign: z.boolean().optional().describe('True when it adds or changes what users see (screens, flows, wording): the designer writes a brief first and checks the result'),
   needsNative: z.boolean().optional().describe('Only when the project tests natively: true when the change behaves differently on a phone than in a browser, so QA also checks it on one'),
   touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
-  repo: z.string().optional().describe('Only in a project with several repos: the name of the one repo this ticket changes'),
+  repo: z.string().optional().describe('Only in a project with several repos: the name of the repo this ticket changes. A small change that makes no sense in halves and must land in several repos names them in merge order, separated by commas ("api, web"): one dev changes them all and one PR is opened per repo'),
 });
 
 export const shapes = {
@@ -141,7 +141,7 @@ export const shapes = {
     title: z.string(), spec: z.string().describe('What to build and why, in a few lines'),
     acceptance: z.array(z.string()).describe('How to know it is done'), assignee: z.string().optional().describe('A dev; defaults to you if you are a dev'),
     project: z.string().optional().describe('Chief only: the project it is for (its name)'),
-    repo: z.string().optional().describe('Only in a project with several repos: the name of the one repo this ticket changes'),
+    repo: z.string().optional().describe('Only in a project with several repos: the name of the repo this ticket changes. A small change that makes no sense in halves and must land in several repos names them in merge order, separated by commas ("api, web"): one dev changes them all and one PR is opened per repo'),
     touches: z.array(z.string()).optional().describe('Files or folders it will likely change, as specific as you can (e.g. "App.js", "src/list/Item.tsx"); never the repo root or a whole top-level folder like "src/". Tickets that share some never run at the same time; a ticket without any runs alongside everything'),
   },
   ...chiefShapes,

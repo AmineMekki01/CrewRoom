@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { isLarge, sizeText } from '../../../shared/review';
 import type { Character, Repo, Session, Ticket, TicketSpend } from '../../../shared/types';
 import { spendBy, spendLine } from '../../../shared/spend';
+import { prsOf, reposOf } from '../../../shared/repos';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
@@ -31,6 +32,9 @@ export function TicketPanel(p: {
   const t = p.ticket;
   const { githubRepo, testing } = p.repo;
   const several = p.repos.length > 1;
+  // A ticket across repos: the repos it changes, in merge order, and its PR in each.
+  const mine = reposOf(p, t);
+  const prs = prsOf(p, t);
   const fresh = () => ({ title: t.title, spec: t.spec, acceptance: t.acceptance.join('\n'), assignee: t.assignee, needsDesign: t.needsDesign, needsNative: t.needsNative, repoId: p.repo.id });
   const [draft, setDraft] = useState(fresh);
   useEffect(() => setDraft(fresh()), [t, p.repo.id]);
@@ -56,7 +60,8 @@ export function TicketPanel(p: {
               {devs.map((c) => <option key={c.name}>{c.name}</option>)}
             </select>
           </label>
-          {several && (
+          {mine.length > 1 && <div className="note">Repos: {mine.map((r) => r.name).join(', then ')} (one PR per repo, merged in that order)</div>}
+          {several && mine.length === 1 && (
             <label className="field">Repo
               <select value={draft.repoId} onChange={(e) => setDraft({ ...draft, repoId: Number(e.target.value) })}>
                 {p.repos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
@@ -92,12 +97,16 @@ export function TicketPanel(p: {
       ) : (
         <div className="ticket-read">
           <h2>{t.title}</h2>
-          <div className="note">{several && <span className="chip-num repo">{p.repo.name}</span>} {t.assignee}{t.branch ? ` · ${t.branch}` : ''}{t.port ? ` · port ${t.port}` : ''}</div>
+          <div className="note">{several && mine.map((r) => <span key={r.id} className="chip-num repo">{r.name}</span>)} {t.assignee}{t.branch ? ` · ${t.branch}` : ''}{t.port ? ` · port ${t.port}` : ''}</div>
           {(t.reviewer || t.qa) && <div className="note">Review: {t.reviewer ?? 'nobody'}{t.needsDesign ? ` · Design: ${t.designer ?? 'the designer'}` : ''} · QA: {t.qa ?? 'nobody'}</div>}
           {githubRepo && (t.issue || t.pr) && (
             <div className="row-actions">
               {t.issue ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${githubRepo}/issues/${t.issue}`)}>Issue #{t.issue}</button> : null}
-              {t.pr ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${githubRepo}/pull/${t.pr}`)}>PR #{t.pr}</button> : null}
+              {prs.map((x) => (
+                <button key={x.repo.id} className="linkish" title={x.mergedAt ? 'Merged' : undefined} onClick={() => swarm.openExternal(`https://github.com/${x.repo.githubRepo}/pull/${x.pr}`)}>
+                  {prs.length > 1 ? `${x.repo.name} ` : ''}PR #{x.pr}{x.mergedAt && prs.length > 1 ? ' ✓' : ''}
+                </button>
+              ))}
               {t.pr ? <button className="linkish" onClick={p.onCheckGitHub}>Check GitHub</button> : null}
             </div>
           )}
@@ -150,8 +159,11 @@ export function TicketPanel(p: {
               <textarea rows={2} value={retryNote} onChange={(e) => setRetryNote(e.target.value)} placeholder="e.g. the answer to what blocked them" />
             </label>
           )}
+          {t.status === 'ready_to_merge' && prs.length > 1 && (
+            <div className="note">Reviewed and tested. Merge the PRs on GitHub in this order: {prs.map((x) => `${x.repo.name} #${x.pr}`).join(', then ')}. Then click Check GitHub.</div>
+          )}
           <div className="row-actions">
-            {((githubRepo && t.status === 'ready_to_merge') || (!githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge} title={p.repo.mergingDeploys ? `Merging ${p.repo.name} deploys` : undefined}>{p.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'}</button>}
+            {prs.length < 2 && ((githubRepo && t.status === 'ready_to_merge') || (!githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge} title={p.repo.mergingDeploys ? `Merging ${p.repo.name} deploys` : undefined}>{p.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'}</button>}
             {t.status === 'blocked' && <button className="primary" onClick={() => { p.onRetry(retryNote); setRetryNote(''); }}>Retry</button>}
             {p.session && <button onClick={() => p.onOpenSession(p.session!.id)}>Open session</button>}
             {t.status !== 'merged' && <button className="linkish" onClick={p.onAbandon}>Abandon</button>}

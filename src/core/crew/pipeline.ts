@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from '../workspace/git';
+import { branchStatus, createDetachedWorktree, fetchBranch, shareNodeModules, pullFastForward, removeWorktree } from '../workspace/git';
 import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from '../workspace/evidence';
 import type { Team } from './team';
 import { LARGE_CHANGE, packagesNote, sizeText } from '../../shared/review';
-import type { ConsoleError, CriterionCheck, Handin, Project, ScenarioResult, Ticket, Verdict } from '../../shared/types';
-import { needsQa, repoOf, wantsProof } from '../../shared/repos';
+import type { ConsoleError, CriterionCheck, Handin, Project, Repo, ScenarioResult, Ticket, Verdict } from '../../shared/types';
+import { appRepoOf, copyOf, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -81,8 +81,22 @@ export function verdictComment(step: 'review' | 'qa', name: string, v: VerdictIn
 export const qaWorktree = (home: string, t: Ticket) => path.join(home, 'worktrees', String(t.projectId), `${t.id}-qa`);
 export const reviewWorktree = (home: string, t: Ticket) => path.join(home, 'worktrees', String(t.projectId), `${t.id}-review`);
 export const REVIEW_PORT_OFFSET = 7;
-/** Where a review or QA copy takes its node_modules from: the dev's worktree (with the ticket's own dependencies), else the project. */
-const depsOf = (t: Ticket, p: Project) => (t.worktree && fs.existsSync(path.join(t.worktree, 'node_modules')) ? t.worktree : repoOf(p, t).path);
+/** Where a review or QA copy of a repo takes its node_modules from: the dev's worktree (with the ticket's own dependencies), else the repo. */
+const depsOf = (t: Ticket, repo: Repo) => {
+  const dev = t.worktree && copyOf(t, t.worktree, repo);
+  return dev && fs.existsSync(path.join(dev, 'node_modules')) ? dev : repo.path;
+};
+const and = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? '');
+/** How a ticket's PRs are named in a sentence: "PR #7", or "api PR #4 and web PR #13" for a ticket across repos. */
+export const prLabel = (p: Project, t: Ticket): string => {
+  const prs = prsOf(p, t);
+  return t.parts.length > 1 && prs.length ? and(prs.map((x) => `${x.repo.name} PR #${x.pr}`)) : `PR #${t.pr}`;
+};
+/** The same, for the agent asked to look at them: several PRs are one change. */
+const prsToCheck = (p: Project, t: Ticket): string => {
+  const n = prsOf(p, t).length;
+  return prLabel(p, t) + (t.parts.length > 1 && n > 1 ? ` (one change across ${n} repos)` : '');
+};
 export const scratchDir = (home: string, t: Ticket, suffix = '') => path.join(home, 'tmp', String(t.projectId), `${t.id}${suffix}`);
 
 /**
@@ -97,6 +111,7 @@ export class Pipeline {
     const { team } = this;
     let t = team.assignReviewers(team.store.getTicket(ticketId)!);
     const p = team.store.getProject(t.projectId)!;
+    if (t.parts.length > 1) return this.devDoneAcross(t, p, done);
     const repo = repoOf(p, t);
     await shortenVideos(evidenceDir(this.o.home, t, 'dev')); // outside the git lock: nothing here needs it
     try {
@@ -110,9 +125,65 @@ export class Pipeline {
         if (open) await team.github.editPr(repo.path, t.pr!, body).catch((e) => console.error('PR body update failed:', e));
         return open ? t.pr! : team.github.createPr(repo.path, { head: t.branch!, base: repo.defaultBranch!, title: t.title, body });
       });
-      t = team.store.updateTicket(t.id, { status: 'in_review', notes: done.what, pr });
+      team.store.updateTicket(t.id, { status: 'in_review', notes: done.what, pr });
+      t = team.store.setPart(t.id, repo.id, { pr });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't push or open the PR: ${(e as Error).message}`);
+      return team.store.getTicket(t.id)!;
+    }
+    team.resolveTicketItems(t.id);
+    team.emit('ticket', t);
+    await this.startReview(t, p);
+    return team.store.getTicket(t.id)!;
+  }
+
+  /**
+   * The dev of a ticket across repos is done: every repo it changed is pushed and gets a PR, in merge order. The PRs
+   * are numbered ([1/2], [2/2]) and each one's text names the others; the last one closes the issue.
+   */
+  private async devDoneAcross(t: Ticket, p: Project, done: DevDone): Promise<Ticket> {
+    const { team } = this;
+    const repos = reposOf(p, t);
+    const app = appRepoOf(p, t);
+    await shortenVideos(evidenceDir(this.o.home, t, 'dev'));
+    try {
+      const changed: Repo[] = [];
+      for (const r of repos) if ((await branchStatus(copyOf(t, t.worktree!, r), r.defaultBranch!, t.branch!)).ahead > 0) changed.push(r);
+      const set: { repo: Repo; pr: number; reused: boolean }[] = [];
+      await team.lock(p.id).run(async () => {
+        // Proof is published once, where the app is; the other PRs point to it.
+        const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: app.path, repo: app.githubRepo!, ticketId: t.id,
+          round: t.round, role: 'dev', proofs: listProof(evidenceDir(this.o.home, t, 'dev')) });
+        const shown = changed.includes(app) ? app : changed[0];
+        const title = (i: number) => (changed.length > 1 ? `[${i + 1}/${changed.length}] ${t.title}` : t.title);
+        const body = (repo: Repo) => {
+          const ref = (r: Repo, n: number) => (r === repo ? `#${n}` : `${r.githubRepo}#${n}`);
+          const shots = set.find((x) => x.repo === shown);
+          return prBody(t, done, repo === shown ? proofs : [], {
+            order: set.length > 1 ? set.map((x, i) => `${i + 1}. ${x.repo === repo ? `**${repo.name}** (this PR)` : `${x.repo.name}: ${x.repo.githubRepo}#${x.pr}`}`).join('\n') : undefined,
+            issue: t.issue ? `${repo === changed.at(-1) ? 'Closes' : 'Part of'} ${ref(repos[0], t.issue)}` : undefined,
+            proof: proofs.length && shots && shots.repo !== repo ? `In ${shots.repo.githubRepo}#${shots.pr}.` : undefined,
+          });
+        };
+        for (const [i, repo] of changed.entries()) {
+          await team.github.pushBranch(repo.path, t.branch!);
+          // A PR closed on GitHub is replaced by a new one, as for a ticket in one repo.
+          const had = t.parts.find((x) => x.repoId === repo.id)?.pr ?? null;
+          const reused = had != null && (await team.github.prState(repo.path, had)).state === 'OPEN';
+          const pr = reused ? had! : await team.github.createPr(repo.path, { head: t.branch!, base: repo.defaultBranch!, title: title(i), body: body(repo) });
+          set.push({ repo, pr, reused });
+          team.store.setPart(t.id, repo.id, { pr });
+        }
+        // Every PR has its number now: each one's text names the others, and a PR from an earlier round gets this round's text.
+        for (const [i, x] of set.entries()) {
+          if (set.length > 1 || x.reused) await team.github.editPr(x.repo.path, x.pr, body(x.repo), title(i)).catch((e) => console.error('PR body update failed:', e));
+        }
+      });
+      const left = repos.filter((r) => !changed.includes(r));
+      t = team.store.updateTicket(t.id, { status: 'in_review', pr: set[0].pr,
+        notes: done.what + (left.length ? `\nNo change in ${left.map((r) => r.name).join(' or ')}: no PR there.` : '') });
+    } catch (e) {
+      team.blockTicket(t.id, `Couldn't push or open the PRs: ${(e as Error).message}`);
       return team.store.getTicket(t.id)!;
     }
     team.resolveTicketItems(t.id);
@@ -141,7 +212,10 @@ export class Pipeline {
           if (t.status === 'in_review' && last?.step === 'review' && last.ok && !has('reviewer')) await this.afterReview(t, p);
           else if (t.status === 'in_design_check' && last?.step === 'design' && last.ok) await this.startQa(t, p);
           // No reviewer character: startReview moves the ticket on by itself.
-          else if (t.status === 'in_review' && (!t.reviewer || !has('reviewer'))) await this.startReview(t, p);
+          else if (t.status === 'in_review' && (!t.reviewer || !has('reviewer'))) {
+            team.resolveTicketItems(t.id); // nothing said since the hand-in still holds once the review is on
+            await this.startReview(t, p);
+          }
           else if (t.status === 'in_design_check' && !has('designer')) await this.afterReview(t, p);
           else if (t.status === 'in_qa' && t.qa && !has('qa')) await this.startQa(t, p);
           else continue;
@@ -166,7 +240,7 @@ export class Pipeline {
     const expected = step === 'review' ? 'in_review' : 'in_qa';
     if (t.status !== expected) throw new Error(`#${t.id} isn't waiting for ${step === 'review' ? 'a review' : 'QA'} right now.`);
     const p = team.store.getProject(t.projectId)!;
-    const repo = repoOf(p, t);
+    const repo = appRepoOf(p, t); // what was started and looked at; its GitHub repo holds the proof
     if (step === 'qa') team.ios.release(`${t.id}-qa`); // the verdict is in: the simulator is free for the next ticket
     const workdir = step === 'qa' ? qaWorktree(this.o.home, t) : reviewWorktree(this.o.home, t);
     if (fs.existsSync(workdir)) await sweepProof(workdir, evidenceDir(this.o.home, t, step));
@@ -191,15 +265,18 @@ export class Pipeline {
     const findings = [...unmet, ...(v.findings ?? [])];
     const ok = structured ? !findings.some((f) => f.severity === 'blocking') : v.ok ?? true;
     const notes = structured ? v.summary ?? '' : v.notes ?? '';
-    const postFailed = (e: unknown) => team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` });
     if (structured) {
       const body = reviewBody(from.character, ok, notes, findings, v.questions) + criteriaText(v.criteria) + unverifiedText(v.unverified) + (published.length ? `\n\n**Proof**\n${proofMarkdown(published)}` : '');
-      const comments = findings.filter((f) => f.file && f.line).map((f) => ({ path: f.file!, line: f.line!, body: `**${SEVERITY[f.severity]}**: ${f.text}` }));
+      // Across repos a finding's file starts with its repo's folder: its line comment goes on that repo's PR.
+      const several = t.parts.length > 1;
+      const comments = (r: Repo) => findings.filter((f) => f.file && f.line && (!several || f.file.startsWith(`${r.name}/`)))
+        .map((f) => ({ path: several ? f.file!.slice(r.name.length + 1) : f.file!, line: f.line!, body: `**${SEVERITY[f.severity]}**: ${f.text}` }));
       // A line outside the diff makes GitHub reject the whole review (422): post the same text as a plain comment.
-      await team.github.review(repo.path, repo.githubRepo!, t.pr!, { body, comments })
-        .catch(() => team.github.comment(repo.path, t.pr!, body)).catch(postFailed);
+      await this.post(p, t, `${from.character}'s verdict`, (x) => team.github.review(x.repo.path, x.repo.githubRepo!, x.pr, { body, comments: comments(x.repo) })
+        .catch(() => team.github.comment(x.repo.path, x.pr, body)));
     } else {
-      await team.github.comment(repo.path, t.pr!, verdictComment(step, from.character, { ...v, ok, notes }) + unverifiedText(v.unverified) + errorsText).catch(postFailed);
+      const body = verdictComment(step, from.character, { ...v, ok, notes }) + unverifiedText(v.unverified) + errorsText;
+      await this.post(p, t, `${from.character}'s verdict`, (x) => team.github.comment(x.repo.path, x.pr, body));
     }
     const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published, unverified: v.unverified, ...(step === 'qa' ? { consoleErrors: errors } : {}),
       ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}), ...(v.criteria?.length ? { criteria: v.criteria } : {}) };
@@ -214,20 +291,26 @@ export class Pipeline {
     return next;
   }
 
+  /** Posts on the ticket's PR, or on each PR of a ticket across repos. A failure becomes an alert: the verdict still counts. */
+  private async post(p: Project, t: Ticket, what: string, send: (x: { repo: Repo; pr: number }) => Promise<unknown>): Promise<void> {
+    for (const x of prsOf(p, t)) {
+      await send(x).catch((e) => this.team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id,
+        text: `Couldn't post ${what} on ${t.parts.length > 1 ? `${x.repo.name} ` : ''}PR #${x.pr}: ${(e as Error).message}` }));
+    }
+  }
+
   private async qaVerdict(t: Ticket, p: Project, from: VerdictFrom, v: VerdictInput, proofs: Proof[], errors: ConsoleError[], errorsText: string, forDevErrors: string): Promise<Ticket> {
     const { team } = this;
-    const repo = repoOf(p, t);
     const results = v.results ?? [];
     const ok = v.ok !== false && results.every((r) => r.ok);
     const summary = v.summary ?? v.notes ?? '';
     const body = qaBody(from.character, ok, summary, results, v.skipped ?? [], proofs) + unverifiedText(v.unverified) + errorsText;
-    await team.github.comment(repo.path, t.pr!, body).catch((e) =>
-      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s verdict on PR #${t.pr}: ${(e as Error).message}` }));
+    await this.post(p, t, `${from.character}'s verdict`, (x) => team.github.comment(x.repo.path, x.pr, body));
     const scenarios = { passed: results.filter((r) => r.ok).length, total: results.length };
     const record: Verdict = { by: from.character, step: 'qa', ok, notes: summary, scenarios, at: Date.now(), summary, results, skipped: v.skipped ?? [], proof: proofs, unverified: v.unverified, consoleErrors: errors };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
-    team.apps.stop(`${t.id}-qa`);
+    team.stopAppOf(t, 'qa');
     if (!ok) {
       const failed = results.filter((r) => !r.ok).map((r) => `${r.name}: ${r.steps ?? ''} → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}`);
       return this.fail(updated, from.character, 'qa', (failed.join('\n') || summary) + forDevErrors);
@@ -241,6 +324,8 @@ export class Pipeline {
     const t = team.store.getTicket(ticketId)!;
     if (t.status !== 'ready_to_merge' || !t.pr) throw new Error('Only tickets that passed review and QA can be merged here.');
     const p = team.store.getProject(t.projectId)!;
+    // ponytail: merging a set in order from here is the next part; until then the user merges on GitHub and the poll closes it out.
+    if (t.parts.length > 1) throw new Error(`Merging a ticket across repos from here isn't built yet: merge its PRs on GitHub in this order: ${prsOf(p, t).map((x) => `${x.repo.name} #${x.pr}`).join(', then ')}. Then click Check GitHub.`);
     const repo = repoOf(p, t);
     const state = await team.github.prState(repo.path, t.pr);
     if (state.state === 'MERGED') return this.closeOut(t.id);
@@ -286,11 +371,20 @@ export class Pipeline {
     for (const p of projects) {
       for (const t of team.store.listTickets(p.id)) {
         // Every open ticket with a PR: the user may merge on GitHub even a blocked or retried one (spec §9.11).
-        const repo = repoOf(p, t);
-        if (!repo.githubRepo || !t.pr || t.status === 'merged') continue;
-        const state = await team.github.prState(repo.path, t.pr).catch(() => null);
-        if (state?.state === 'MERGED') await this.closeOut(t.id).catch((e) => console.error(`close-out of #${t.id} failed:`, e));
-        else if (state?.state === 'CLOSED' && t.status !== 'blocked') team.blockTicket(t.id, `PR #${t.pr} was closed without merging.`);
+        // A ticket across repos is merged when each of its PRs is: they are picked up one by one.
+        const prs = t.status === 'merged' ? [] : prsOf(p, t).filter((x) => x.repo.githubRepo);
+        if (!prs.length) continue;
+        let closed: (typeof prs)[number] | null = null;
+        for (const x of prs) {
+          if (x.mergedAt) continue;
+          const state = await team.github.prState(x.repo.path, x.pr).catch(() => null);
+          if (state?.state === 'MERGED') {
+            x.mergedAt = Date.now();
+            team.emit('ticket', team.store.setPart(t.id, x.repo.id, { mergedAt: x.mergedAt }));
+          } else if (state?.state === 'CLOSED') closed ??= x;
+        }
+        if (prs.every((x) => x.mergedAt)) await this.closeOut(t.id).catch((e) => console.error(`close-out of #${t.id} failed:`, e));
+        else if (closed && t.status !== 'blocked') team.blockTicket(t.id, `PR #${closed.pr}${prs.length > 1 ? ` (${closed.repo.name})` : ''} was closed without merging.`);
       }
     }
   }
@@ -301,14 +395,15 @@ export class Pipeline {
     const t = team.store.getTicket(ticketId)!;
     if (t.status === 'merged') return t;
     const p = team.store.getProject(t.projectId)!;
-    const repo = repoOf(p, t);
     const done = team.store.updateTicket(t.id, { status: 'merged', worktree: null, port: null });
     team.emit('ticket', done);
     team.resolveTicketItems(t.id);
     team.learning.afterMerge(t);
     await this.teardown(t, p, async () => {
-      const pulled = await pullFastForward(repo.path, repo.defaultBranch!).catch((e) => ({ updated: false, note: (e as Error).message }));
-      if (pulled.note) team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `#${t.id} merged. ${pulled.note}` });
+      for (const repo of reposOf(p, t)) {
+        const pulled = await pullFastForward(repo.path, repo.defaultBranch!).catch((e) => ({ updated: false, note: (e as Error).message }));
+        if (pulled.note) team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `#${t.id} merged. ${pulled.note}` });
+      }
     });
     void team.tick(p.id);
     return done;
@@ -320,7 +415,6 @@ export class Pipeline {
    */
   async teardown(t: Ticket, p: Project, then?: () => Promise<void>): Promise<void> {
     const { team } = this;
-    const repo = repoOf(p, t);
     for (const role of ['dev', 'reviewer', 'qa'] as const) {
       const s = team.store.sessionForTicket(t.id, role);
       if (s) team.mgr.close(s.id);
@@ -332,9 +426,13 @@ export class Pipeline {
     team.ios.release(`${t.id}-qa`);
     await team.lock(p.id).run(async () => {
       try {
-        if (t.worktree && t.branch) await removeWorktree(repo.path, t.worktree, t.branch);
-        await removeWorktree(repo.path, qaWorktree(this.o.home, t), '');
-        await removeWorktree(repo.path, reviewWorktree(this.o.home, t), '');
+        const folders = [qaWorktree(this.o.home, t), reviewWorktree(this.o.home, t)];
+        for (const repo of reposOf(p, t)) {
+          if (t.worktree && t.branch) await removeWorktree(repo.path, copyOf(t, t.worktree, repo), t.branch);
+          for (const f of folders) await removeWorktree(repo.path, copyOf(t, f, repo), '');
+        }
+        // A ticket across repos: the folders that held its worktrees side by side.
+        if (t.parts.length > 1) for (const f of [t.worktree, ...folders]) if (f) fs.rmSync(f, { recursive: true, force: true });
         for (const suffix of ['', '-qa', '-review']) fs.rmSync(scratchDir(this.o.home, t, suffix), { recursive: true, force: true, maxRetries: 3 });
         fs.rmSync(`/tmp/crewroom-pw-${t.id}`, { recursive: true, force: true });
       } catch (e) {
@@ -347,7 +445,6 @@ export class Pipeline {
   /** The reviewer works in its own copy of the branch (spec §21), so it can run tests, builds and the app. */
   private async startReview(t: Ticket, p: Project): Promise<void> {
     const { team } = this;
-    const repo = repoOf(p, t);
     if (!t.reviewer) {
       team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `No character has the reviewer role, so #${t.id} skipped review.` });
       await this.afterReview(t, p);
@@ -355,9 +452,7 @@ export class Pipeline {
     }
     const wt = reviewWorktree(this.o.home, t);
     try {
-      await team.lock(p.id).run(() => createDetachedWorktree(repo.path, wt, t.branch!));
-      await shareNodeModules(depsOf(t, p), wt, { replace: true });
-      await team.prepareCopy(t, repo, wt);
+      await this.copyBranch(t, p, wt);
       fs.mkdirSync(scratchDir(this.o.home, t, '-review'), { recursive: true });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't prepare the reviewer's copy of the branch: ${(e as Error).message}`);
@@ -366,10 +461,20 @@ export class Pipeline {
     try {
       team.mgr.start({
         projectId: p.id, character: t.reviewer, role: 'reviewer', ticketId: t.id, cwd: wt,
-        title: `Review #${t.id} ${t.title}`, prompt: `Review PR #${t.pr} for ticket #${t.id}: ${t.title}${sizeNote(t)}${t.handin?.checks ? `\nCrewroom already ran the project's checks on this branch: ${t.handin.checks}. Spend your time on what they can't catch.` : ''}`,
+        title: `Review #${t.id} ${t.title}`, prompt: `Review ${prsToCheck(p, t)} for ticket #${t.id}: ${t.title}${sizeNote(t)}${t.handin?.checks ? `\nCrewroom already ran the project's checks on this branch: ${t.handin.checks}. Spend your time on what they can't catch.` : ''}`,
       });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't start the reviewer ${t.reviewer}: ${(e as Error).message}`);
+    }
+  }
+
+  /** A reviewer's or QA's own copy of the ticket's branch: one checkout, or one per repo side by side, each made ready. */
+  private async copyBranch(t: Ticket, p: Project, folder: string): Promise<void> {
+    for (const repo of reposOf(p, t)) {
+      const dir = copyOf(t, folder, repo);
+      await this.team.lock(p.id).run(() => createDetachedWorktree(repo.path, dir, t.branch!));
+      await shareNodeModules(depsOf(t, repo), dir, { replace: true });
+      await this.team.prepareCopy(t, repo, dir);
     }
   }
 
@@ -382,7 +487,7 @@ export class Pipeline {
     team.emit('ticket', updated);
     try {
       team.mgr.start({ projectId: p.id, character: designer, role: 'designer', ticketId: t.id, cwd: t.worktree!,
-        title: `Design check #${t.id} ${t.title}`, prompt: `Check the design of PR #${t.pr} for ticket #${t.id}: ${t.title}` });
+        title: `Design check #${t.id} ${t.title}`, prompt: `Check the design of ${prsToCheck(p, t)} for ticket #${t.id}: ${t.title}` });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't start the designer ${designer}: ${(e as Error).message}`);
     }
@@ -395,10 +500,9 @@ export class Pipeline {
     const t = team.store.getTicket(ticketId)!;
     if (t.status !== 'in_design_check') throw new Error(`#${t.id} isn't waiting for a design check right now.`);
     const p = team.store.getProject(t.projectId)!;
-    const repo = repoOf(p, t);
     const ok = !v.findings.some((f) => f.severity === 'blocking');
-    await team.github.comment(repo.path, t.pr!, reviewBody(from.character, ok, v.summary, v.findings, [], '🎨 Design check')).catch((e) =>
-      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't post ${from.character}'s design check on PR #${t.pr}: ${(e as Error).message}` }));
+    const body = reviewBody(from.character, ok, v.summary, v.findings, [], '🎨 Design check');
+    await this.post(p, t, `${from.character}'s design check`, (x) => team.github.comment(x.repo.path, x.pr, body));
     const record: Verdict = { by: from.character, step: 'design', ok, notes: v.summary, summary: v.summary, findings: v.findings, at: Date.now() };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId);
@@ -408,18 +512,15 @@ export class Pipeline {
 
   private async startQa(t: Ticket, p: Project): Promise<Ticket> {
     const { team } = this;
-    const repo = repoOf(p, t);
     // A library or a config repo has nothing to run: the review and Crewroom's checks are its test.
-    if (!needsQa(repo)) return this.ready(t, p);
+    if (!needsQa(appRepoOf(p, t))) return this.ready(t, p);
     if (!t.qa) {
       team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `No character has the qa role, so #${t.id} skipped QA.` });
       return this.ready(t, p);
     }
     const wt = qaWorktree(this.o.home, t);
     try {
-      await team.lock(p.id).run(() => createDetachedWorktree(repo.path, wt, t.branch!));
-      await shareNodeModules(depsOf(t, p), wt, { replace: true });
-      await team.prepareCopy(t, repo, wt);
+      await this.copyBranch(t, p, wt);
       fs.mkdirSync(scratchDir(this.o.home, t, '-qa'), { recursive: true });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't prepare QA's copy of the branch: ${(e as Error).message}`);
@@ -430,7 +531,7 @@ export class Pipeline {
     try {
       team.mgr.start({
         projectId: p.id, character: t.qa, role: 'qa', ticketId: t.id, cwd: wt,
-        title: `QA #${t.id} ${t.title}`, prompt: `Test PR #${t.pr} for ticket #${t.id}: ${t.title}`,
+        title: `QA #${t.id} ${t.title}`, prompt: `Test ${prsToCheck(p, t)} for ticket #${t.id}: ${t.title}`,
       });
     } catch (e) {
       team.blockTicket(t.id, `Couldn't start QA ${t.qa}: ${(e as Error).message}`);
@@ -456,9 +557,10 @@ export class Pipeline {
     const parts = [`built by ${t.assignee}`];
     if (review) parts.push(`reviewed by ${review.by} ✅`);
     if (qa) parts.push(`QA by ${qa.by} ✅${scenarioText(qa.scenarios)}`);
-    const repo = repoOf(p, t);
+    const repo = appRepoOf(p, t);
     if (!needsQa(repo)) parts.push(`no QA: a ${repo.kind} repo has nothing to run`);
-    if (repo.mergingDeploys) parts.push(`⚠ merging deploys${p.repos.length > 1 ? ` (${repo.name})` : ''}`);
+    const deploys = reposOf(p, t).filter((r) => r.mergingDeploys);
+    if (deploys.length) parts.push(`⚠ merging deploys${p.repos.length > 1 ? ` (${and(deploys.map((r) => r.name))})` : ''}`);
     const unverified = [review, qa].flatMap((v) => (v?.unverified ?? []).map((u) => `${u} (${v!.by})`));
     if (unverified.length) parts.push(`⚠ couldn't verify: ${unverified.join('; ')}`);
     if (t.size) parts.push(t.size.added + t.size.removed > LARGE_CHANGE ? `⚠ large change: ${sizeText(t.size)}` : sizeText(t.size));
@@ -473,9 +575,11 @@ export class Pipeline {
       const first = errs[0];
       parts.push(`⚠ the app logged errors during QA: ${first.errors[0]}${first.after.length ? ` (right after: ${first.after.at(-1)})` : ''}${errs.length > 1 ? ` and ${errs.length - 1} more (on the PR)` : ''}`);
     }
+    const prs = prsOf(p, t);
+    if (t.parts.length > 1 && prs.length > 1) parts.push(`merge them on GitHub in this order: ${prs.map((x) => x.repo.name).join(', then ')}, then click Check GitHub`);
     const dev = team.store.sessionForTicket(t.id);
     team.addItem({ projectId: p.id, kind: 'review', ticketId: t.id, sessionIds: dev ? [dev.id] : [],
-      text: `PR #${t.pr} "${t.title}" ready: ${parts.join(' · ')}` });
+      text: `${prLabel(p, t)} "${t.title}" ready: ${parts.join(' · ')}` });
     return updated;
   }
 
@@ -510,16 +614,17 @@ function sizeNote(t: Ticket): string {
 }
 
 /** Spec §21: What changed, How I tested, Proof, Acceptance criteria, Closes #issue. */
-function prBody(t: Ticket, done: DevDone, proofs: Proof[]): string {
+function prBody(t: Ticket, done: DevDone, proofs: Proof[], across?: { /** The set's PRs in merge order. */ order?: string; issue?: string; /** Where the proof is, when it's on another PR. */ proof?: string }): string {
   return [
     `## What changed\n${done.what.trim()}`,
+    ...(across?.order ? [`## Merge in this order\n${across.order}`] : []),
     ...(done.why?.trim() ? [`## Why\n${done.why.trim()}`] : []),
     `## How I tested\n${done.howTested.trim() || '(not described)'}`,
     ...(done.checks ? [`## Checked by Crewroom\n${done.checks}`] : []),
     ...(done.check?.trim() ? [`## What to check\n${done.check.trim()}`] : []),
     ...(done.decisions?.length ? [`## Decisions\n${done.decisions.map((d) => `- ${d}`).join('\n')}`] : []),
-    ...(proofs.length ? [`## Proof\n${proofMarkdown(proofs)}`] : []),
+    ...(proofs.length ? [`## Proof\n${proofMarkdown(proofs)}`] : across?.proof ? [`## Proof\n${across.proof}`] : []),
     `## Acceptance criteria\n${t.acceptance.map((a) => `- [ ] ${a}`).join('\n')}`,
-    ...(t.issue ? [`Closes #${t.issue}`] : []),
+    ...(across ? (across.issue ? [across.issue] : []) : t.issue ? [`Closes #${t.issue}`] : []),
   ].join('\n\n');
 }

@@ -280,9 +280,11 @@ async function openEvidenceWorktree(repo: string, wt: string): Promise<void> {
  * puts only auto-named files in --output-dir). Moves untracked top-level image/video files there.
  */
 export async function sweepProof(workdir: string, proofDir: string): Promise<void> {
-  const status = await git(workdir, ['status', '--porcelain', '--untracked-files=normal']).catch(() => '');
-  const names = status.split('\n').filter((l) => l.startsWith('?? ')).map((l) => l.slice(3).replace(/^"|"$/g, ''))
-    .filter((f) => !f.includes('/') && (IMAGE.test(f) || VIDEO.test(f)));
+  // The folder of a ticket across repos is not a git repo: there, every file at its top is one the agent saved.
+  const status = await git(workdir, ['status', '--porcelain', '--untracked-files=normal']).catch(() => null);
+  const untracked = status == null ? fs.readdirSync(workdir, { withFileTypes: true }).filter((f) => f.isFile()).map((f) => f.name)
+    : status.split('\n').filter((l) => l.startsWith('?? ')).map((l) => l.slice(3).replace(/^"|"$/g, ''));
+  const names = untracked.filter((f) => !f.includes('/') && (IMAGE.test(f) || VIDEO.test(f)));
   if (!names.length) return;
   fs.mkdirSync(proofDir, { recursive: true });
   for (const f of names) fs.renameSync(path.join(workdir, f), path.join(proofDir, f));

@@ -148,6 +148,10 @@ export const migrations: string[] = [
   // Running the whole stack: the repos an app needs running, and what it is told about them.
   `ALTER TABLE repos ADD COLUMN runs_with TEXT NOT NULL DEFAULT '[]';
    ALTER TABLE repos ADD COLUMN app_env TEXT NOT NULL DEFAULT '[]';`,
+  // A ticket across several repos has one PR per repo, merged one after the other.
+  `ALTER TABLE ticket_repos ADD COLUMN pr INTEGER;
+   ALTER TABLE ticket_repos ADD COLUMN merged_at INTEGER;
+   UPDATE ticket_repos SET pr = (SELECT pr FROM tickets WHERE id = ticket_repos.ticket_id);`,
 ];
 
 export function openDb(file: string): Db {

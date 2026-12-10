@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { repoOf } from '../../../shared/repos';
+import { prsOf, repoOf, reposOf } from '../../../shared/repos';
 import type { InboxItem, Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
 import { planInProgress } from '../planning';
 import { Answer } from './Inbox';
@@ -78,7 +78,7 @@ export function Board(p: {
   const several = repos.length > 1;
   // Which repo's tickets show (a project with several repos); null = all.
   const [only, setOnly] = useState<number | null>(null);
-  const shown = several && only != null ? p.tickets.filter((t) => repoOf(p.project, t).id === only) : p.tickets;
+  const shown = several && only != null ? p.tickets.filter((t) => reposOf(p.project, t).some((r) => r.id === only)) : p.tickets;
   const github = repos.some((r) => r.githubRepo);
   const COLUMNS = github ? GITHUB_COLUMNS : LOCAL_COLUMNS;
   const ready = repos.every((r) => r.defaultBranch);
@@ -172,10 +172,10 @@ export function Board(p: {
                   <button key={t.id} className={`card ${p.selected === t.id ? 'selected' : ''}`} onClick={() => p.onSelect(t.id)}>
                     <span className="card-top">
                       <span className="tid">#{t.id}</span>
-                      {several && <span className="chip-num repo" title={`In the ${repoOf(p.project, t).name} repo`}>{repoOf(p.project, t).name}</span>}
+                      {several && reposOf(p.project, t).map((r, i, all) => <span key={r.id} className="chip-num repo" title={all.length > 1 ? `Changes ${all.map((x) => x.name).join(', then ')}: one PR per repo, merged in that order` : `In the ${r.name} repo`}>{r.name}</span>)}
                       {s && t.status === 'in_progress' && <span className={`dot ${s.status}`} title={s.status} />}
                       {t.issue ? <span className="chip-num">#{t.issue}</span> : null}
-                      {t.pr ? <span className="chip-num">PR {t.pr}</span> : null}
+                      {t.pr ? <span className="chip-num">{prsOf(p.project, t).length > 1 ? `${prsOf(p.project, t).length} PRs` : `PR ${t.pr}`}</span> : null}
                       {labelFor(t.status, github) && <span className={`tag ${t.status}`}>{labelFor(t.status, github)}</span>}
                       {t.needsDesign && (t.status === 'planned' || t.status === 'approved') && <span className="tag in_design" title="Needs design: the designer writes a brief first and checks the result">Design</span>}
                       {t.needsNative && repoOf(p.project, t).testing !== 'web' && t.status !== 'merged' && <span className="tag" title="QA also checks it on a phone">Phone</span>}
@@ -189,7 +189,7 @@ export function Board(p: {
                       {p.costs?.[t.id] && (p.costs[t.id].usd > 0 || p.costs[t.id].outputTokens > 0) && <span className="note" title={spendLine(p.costs[t.id])}>{spendShort(p.costs[t.id])}</span>}
                       {t.status === 'approved' && waitingOn.length > 0 && <span className="note">needs {waitingOn.map((d) => `#${d}`).join(', ')}</span>}
                       {t.status === 'approved' && !waitingOn.length && (() => {
-                        const w = waitsFor(t, p.tickets);
+                        const w = waitsFor(t, p.tickets, p.project.repos);
                         if (w) return <span className="note" title={`Both change ${w.files.join(', ')}`}>waits for #{w.ticket}: same files ({w.files.slice(0, 2).join(', ')}{w.files.length > 2 ? '…' : ''})</span>;
                         return p.agents && p.agents.busy >= p.agents.max
                           ? <span className="note" title="Settings › General: Agents at once, all projects">waits for a free agent: {p.agents.busy} of {p.agents.max} busy in all projects</span> : null;

@@ -248,6 +248,7 @@ describe('repos', () => {
       db.prepare(`INSERT INTO tickets (id, project_id, title, spec, acceptance, depends_on, assignee, status, created_at, updated_at)
         VALUES (?, 7, 't', '', '[]', '[]', 'Amine', 'merged', 1, 1)`).run(id);
     }
+    db.prepare('UPDATE tickets SET pr = 12 WHERE id = 3').run();
     db.close();
     return file;
   };
@@ -260,6 +261,8 @@ describe('repos', () => {
       defaultBranch: 'main', githubRepo: 'me/morrow', startCommand: 'npx expo start --web --port $PORT', testing: 'ios', position: 0, copyFiles: [], setupCommand: null, checks: [], mergingDeploys: false, runsWith: [], appEnv: [] }]);
     expect(s.getProject(8)!.repos).toHaveLength(1);
     expect(s.listTickets(7).map((t) => t.repoId)).toEqual([p.repos[0].id, p.repos[0].id]);
+    // A ticket's PR is now kept with its repo (a ticket can have one per repo).
+    expect(s.listTickets(7).map((t) => t.parts)).toEqual([[{ repoId: p.repos[0].id, pr: 12, mergedAt: null }], [{ repoId: p.repos[0].id, pr: null, mergedAt: null }]]);
   });
 
   test('updating an older database keeps a copy of it as it was', () => {

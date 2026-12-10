@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Character, MemoryNote, Project, Role, Ticket } from '../../shared/types';
+import { appRepoOf, reposOf } from '../../shared/repos';
 
 const ROLE_TEXT: Record<Role, string> = {
   chief: `You are the chief: the one the user asks about anything in any of their projects, now or years back. You
@@ -231,15 +232,34 @@ export function buildSystemPrompt(o: PromptInput): string {
   if (!o.chief && o.project.repos.length > 1) {
     const list = o.project.repos.map((r) => `- ${r.name} (${r.kind}): ${r.path}, ${r.githubRepo ? `GitHub ${r.githubRepo}` : 'no GitHub remote'}`).join('\n');
     const mine = o.ticket ? o.project.repos.find((r) => r.id === o.ticket!.repoId) : undefined;
-    const rule = mine ? `Your ticket is in the ${mine.name} repo: that is the only one you change. Read the others when you need to look something up (an API, a config key).`
-      : o.role === 'lead' ? 'Every ticket names the one repo it changes (repo). Work that needs two repos is two tickets: the one that uses the other\'s change depends on it. In touches, paths start at the ticket\'s repo.'
-      : o.role === 'chat' ? 'You can read every repo. A ticket you propose names the one repo it changes (repo).'
+    const across = o.ticket && o.ticket.parts.length > 1 ? reposOf(o.project, o.ticket) : null;
+    const acrossRule = 'Only a small change that makes no sense in halves (a field added to the API and shown by the app) is one ticket across repos: name them in merge order (repo: "api, web"), each on GitHub, and start every path in touches with the repo\'s name.';
+    const rule = across ? (o.role === 'dev'
+      ? `Your ticket changes ${across.length} repos. Your folder holds a worktree of each, all on your branch: ${across.map((r) => `${r.name}/`).join(', ')}. ` +
+        `Commit in each repo you change (run git inside a repo's folder, not in the folder above them); leave one you didn't need untouched. ` +
+        `One PR is opened per repo and they are merged in this order: ${across.map((r) => r.name).join(', then ')}. Each must be safe to merge once the ones before it are in. ` +
+        `Paths you report start with the repo's folder (${across[0].name}/...). Read the project's other repos when you need to look something up.`
+      : `This ticket changes ${across.length} repos, merged in this order: ${across.map((r) => r.name).join(', then ')}. It is one change with one PR per repo.` + (
+        o.role === 'reviewer' || o.role === 'qa' || o.role === 'designer'
+          ? ` Your folder holds a copy of each, on the ticket's branch: ${across.map((r) => `${r.name}/`).join(', ')}. Run git inside a repo's folder, not in the folder above them (git diff <base>...HEAD in each); a repo with no diff was not changed.` : '') + (
+        o.role === 'reviewer'
+          ? ` Besides each repo's own code, check that the repos agree: what one sends is what the other reads (routes, field names, types, config keys), and each PR is safe to merge once the ones before it are in, in that order. Start each finding's file with the repo's folder (${across[0].name}/...): its comment then lands on that repo's PR.`
+          : o.role === 'qa' ? ' Test the change as a whole, the way a user meets it: the repos running together from your folder.' : ''))
+      : mine ? `Your ticket is in the ${mine.name} repo: that is the only one you change. Read the others when you need to look something up (an API, a config key).`
+      : o.role === 'lead' ? `Every ticket names the repo it changes (repo). Work that needs two repos is normally two tickets: the one that uses the other's change depends on it. In touches, paths start at the ticket's repo. ${acrossRule}`
+      : o.role === 'chat' ? `You can read every repo. A ticket you propose names the repo it changes (repo). ${acrossRule}`
       : 'You can read every repo.';
     parts.push(`## Repos\nThis project is made of several git repos.\n${list}\n${rule}`);
   }
   // What the user set up for the ticket's repo: agents can't change it, so they are told what Crewroom does with it.
-  const own = o.ticket ? o.project.repos.find((r) => r.id === o.ticket!.repoId) ?? o.project.repos[0] : undefined;
-  if (own && ['dev', 'reviewer', 'qa'].includes(o.role)) {
+  const several = !!o.ticket && o.ticket.parts.length > 1;
+  const setups = o.ticket && ['dev', 'reviewer', 'qa'].includes(o.role) ? reposOf(o.project, o.ticket) : [];
+  // In a ticket across repos, start_app starts the app and, from the same folder, the ticket's other repos.
+  const app = o.ticket ? appRepoOf(o.project, o.ticket) : undefined;
+  const sections: string[] = [];
+  for (const own of setups) {
+    const mineToo = several && own.id === app?.id ? setups.filter((r) => r.id !== own.id && r.startCommand) : [];
+    const fromMain = own.runsWith.filter((id) => !mineToo.some((r) => r.id === id));
     const made = [
       own.copyFiles.length ? `copied ${own.copyFiles.join(', ')} from the user's checkout (you can't read secrets files; the app can)` : '',
       own.setupCommand ? `ran the setup script: ${own.setupCommand}` : '',
@@ -247,14 +267,17 @@ export function buildSystemPrompt(o: PromptInput): string {
     const lines = [
       made.length ? `Crewroom got your folder ready: it ${made.join(', and ')}.` : '',
       own.checks.length ? `At hand-in Crewroom runs this repo's own checks, not the package.json scripts: ${own.checks.map((c) => `\`${c}\``).join(', ')}. Run them yourself first.` : '',
-      own.runsWith.length ? (() => {
-        const names = own.runsWith.map((id) => o.project.repos.find((r) => r.id === id)?.name).filter(Boolean).join(', ');
-        return `start_app also starts ${names} from ${own.runsWith.length > 1 ? 'their' : 'its'} main branch (a clean copy, not part of your change)${own.appEnv.length ? `, and your app gets ${own.appEnv.join(', ')}` : ''}. app_logs with repo shows ${own.runsWith.length > 1 ? "one's" : 'its'} output.`;
+      several && own.id === app?.id && own.startCommand ? `start_app starts ${own.name}${mineToo.length ? `, and with it ${mineToo.map((r) => r.name).join(', ')} from your folder too (${o.role === 'dev' ? 'your' : "the ticket's"} change, started again each time you call it)` : ''}.` : '',
+      fromMain.length && (!several || own.id === app?.id) ? (() => {
+        const names = fromMain.map((id) => o.project.repos.find((r) => r.id === id)?.name).filter(Boolean).join(', ');
+        return `start_app also starts ${names} from ${fromMain.length > 1 ? 'their' : 'its'} main branch (a clean copy, not part of your change)${own.appEnv.length ? `, and your app gets ${own.appEnv.join(', ')}` : ''}. app_logs with repo shows ${fromMain.length > 1 ? "one's" : 'its'} output.`;
       })() : '',
+      several && fs.existsSync(`${own.path}/package.json`) ? `run_tests runs its package.json scripts with repo: "${own.name}".` : '',
       own.setupCommand || own.checks.length ? 'Only the user changes the setup script and the checks (Project settings): if one is wrong, say so when you hand in or block the ticket.' : '',
     ].filter(Boolean);
-    if (lines.length) parts.push(`## This repo's setup\n${lines.join('\n')}`);
+    if (lines.length) sections.push(several ? `### ${own.name}\n${lines.join('\n')}` : lines.join('\n'));
   }
+  if (sections.length) parts.push(`## ${several ? "Your repos' setup" : "This repo's setup"}\n${sections.join('\n\n')}`);
   if (o.chief) {
     parts.push(`## What you know now\n${o.chief.overview}`);
     if (o.chief.earlier) parts.push(`## Earlier in this chat\n${o.chief.earlier}`);

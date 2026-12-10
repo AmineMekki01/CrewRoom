@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Db } from './db';
 import { turnRows, type TurnRow } from '../crew/cost';
-import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Repo, RepoDraft, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, Provider, Meeting, MeetingKind, MeetingMessage } from '../../shared/types';
+import type { Feature, InboxItem, PermissionRule, InboxKind, Message, Project, Proposal, Repo, RepoDraft, Role, Session, StoredEvent, SwarmEvent, Ticket, TicketDraft, TicketPart, Provider, Meeting, MeetingKind, MeetingMessage } from '../../shared/types';
 
 type Row = Record<string, any>;
 
@@ -15,9 +15,10 @@ const toRepo = (r: Row): Repo => ({
 const repoColumns = { name: 'name', kind: 'kind', defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing',
   copyFiles: 'copy_files', setupCommand: 'setup_command', checks: 'checks', mergingDeploys: 'merging_deploys', runsWith: 'runs_with', appEnv: 'app_env' } as const;
 /** Tickets with the repo each belongs to. */
-const TICKETS = 'SELECT *, (SELECT repo_id FROM ticket_repos WHERE ticket_id = tickets.id ORDER BY position LIMIT 1) AS repo_id FROM tickets';
-const toTicket = (r: Row): Ticket => ({
-  id: r.id, projectId: r.project_id, repoId: r.repo_id ?? null, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
+const TICKETS = `SELECT *, (SELECT json_group_array(json_object('repoId', repo_id, 'pr', pr, 'mergedAt', merged_at))
+  FROM (SELECT repo_id, pr, merged_at FROM ticket_repos WHERE ticket_id = tickets.id ORDER BY position, rowid)) AS parts FROM tickets`;
+const toTicket = (r: Row, parts: TicketPart[] = JSON.parse(r.parts)): Ticket => ({
+  id: r.id, projectId: r.project_id, repoId: parts[0]?.repoId ?? null, parts, title: r.title, spec: r.spec, acceptance: JSON.parse(r.acceptance),
   dependsOn: JSON.parse(r.depends_on), assignee: r.assignee, status: r.status, notes: r.notes, branch: r.branch,
   worktree: r.worktree, port: r.port, issue: r.issue, pr: r.pr, reviewer: r.reviewer, qa: r.qa, failures: r.failures,
   verdicts: JSON.parse(r.verdicts), round: r.round, appRound: r.app_round, origin: r.origin ?? 'plan', needsDesign: !!r.needs_design, needsNative: !!r.needs_native, packages: r.packages ? JSON.parse(r.packages) : null, designer: r.designer ?? null, designBrief: r.design_brief ?? null, touches: JSON.parse(r.touches ?? '[]'), size: r.size ? JSON.parse(r.size) : null, handin: r.handin ? JSON.parse(r.handin) : null, createdAt: r.created_at, updatedAt: r.updated_at,
@@ -195,6 +196,13 @@ export class Store {
     return this.getTicket(ticketId)!;
   }
 
+  /** A ticket's PR in one of its repos, and when that PR merged. */
+  setPart(ticketId: number, repoId: number, patch: { pr?: number | null; mergedAt?: number | null }): Ticket {
+    if (patch.pr !== undefined) this.db.prepare('UPDATE ticket_repos SET pr = ? WHERE ticket_id = ? AND repo_id = ?').run(patch.pr, ticketId, repoId);
+    if (patch.mergedAt !== undefined) this.db.prepare('UPDATE ticket_repos SET merged_at = ? WHERE ticket_id = ? AND repo_id = ?').run(patch.mergedAt, ticketId, repoId);
+    return this.getTicket(ticketId)!;
+  }
+
   /** Adds a lead's ticket plan in one transaction, resolving dependency keys to ticket ids. */
   createTickets(projectId: number, drafts: TicketDraft[], origin: Ticket['origin'] = 'plan'): Ticket[] {
     return this.db.transaction(() => {
@@ -203,9 +211,16 @@ export class Store {
       const repos = this.getProject(projectId)!.repos;
       const names = repos.map((r) => r.name).join(' or ');
       for (const d of drafts) {
-        if (!d.repo && repos.length > 1) throw new Error(`ticket "${d.key}": name its repo (repo): ${names}`);
-        const repo = d.repo ? repos.find((r) => r.name.toLowerCase() === d.repo!.trim().toLowerCase()) : repos[0];
-        if (!repo) throw new Error(`ticket "${d.key}": no repo "${d.repo}" in this project: ${names}`);
+        if (!d.repo?.trim() && repos.length > 1) throw new Error(`ticket "${d.key}": name its repo (repo): ${names}`);
+        // Several names ("api, web") make a ticket across repos, merged in that order.
+        const wanted = d.repo?.trim() ? [...new Set(d.repo.split(',').map((n) => n.trim().toLowerCase()).filter(Boolean))] : [repos[0].name.toLowerCase()];
+        const mine = wanted.map((n) => {
+          const repo = repos.find((r) => r.name.toLowerCase() === n);
+          if (!repo) throw new Error(`ticket "${d.key}": no repo "${n}" in this project: ${names}`);
+          return repo;
+        });
+        const local = mine.length > 1 && mine.find((r) => !r.githubRepo);
+        if (local) throw new Error(`ticket "${d.key}": a ticket across several repos opens one PR per repo, and ${local.name} has no GitHub remote. Make it one ticket per repo instead.`);
         const { lastInsertRowid } = this.db
           .prepare(
             `INSERT INTO tickets (project_id, title, spec, acceptance, depends_on, assignee, status, origin, needs_design, needs_native, touches, created_at, updated_at)
@@ -213,7 +228,7 @@ export class Store {
           )
           .run(projectId, d.title, d.spec, JSON.stringify(d.acceptance), d.assignee, origin, d.needsDesign ? 1 : 0, d.needsNative ? 1 : 0, JSON.stringify(d.touches ?? []), now, now);
         ids.set(d.key, Number(lastInsertRowid));
-        this.db.prepare('INSERT INTO ticket_repos (ticket_id, repo_id) VALUES (?, ?)').run(lastInsertRowid, repo.id);
+        mine.forEach((repo, i) => this.db.prepare('INSERT INTO ticket_repos (ticket_id, repo_id, position) VALUES (?, ?, ?)').run(lastInsertRowid, repo.id, i));
       }
       for (const d of drafts) {
         const deps = d.dependsOn.map((k) => {
@@ -233,7 +248,7 @@ export class Store {
   }
 
   listTickets(projectId: number): Ticket[] {
-    return (this.db.prepare(`${TICKETS} WHERE project_id = ? ORDER BY id`).all(projectId) as Row[]).map(toTicket);
+    return (this.db.prepare(`${TICKETS} WHERE project_id = ? ORDER BY id`).all(projectId) as Row[]).map((r) => toTicket(r));
   }
 
   updateTicket(id: number, patch: TicketPatch): Ticket {
