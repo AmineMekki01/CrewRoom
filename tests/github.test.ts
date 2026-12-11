@@ -85,15 +85,15 @@ test("prState reads the PR's checks: failing, passing and running ones, leaving 
     { __typename: 'StatusContext', context: 'jenkins/pr', state: 'ERROR', targetUrl: 'https://ci.example.com/job/1' },
     { __typename: 'StatusContext', context: 'jenkins/deploy-preview', state: 'PENDING', targetUrl: '' },
   ];
-  const { gh, calls } = fake(() => JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc123', statusCheckRollup: rollup }));
-  expect(await gh.prState('/p', 4)).toEqual({ state: 'OPEN', mergeable: 'MERGEABLE', head: 'abc123', checks: [
+  const { gh, calls } = fake(() => JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc123', statusCheckRollup: rollup, reviewDecision: 'REVIEW_REQUIRED' }));
+  expect(await gh.prState('/p', 4)).toEqual({ state: 'OPEN', mergeable: 'MERGEABLE', head: 'abc123', review: 'needed', checks: [
     { name: 'GitGuardian Security Checks', state: 'pass', link: 'https://dashboard.gitguardian.com' },
     { name: 'test', state: 'fail', link: 'https://github.com/me/notes/actions/runs/7/job/9' },
     { name: 'build', state: 'pending', link: 'https://github.com/me/notes/actions/runs/7/job/10' },
     { name: 'jenkins/pr', state: 'fail', link: 'https://ci.example.com/job/1' },
     { name: 'jenkins/deploy-preview', state: 'pending', link: null },
   ] });
-  expect(calls[0].args).toEqual(['pr', 'view', '4', '--json', 'state,mergeable,headRefOid,statusCheckRollup']);
+  expect(calls[0].args).toEqual(['pr', 'view', '4', '--json', 'state,mergeable,headRefOid,statusCheckRollup,reviewDecision']);
 });
 
 test("checkLog gets the end of a failed GitHub Actions job's log, without the job and time on every line", async () => {

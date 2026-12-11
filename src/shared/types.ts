@@ -104,8 +104,13 @@ export interface PrCheck { name: string; state: 'pass' | 'fail' | 'pending'; lin
  * a review's own text (id: the review).
  */
 export interface PrComment { id: number; by: string; text: string; file?: string; line?: number; review?: boolean }
-/** checks: null until GitHub was asked about this PR's last commit. comments: the ones the dev was sent to answer. */
-export interface TicketPart { repoId: number; pr: number | null; mergedAt: number | null; checks: PrCheck[] | null; comments: PrComment[] | null }
+/** Whether the people GitHub asks to approve a PR did: still needed, approved, or one of them asked for changes. */
+export type Approval = 'needed' | 'approved' | 'changes';
+/**
+ * checks: null until GitHub was asked about this PR's last commit. comments: the ones the dev was sent to answer.
+ * approval: null where the repo asks for none.
+ */
+export interface TicketPart { repoId: number; pr: number | null; mergedAt: number | null; checks: PrCheck[] | null; comments: PrComment[] | null; approval: Approval | null }
 
 export interface Ticket {
   id: number;

@@ -44,7 +44,7 @@ test('a ticket can name several repos: they are kept in the order given, which i
   expect(a.parts.map((x) => x.repoId)).toEqual([api.id, web.id]);
   expect(a.repoId).toBe(api.id);
   expect(b.parts.map((x) => x.repoId)).toEqual([web.id, api.id]);
-  expect(c.parts).toEqual([{ repoId: web.id, pr: null, mergedAt: null, checks: null, comments: null }]);
+  expect(c.parts).toEqual([{ repoId: web.id, pr: null, mergedAt: null, checks: null, comments: null, approval: null }]);
   expect(() => team.proposePlan(acmeId, 0, [draft('d', 'api, mobile')])).toThrow(/no repo "mobile" in this project: api or web/);
 });
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { isLarge, sizeText } from '../../../shared/review';
 import type { Character, Repo, Session, Ticket, TicketSpend } from '../../../shared/types';
 import { spendBy, spendLine } from '../../../shared/spend';
-import { checksLabel, mergeStep, prsOf, reposOf } from '../../../shared/repos';
+import { checksLabel, mergeStep, prsOf, reposOf, waitsForTeammate } from '../../../shared/repos';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
@@ -134,6 +134,7 @@ export function TicketPanel(p: {
                       {prs.length > 1 ? `${x.repo.name} ` : ''}PR #{x.pr}{x.mergedAt && prs.length > 1 ? ' ✓' : ''}
                     </button>
                     {ci && <button className={`chip-num check ${ci.state}`} title={ci.title} onClick={() => swarm.openExternal(ci.link ?? `${url}/checks`)}>{ci.text}</button>}
+                    {part?.approval && <button className={`chip-num check ${{ needed: 'pending', approved: 'pass', changes: 'fail' }[part.approval]}`} title="What GitHub says of the approval this repo asks of teammates" onClick={() => swarm.openExternal(url)}>{{ needed: 'approval needed', approved: '✓ approved', changes: 'changes requested' }[part.approval]}</button>}
                     {asked.length > 0 && <button className="chip-num check pending" title={`To answer: ${asked.map((c) => `${c.by}: ${c.text}`).join(' · ')}`} onClick={() => swarm.openExternal(url)}>💬 {asked.length} to answer</button>}
                   </span>
                 );
@@ -197,13 +198,14 @@ export function TicketPanel(p: {
               {step.stopsAt && ` It stops before ${step.stopsAt.repo.name} #${step.stopsAt.pr}, whose merge deploys.`}
             </div>
           )}
+          {waitsForTeammate(t) && <div className="note">Reviewed and tested here. GitHub asks for a teammate's approval before this can merge: Merge works once it has it, and the ticket closes by itself if they merge it there.</div>}
           <div className="row-actions">
             {prs.length > 1 && t.status === 'ready_to_merge' && step.now.length > 0 && (
-              <button className="primary" onClick={p.onMerge} title={step.now[0].repo.mergingDeploys ? `Merging ${step.now[0].repo.name} deploys` : undefined}>
+              <button className="primary" disabled={waitsForTeammate(t)} onClick={p.onMerge} title={step.now[0].repo.mergingDeploys ? `Merging ${step.now[0].repo.name} deploys` : undefined}>
                 {step.now.length > 1 ? `Merge ${step.now.length} PRs` : `Merge ${step.now[0].repo.name}`}{step.now[0].repo.mergingDeploys ? ' and deploy' : ''}
               </button>
             )}
-            {prs.length < 2 && ((githubRepo && t.status === 'ready_to_merge') || (!githubRepo && t.status === 'in_review')) && <button className="primary" onClick={p.onMerge} title={p.repo.mergingDeploys ? `Merging ${p.repo.name} deploys` : undefined}>{p.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'}</button>}
+            {prs.length < 2 && ((githubRepo && t.status === 'ready_to_merge') || (!githubRepo && t.status === 'in_review')) && <button className="primary" disabled={waitsForTeammate(t)} onClick={p.onMerge} title={p.repo.mergingDeploys ? `Merging ${p.repo.name} deploys` : undefined}>{p.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'}</button>}
             {t.status === 'blocked' && <button className="primary" onClick={() => { p.onRetry(retryNote); setRetryNote(''); }}>Retry</button>}
             {p.session && <button onClick={() => p.onOpenSession(p.session!.id)}>Open session</button>}
             {t.status !== 'merged' && <button className="linkish" onClick={p.onAbandon}>Abandon</button>}

@@ -1171,3 +1171,39 @@ test('an answer GitHub refuses blocks the ticket, so the comment does not come b
   t = await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Answered.', howTested: 'No change.', replies: [{ comment: 1, reply: 'It has no path.' }] });
   expect(t).toMatchObject({ status: 'blocked', round: 2, notes: expect.stringMatching(/Couldn't post Amine's answer to alice on PR #\d+: reply failed/) });
 });
+
+test("a PR that needs a teammate's approval waits: the ready card says so, Merge refuses, and the approval renews the card", async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', review: 'needed' });
+  t = await readyAfter(c, t);
+  expect(t).toMatchObject({ status: 'ready_to_merge', parts: [expect.objectContaining({ approval: 'needed' })] });
+  const card = () => c.team.inbox(c.projectId).filter((i) => i.kind === 'review');
+  expect(card()[0].text).toContain("needs a teammate's approval on GitHub");
+  await expect(c.team.merge(t.id)).rejects.toThrow(new RegExp(`PR #${t.pr} needs a teammate's approval on GitHub`));
+  expect(c.github.called('mergePr')).toEqual([]);
+  expect(c.store.getTicket(t.id)!.status).toBe('ready_to_merge');
+  await c.team.pipeline.poll(); // still waiting: nothing new to say
+  const first = card()[0].id;
+  expect(card()).toHaveLength(1);
+
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', review: 'approved' });
+  await c.team.pipeline.poll();
+  expect(c.store.getTicket(t.id)).toMatchObject({ status: 'ready_to_merge', parts: [expect.objectContaining({ approval: 'approved' })] });
+  expect(card()).toHaveLength(1);
+  expect(card()[0].id).not.toBe(first);
+  expect(card()[0].text).toContain('approved on GitHub ✅');
+  expect((await c.team.merge(t.id)).status).toBe('merged');
+});
+
+test('a teammate who asked for changes on GitHub stops Merge; a PR merged there by a teammate closes the ticket', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', review: 'changes' });
+  t = await readyAfter(c, t);
+  expect(c.team.inbox(c.projectId).find((i) => i.kind === 'review')!.text).toContain('a teammate asked for changes on GitHub');
+  await expect(c.team.merge(t.id)).rejects.toThrow(/A teammate asked for changes on PR #\d+ on GitHub/);
+  c.github.setPr(t.pr!, { state: 'MERGED', mergeable: 'UNKNOWN' });
+  await c.team.pipeline.poll();
+  expect(c.store.getTicket(t.id)!.status).toBe('merged');
+});

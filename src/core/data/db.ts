@@ -156,6 +156,8 @@ export const migrations: string[] = [
   'ALTER TABLE ticket_repos ADD COLUMN checks TEXT;',
   // What teammates wrote on each PR that its dev was sent to answer.
   'ALTER TABLE ticket_repos ADD COLUMN comments TEXT;',
+  // Whether the teammates GitHub asks to approve each PR did.
+  'ALTER TABLE ticket_repos ADD COLUMN approval TEXT;',
 ];
 
 export function openDb(file: string): Db {

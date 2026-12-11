@@ -1,4 +1,4 @@
-import type { PrCheck, Project, Repo, Ticket } from './types';
+import type { Approval, PrCheck, Project, Repo, Ticket } from './types';
 
 /** The repo a ticket's work happens in. */
 export const repoOf = (p: Pick<Project, 'repos'>, t: Pick<Ticket, 'repoId'>): Repo => p.repos.find((r) => r.id === t.repoId) ?? p.repos[0];
@@ -58,3 +58,10 @@ export const appRepoOf = (p: Pick<Project, 'repos'>, t: Pick<Ticket, 'parts'>): 
 /** The comments on the ticket's PRs its dev was sent to answer, numbered as the dev was given them. */
 export const commentsOf = (t: Pick<Ticket, 'parts'>) => t.parts.filter((x) => x.pr != null && !x.mergedAt)
   .flatMap((x) => (x.comments ?? []).map((c) => ({ ...c, repoId: x.repoId, pr: x.pr! }))).map((c, i) => ({ ...c, n: i + 1 }));
+/** What GitHub says of teammates' approval of the ticket's PRs still to merge, the worst first. Null where none is asked for. */
+export const approvalOf = (t: Pick<Ticket, 'parts'>): Approval | null => {
+  const all = t.parts.filter((x) => x.pr != null && !x.mergedAt).map((x) => x.approval);
+  return (['changes', 'needed', 'approved'] as const).find((a) => all.includes(a)) ?? null;
+};
+/** Passed review and QA here, and GitHub still wants a teammate's approval: nothing is left for the user to do but wait. */
+export const waitsForTeammate = (t: Pick<Ticket, 'parts' | 'status'>): boolean => t.status === 'ready_to_merge' && ['changes', 'needed'].includes(approvalOf(t) ?? '');

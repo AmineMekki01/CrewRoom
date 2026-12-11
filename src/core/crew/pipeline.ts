@@ -4,8 +4,8 @@ import { branchStatus, createDetachedWorktree, fetchBranch, forgetMerged, markMe
 import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proofMarkdown, publishProof, shortenVideos, sweepProof, type Proof } from '../workspace/evidence';
 import type { Team } from './team';
 import { LARGE_CHANGE, packagesNote, sizeText } from '../../shared/review';
-import type { ConsoleError, PrCheck, CriterionCheck, Handin, Project, Repo, ScenarioResult, Ticket, Verdict } from '../../shared/types';
-import { appRepoOf, commentsOf, copyOf, mergeStep, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
+import type { Approval, ConsoleError, PrCheck, CriterionCheck, Handin, Project, Repo, ScenarioResult, Ticket, Verdict } from '../../shared/types';
+import { appRepoOf, approvalOf, commentsOf, copyOf, mergeStep, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -375,6 +375,12 @@ export class Pipeline {
       const state = await team.github.prState(x.repo.path, x.pr);
       if (state.state === 'CLOSED') throw new Error(`${name(x)} is closed on GitHub. Reopen it there, or abandon the ticket.${done()}`);
       if (state.state !== 'MERGED') {
+        // The repo's rules ask for an approval the user can't give themselves: GitHub would refuse the merge.
+        if (state.review === 'needed' || state.review === 'changes') {
+          this.keepApproval(t, x.repo, state.review);
+          throw new Error((state.review === 'needed' ? `${name(x)} needs a teammate's approval on GitHub before it can merge. Merge here once it has it, or let them merge there: the ticket closes by itself.`
+            : `A teammate asked for changes on ${name(x)} on GitHub: it can't merge until they approve.`) + done());
+        }
         if (state.mergeable === 'CONFLICTING') {
           await this.conflicted(t, p, x);
           throw new Error(`${name(x)} conflicts with ${x.repo.defaultBranch}, so it went back to ${t.assignee} to rebase. It comes back through review and QA.${done()}`);
@@ -441,10 +447,12 @@ export class Pipeline {
         if (!prs.length) continue;
         let closed: (typeof prs)[number] | null = null;
         let failing = false;
+        let approved = false;
         for (const x of prs) {
           if (x.mergedAt) continue;
           const state = await team.github.prState(x.repo.path, x.pr).catch(() => null);
           if (state?.state === 'OPEN' && state.checks) failing ||= this.keepChecks(t, x.repo, state.checks).some((c) => c.state === 'fail');
+          if (state?.state === 'OPEN') approved = this.keepApproval(t, x.repo, state.review ?? null) || approved;
           if (state?.state === 'MERGED') {
             await this.partMerged(t, x);
           } else if (state?.state === 'CLOSED') closed ??= x;
@@ -453,8 +461,10 @@ export class Pipeline {
         else if (closed && t.status !== 'blocked') team.blockTicket(t.id, `PR #${closed.pr}${prs.length > 1 ? ` (${closed.repo.name})` : ''} was closed without merging.`);
         // A check that fails, or a teammate's comment, once the ticket is waiting for the user's Merge sends it back; earlier, the next step looks.
         else if (t.status === 'ready_to_merge') {
-          await (failing ? this.checksFailed(t, p) : Promise.resolve(null)).then((held) => held ?? this.commentsWaiting(t, p, true))
-            .catch((e) => console.error(`checks and comments of #${t.id} failed:`, e));
+          const held = await (failing ? this.checksFailed(t, p) : Promise.resolve(null)).then((h) => h ?? this.commentsWaiting(t, p, true))
+            .catch((e) => { console.error(`checks and comments of #${t.id} failed:`, e); return 'unknown'; });
+          // The approval it waited for is there: the ready card says so, as new.
+          if (!held && approved) await this.ready(team.store.getTicket(t.id)!, p).catch((e) => console.error(`ready card of #${t.id} failed:`, e));
         }
       }
     }
@@ -467,6 +477,13 @@ export class Pipeline {
     return checks;
   }
 
+  /** Keeps whether teammates approved the PR on GitHub, for the board and the ticket panel. True when a PR that waited is approved now. */
+  private keepApproval(t: Ticket, repo: Repo, approval: Approval | null): boolean {
+    const had = t.parts.find((x) => x.repoId === repo.id)?.approval ?? null;
+    if (had !== approval) this.team.emit('ticket', this.team.store.setPart(t.id, repo.id, { approval }));
+    return had === 'needed' && approval === 'approved';
+  }
+
   /**
    * CI: a check failing on the last commit of one of the ticket's PRs sends the ticket back to its dev, with the end of
    * the check's log (the dev can't reach GitHub). Returns what failed in a sentence, or null when nothing did.
@@ -477,7 +494,9 @@ export class Pipeline {
     for (const x of mergeStep(p, t).left) {
       if (!x.repo.githubRepo) continue;
       const state = await team.github.prState(x.repo.path, x.pr).catch(() => null);
-      if (state?.state !== 'OPEN' || !state.checks) continue;
+      if (state?.state !== 'OPEN') continue;
+      this.keepApproval(t, x.repo, state.review ?? null);
+      if (!state.checks) continue;
       this.keepChecks(t, x.repo, state.checks);
       // Until GitHub has seen the last push, what it shows is about an older commit.
       if (state.head && t.branch && state.head !== await tipOf(x.repo.path, t.branch).catch(() => state.head)) continue;
@@ -734,6 +753,11 @@ export class Pipeline {
     const running = checks.filter((c) => c.state === 'pending');
     if (running.length) parts.push(`⏳ checks still running: ${running.map((c) => c.name).join(', ')}`);
     else if (checks.length) parts.push('checks ✅');
+    // An approval the repo's rules ask of teammates: the user can only wait for it (or for them to merge there).
+    const approval = approvalOf(updated);
+    if (approval === 'needed') parts.push("⏳ needs a teammate's approval on GitHub: Merge works once it has it, and the ticket closes by itself if they merge there");
+    else if (approval === 'changes') parts.push('⚠ a teammate asked for changes on GitHub');
+    else if (approval === 'approved') parts.push('approved on GitHub ✅');
     if (left.length > 1) parts.push(`Merge merges them in this order: ${left.map((x) => x.repo.name).join(', then ')}${stopsAt ? `. It stops before ${stopsAt.repo.name}, whose merge deploys` : ''}`);
     else if (prs.length > 1 && left.length) parts.push(`${prs.length - 1} of ${prs.length} merged: Merge merges ${left[0].repo.name}`);
     const dev = team.store.sessionForTicket(t.id);

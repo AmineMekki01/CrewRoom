@@ -3,13 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { PrCheck, PrComment } from '../../shared/types';
+import type { Approval, PrCheck, PrComment } from '../../shared/types';
 
 /** Runs a command and returns stdout; rejects with stderr in the message. */
 export type Exec = (cmd: string, args: string[], cwd: string) => Promise<string>;
 
-/** head: the PR's last commit. checks: its CI checks (left out when GitHub wasn't asked). */
-export interface PrState { state: 'OPEN' | 'MERGED' | 'CLOSED'; mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'; head?: string; checks?: PrCheck[] }
+/** head: the PR's last commit. checks: its CI checks (left out when GitHub wasn't asked). review: the approval the repo's rules ask for, where they do. */
+export interface PrState { state: 'OPEN' | 'MERGED' | 'CLOSED'; mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'; head?: string; checks?: PrCheck[]; review?: Approval }
 
 /** What Crewroom does on GitHub. Only the app pushes and writes there, never the agents. */
 export interface GitHub {
@@ -116,8 +116,9 @@ export function ghCli(exec: Exec = defaultExec): GitHub {
     createPr: async (p, o) => numberFromUrl(await gh(p, 'pr', 'create', '--head', o.head, '--base', o.base, '--title', o.title, '--body', o.body)),
     comment: async (p, pr, body) => void (await gh(p, 'pr', 'comment', String(pr), '--body', body)),
     prState: async (p, pr) => {
-      const j = JSON.parse(await gh(p, 'pr', 'view', String(pr), '--json', 'state,mergeable,headRefOid,statusCheckRollup'));
-      return { state: j.state, mergeable: j.mergeable, head: j.headRefOid, checks: toChecks(j.statusCheckRollup) };
+      const j = JSON.parse(await gh(p, 'pr', 'view', String(pr), '--json', 'state,mergeable,headRefOid,statusCheckRollup,reviewDecision'));
+      const review = ({ REVIEW_REQUIRED: 'needed', APPROVED: 'approved', CHANGES_REQUESTED: 'changes' } as Record<string, Approval>)[j.reviewDecision];
+      return { state: j.state, mergeable: j.mergeable, head: j.headRefOid, checks: toChecks(j.statusCheckRollup), ...(review ? { review } : {}) };
     },
     mergePr: async (p, pr) => void (await gh(p, 'pr', 'merge', String(pr), '--merge')),
     checkLog: async (p, link) => {
