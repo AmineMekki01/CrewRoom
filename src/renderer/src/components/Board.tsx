@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { commentsOf, prsOf, repoOf, reposOf, ticketChecks } from '../../../shared/repos';
+import { commentsOf, prsOf, repoOf, reposOf, ticketChecks, waitsForTeammate } from '../../../shared/repos';
 import type { InboxItem, Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
 import { planInProgress } from '../planning';
 import { Answer } from './Inbox';
@@ -161,7 +161,8 @@ export function Board(p: {
       )}
       <div className="columns">
         {COLUMNS.map((col) => {
-          const items = shown.filter((t) => col.statuses.includes(t.status));
+          // A ticket waiting for a teammate's approval on GitHub is still in review, not waiting on the user.
+          const items = shown.filter((t) => col.statuses.includes(waitsForTeammate(t) ? 'in_review' : t.status));
           return (
             <section key={col.title} className="column">
               <h2>{col.title} <span className="count">{items.length}</span></h2>
@@ -178,7 +179,8 @@ export function Board(p: {
                       {t.pr ? <span className="chip-num">{prsOf(p.project, t).length > 1 ? (prsOf(p.project, t).some((x) => x.mergedAt) && t.status !== 'merged' ? `${prsOf(p.project, t).filter((x) => x.mergedAt).length} of ${prsOf(p.project, t).length} merged` : `${prsOf(p.project, t).length} PRs`) : `PR ${t.pr}`}</span> : null}
                       {t.status !== 'merged' && ticketChecks(t) && <span className={`chip-num check ${ticketChecks(t)!.state}`} title={ticketChecks(t)!.title}>{ticketChecks(t)!.text}</span>}
                       {t.status !== 'merged' && commentsOf(t).length > 0 && <span className="chip-num check pending" title={`Comments on the PR to answer, from ${[...new Set(commentsOf(t).map((c) => c.by))].join(', ')}`}>💬 {commentsOf(t).length}</span>}
-                      {labelFor(t.status, github) && <span className={`tag ${t.status}`}>{labelFor(t.status, github)}</span>}
+                      {waitsForTeammate(t) ? <span className="tag in_review" title="Reviewed and tested here. GitHub asks for a teammate's approval before it can merge">Waiting for a teammate</span>
+                        : labelFor(t.status, github) && <span className={`tag ${t.status}`}>{labelFor(t.status, github)}</span>}
                       {t.needsDesign && (t.status === 'planned' || t.status === 'approved') && <span className="tag in_design" title="Needs design: the designer writes a brief first and checks the result">Design</span>}
                       {t.needsNative && repoOf(p.project, t).testing !== 'web' && t.status !== 'merged' && <span className="tag" title="QA also checks it on a phone">Phone</span>}
                     </span>
