@@ -6,7 +6,7 @@ import type { ToolCtx } from '../src/core/crew/teamTools';
 /** A crew with a second project, "acme", made of two repos: api (a service) and web (an Expo app). */
 export async function acme(o: { github?: boolean; browser?: null; designer?: boolean } = {}) {
   const github = fakeGitHub({ repo: o.github === false ? null : 'me/notes' });
-  if (o.github !== false) github.gh.repoOf = async (dir: string) => `me/${path.basename(dir)}`;
+  if (o.github !== false) github.gh.repoOf = async (dir: string) => ({ repo: `me/${path.basename(dir)}`, host: null });
   const c = await crew({ github, designer: o.designer, ...(o.browser === null ? { browser: null } : {}) });
   const root = tmp('acme-');
   const mk = (name: string, files: Record<string, string>) => {

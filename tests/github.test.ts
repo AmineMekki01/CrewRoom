@@ -31,7 +31,7 @@ test('createPr returns the PR number', async () => {
 
 test('repoOf is null when gh fails', async () => {
   expect(await fake(() => new Error('no git remotes found')).gh.repoOf('/p')).toBeNull();
-  expect(await fake(() => 'me/notes\n').gh.repoOf('/p')).toBe('me/notes');
+  expect(await fake(() => 'me/notes\n').gh.repoOf('/p')).toEqual({ repo: 'me/notes', host: null });
 });
 
 test('prState parses state and mergeable', async () => {

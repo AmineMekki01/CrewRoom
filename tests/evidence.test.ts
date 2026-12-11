@@ -40,7 +40,7 @@ test('listProof classifies images and videos and ignores the rest', () => {
 test('first publish creates the orphan branch with only the proof', async () => {
   const { dir, origin } = project();
   const home = tmp('home-');
-  const out = await publishProof({ home, projectId: 3, projectPath: dir, repo: 'me/notes', ticketId: 7, round: 2, role: 'qa', proofs: proofs() });
+  const out = await publishProof({ home, projectId: 3, projectPath: dir, repo: { githubRepo: 'me/notes', host: null }, ticketId: 7, round: 2, role: 'qa', proofs: proofs() });
   expect(out.map((p) => p.url)).toEqual([
     'https://github.com/me/notes/blob/crewroom-evidence/t7/r2-qa/a-home.png?raw=true',
     'https://github.com/me/notes/blob/crewroom-evidence/t7/r2-qa/b-flow.webm?raw=true',
@@ -52,8 +52,8 @@ test('first publish creates the orphan branch with only the proof', async () => 
 test('second publish adds to the branch', async () => {
   const { dir, origin } = project();
   const home = tmp('home-');
-  await publishProof({ home, projectId: 3, projectPath: dir, repo: 'me/notes', ticketId: 7, round: 1, role: 'dev', proofs: proofs(1) });
-  await publishProof({ home, projectId: 3, projectPath: dir, repo: 'me/notes', ticketId: 7, round: 1, role: 'qa', proofs: proofs(1) });
+  await publishProof({ home, projectId: 3, projectPath: dir, repo: { githubRepo: 'me/notes', host: null }, ticketId: 7, round: 1, role: 'dev', proofs: proofs(1) });
+  await publishProof({ home, projectId: 3, projectPath: dir, repo: { githubRepo: 'me/notes', host: null }, ticketId: 7, round: 1, role: 'qa', proofs: proofs(1) });
   expect(git(origin, ['ls-tree', '-r', '--name-only', 'crewroom-evidence']).split('\n')).toEqual(['t7/r1-dev/a-home.png', 't7/r1-qa/a-home.png']);
   expect(git(dir, ['branch', '--show-current'])).toBe('main');
 });
@@ -61,7 +61,7 @@ test('second publish adds to the branch', async () => {
 test('a failed push returns local-only proof', async () => {
   const { dir } = project();
   git(dir, ['remote', 'remove', 'origin']);
-  const out = await publishProof({ home: tmp('home-'), projectId: 3, projectPath: dir, repo: 'me/notes', ticketId: 7, round: 1, role: 'dev', proofs: proofs() });
+  const out = await publishProof({ home: tmp('home-'), projectId: 3, projectPath: dir, repo: { githubRepo: 'me/notes', host: null }, ticketId: 7, round: 1, role: 'dev', proofs: proofs() });
   expect(out.every((p) => p.url === null)).toBe(true);
 });
 

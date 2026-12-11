@@ -11,9 +11,10 @@ export type Exec = (cmd: string, args: string[], cwd: string) => Promise<string>
 /** head: the PR's last commit. checks: its CI checks (left out when GitHub wasn't asked). review: the approval the repo's rules ask for, where they do. */
 export interface PrState { state: 'OPEN' | 'MERGED' | 'CLOSED'; mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'; head?: string; checks?: PrCheck[]; review?: Approval }
 
-/** What Crewroom does on GitHub. Only the app pushes and writes there, never the agents. */
+/** What Crewroom does on GitHub, or on GitLab (where a PR is a merge request). Only the app pushes and writes there, never the agents. */
 export interface GitHub {
-  repoOf(projectPath: string): Promise<string | null>;
+  /** The repo's name on its host, and the host when it is a GitLab one. Null: no remote there, or not signed in. */
+  repoOf(projectPath: string): Promise<{ repo: string; host: string | null } | null>;
   createIssue(projectPath: string, title: string, body: string): Promise<number>;
   closeIssue(projectPath: string, issue: number, comment: string): Promise<void>;
   pushBranch(projectPath: string, branch: string): Promise<void>;
@@ -75,7 +76,7 @@ export function toChecks(rollup: Record<string, string>[] | null | undefined): P
 const LOG_LINES = 60;
 /** The last lines of `gh run view --log-failed`, without the job, step and time that start each one. */
 export const tidyLog = (out: string): string =>
-  out.replace(/\uFEFF|\x1b\[[\d;]*m/g, '').trimEnd().split('\n').slice(-LOG_LINES).map((l) => l.replace(/^[^\t]*\t[^\t]*\t/, '').replace(/^\S*\d{4}-\d\d-\d\dT[\d:.]+Z /, '')).join('\n').slice(-6000);
+  out.replace(/\uFEFF|\x1b\[[\d;]*[A-Za-z]|section_(start|end):\d+:\S*\r?/g, '').trimEnd().split('\n').slice(-LOG_LINES).map((l) => l.replace(/^[^\t]*\t[^\t]*\t/, '').replace(/^\S*\d{4}-\d\d-\d\dT[\d:.]+Z /, '')).join('\n').slice(-6000);
 
 const run = promisify(execFile);
 
@@ -106,10 +107,22 @@ export function numberFromUrl(url: string): number {
   return Number(m[1]);
 }
 
+/** Runs `send` with the body in a file, for a CLI's --input: nothing in the text is read as a flag, a file name or a placeholder. */
+async function withJson<T>(body: unknown, send: (file: string) => Promise<T>): Promise<T> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-body-'));
+  const file = path.join(dir, 'body.json');
+  fs.writeFileSync(file, JSON.stringify(body));
+  try {
+    return await send(file);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export function ghCli(exec: Exec = defaultExec): GitHub {
   const gh = (cwd: string, ...args: string[]) => exec('gh', args, cwd);
   return {
-    repoOf: (p) => gh(p, 'repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner').then((s) => s.trim() || null, () => null),
+    repoOf: (p) => gh(p, 'repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner').then((s) => (s.trim() ? { repo: s.trim(), host: null } : null), () => null),
     createIssue: async (p, title, body) => numberFromUrl(await gh(p, 'issue', 'create', '--title', title, '--body', body)),
     closeIssue: async (p, issue, comment) => void (await gh(p, 'issue', 'close', String(issue), '--comment', comment)),
     pushBranch: async (p, branch) => void (await exec('git', ['push', '--force-with-lease', '-u', 'origin', branch], p)),
@@ -125,16 +138,8 @@ export function ghCli(exec: Exec = defaultExec): GitHub {
       const m = /\/actions\/runs\/(\d+)(?:\/job\/(\d+))?/.exec(link);
       return m ? tidyLog(await gh(p, 'run', 'view', ...(m[2] ? ['--job', m[2]] : [m[1]]), '--log-failed')) : '';
     },
-    review: async (p, repo, pr, r) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-review-'));
-      const file = path.join(dir, 'review.json');
-      fs.writeFileSync(file, JSON.stringify({ body: `${r.body}\n${MARK}`, event: 'COMMENT', comments: r.comments.map((c) => ({ path: c.path, line: c.line, side: 'RIGHT', body: `${c.body}\n${MARK}` })) }));
-      try {
-        await gh(p, 'api', '--method', 'POST', `repos/${repo}/pulls/${pr}/reviews`, '--input', file);
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    },
+    review: async (p, repo, pr, r) => void (await withJson({ body: `${r.body}\n${MARK}`, event: 'COMMENT', comments: r.comments.map((c) => ({ path: c.path, line: c.line, side: 'RIGHT', body: `${c.body}\n${MARK}` })) },
+      (file) => gh(p, 'api', '--method', 'POST', `repos/${repo}/pulls/${pr}/reviews`, '--input', file))),
     prComments: async (p, repo, pr) => {
       const [owner, name] = repo.split('/');
       return toComments(JSON.parse(await gh(p, 'api', 'graphql', '-f', `query=${COMMENTS}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `pr=${pr}`)).data.repository.pullRequest);
@@ -146,4 +151,102 @@ export function ghCli(exec: Exec = defaultExec): GitHub {
     editPr: async (p, pr, body, title) => void (await gh(p, 'pr', 'edit', String(pr), '--body', body, ...(title ? ['--title', title] : []))),
     closePr: async (p, pr, comment) => void (await gh(p, 'pr', 'close', String(pr), '--delete-branch', '--comment', comment)),
   };
+}
+
+type Job = { name: string; status: string; allow_failure: boolean; web_url?: string };
+/** A pipeline's jobs as checks. Cancelled, skipped, manual, or allowed to fail: they say nothing about the change. */
+export const toJobChecks = (jobs: Job[]): PrCheck[] => jobs.flatMap((j) => (['canceled', 'skipped', 'manual'].includes(j.status) || (j.status === 'failed' && j.allow_failure) ? []
+  : [{ name: j.name, state: j.status === 'success' ? 'pass' as const : j.status === 'failed' ? 'fail' as const : 'pending' as const, link: j.web_url ?? null }]));
+
+type Note = { system: boolean; resolvable: boolean; resolved?: boolean; body: string; author: { username: string }; position?: { new_path?: string; new_line?: number | null; old_line?: number | null } | null };
+/**
+ * A merge request's discussions as what is left to answer: open threads whose last word is a person's who can push
+ * (Developer and up). A plain comment is not a thread, as on GitHub.
+ */
+export function toThreads(threads: { id: string; notes: Note[] }[], canPush: string[]): PrComment[] {
+  return threads.flatMap((t): PrComment[] => {
+    const said = t.notes.filter((n) => !n.system);
+    const last = said.at(-1);
+    if (!last || !said[0].resolvable || said[0].resolved || ours(last.body) || !canPush.includes(last.author.username)) return [];
+    const at = said[0].position;
+    const line = at?.new_line ?? at?.old_line;
+    return [{ id: t.id, by: last.author.username, text: last.body, ...(at?.new_path ? { file: at.new_path } : {}), ...(line ? { line } : {}) }];
+  });
+}
+
+/**
+ * The same on GitLab, through its CLI's `api` command (the REST API: steadier than the CLI's own commands). A PR is a
+ * merge request there, checks are the jobs of its pipeline. glab finds the project and the host from the folder's remote.
+ */
+export function glabCli(exec: Exec = defaultExec): GitHub {
+  const P = 'projects/:fullpath';
+  const mr = (pr: number) => `${P}/merge_requests/${pr}`;
+  const api = async (cwd: string, method: string, endpoint: string, body?: unknown): Promise<any> => {
+    const args = ['api', '--method', method, endpoint];
+    const out = body === undefined ? await exec('glab', args, cwd) : await withJson(body, (file) => exec('glab', [...args, '--input', file], cwd));
+    return out.trim() ? JSON.parse(out) : null;
+  };
+  return {
+    // The host is read from the project's own address: it can sit under a path, and differ from the one git pushes to.
+    repoOf: (p) => api(p, 'GET', P).then((j) => ({ repo: j.path_with_namespace as string, host: (j.web_url as string).replace(/^https?:\/\//, '').slice(0, -(j.path_with_namespace.length + 1)) }), () => null),
+    createIssue: async (p, title, body) => (await api(p, 'POST', `${P}/issues`, { title, description: body })).iid,
+    closeIssue: async (p, issue, comment) => {
+      await api(p, 'POST', `${P}/issues/${issue}/notes`, { body: comment });
+      await api(p, 'PUT', `${P}/issues/${issue}`, { state_event: 'close' });
+    },
+    pushBranch: async (p, branch) => void (await exec('git', ['push', '--force-with-lease', '-u', 'origin', branch], p)),
+    createPr: async (p, o) => (await api(p, 'POST', `${P}/merge_requests`, { source_branch: o.head, target_branch: o.base, title: o.title, description: o.body })).iid,
+    comment: async (p, pr, body) => void (await api(p, 'POST', `${mr(pr)}/notes`, { body })),
+    prState: async (p, pr) => {
+      const j = await api(p, 'GET', mr(pr));
+      const run = j.head_pipeline;
+      const jobs = run ? await api(p, 'GET', `projects/${run.project_id}/pipelines/${run.id}/jobs?per_page=100`) : [];
+      // ponytail: "approved" is not read (it needs one more request a minute per merge request): a wait that ends just stops showing.
+      const review = ({ not_approved: 'needed', requested_changes: 'changes' } as Record<string, Approval>)[j.detailed_merge_status];
+      return { state: j.state === 'merged' ? 'MERGED' : j.state === 'closed' ? 'CLOSED' : 'OPEN',
+        mergeable: j.has_conflicts ? 'CONFLICTING' : j.detailed_merge_status === 'mergeable' ? 'MERGEABLE' : 'UNKNOWN', head: j.sha, checks: toJobChecks(jobs), ...(review ? { review } : {}) };
+    },
+    mergePr: async (p, pr) => void (await api(p, 'PUT', `${mr(pr)}/merge`, {})),
+    closePr: async (p, pr, comment) => {
+      await api(p, 'POST', `${mr(pr)}/notes`, { body: comment });
+      const closed = await api(p, 'PUT', mr(pr), { state_event: 'close' });
+      if (closed?.source_branch) await api(p, 'DELETE', `${P}/repository/branches/${encodeURIComponent(closed.source_branch)}`);
+    },
+    editPr: async (p, pr, body, title) => void (await api(p, 'PUT', mr(pr), { description: body, ...(title ? { title } : {}) })),
+    review: async (p, _repo, pr, r) => {
+      const refs = (await api(p, 'GET', mr(pr))).diff_refs;
+      // A line GitLab takes no comment on (outside the diff) is left out: every finding is in the review's text too.
+      for (const c of r.comments) {
+        await api(p, 'POST', `${mr(pr)}/discussions`, { body: `${c.body}\n${MARK}`, position: { position_type: 'text', ...refs, old_path: c.path, new_path: c.path, new_line: c.line } }).catch(() => undefined);
+      }
+      await api(p, 'POST', `${mr(pr)}/notes`, { body: `${r.body}\n${MARK}` });
+    },
+    checkLog: async (p, link) => {
+      const m = /\/-\/jobs\/(\d+)/.exec(link);
+      return m ? tidyLog(await exec('glab', ['api', '--method', 'GET', `${P}/jobs/${m[1]}/trace`], p)) : '';
+    },
+    // ponytail: the first 100 threads and 100 members; page through them if a merge request or a project outgrows that.
+    prComments: async (p, _repo, pr) => {
+      const members: { username: string; access_level: number }[] = await api(p, 'GET', `${P}/members/all?per_page=100`);
+      return toThreads(await api(p, 'GET', `${mr(pr)}/discussions?per_page=100`), members.filter((m) => m.access_level >= 30).map((m) => m.username));
+    },
+    reply: async (p, _repo, pr, to, text) => void (await api(p, 'POST', `${mr(pr)}/discussions/${to.id}/notes`, { body: `${text}\n${MARK}` })),
+  };
+}
+
+/**
+ * GitHub or GitLab for each repo, by where its `origin` points. github.com is GitHub's; any other host is GitLab's when
+ * GitLab's CLI can read the project there (asked once per host), else GitHub's CLI as before (GitHub Enterprise).
+ */
+export function codeHost(exec: Exec = defaultExec): GitHub {
+  const hub = ghCli(exec);
+  const lab = glabCli(exec);
+  const onGitLab = new Map<string, Promise<boolean>>();
+  const pick = async (cwd: string): Promise<GitHub> => {
+    const host = /^(?:\w+:\/\/)?(?:[^@/]+@)?([^:/]+)/.exec((await exec('git', ['remote', 'get-url', 'origin'], cwd).catch(() => '')).trim())?.[1];
+    if (!host || host === 'github.com') return hub;
+    if (!onGitLab.has(host)) onGitLab.set(host, lab.repoOf(cwd).then((r) => !!r));
+    return (await onGitLab.get(host)) ? lab : hub;
+  };
+  return Object.fromEntries(Object.keys(hub).map((m) => [m, async (cwd: string, ...rest: unknown[]) => ((await pick(cwd)) as any)[m](cwd, ...rest)])) as unknown as GitHub;
 }

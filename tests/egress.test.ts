@@ -52,7 +52,7 @@ test('under the OpenCode profile a process reaches only localhost, and writes on
 test("the OpenCode profile keeps agents away from the user's OpenCode, ssh keys, local sockets and other tools' tokens", () => {
   const p = opencodeSandboxProfile([], '/x/agent-home');
   const h = os.homedir();
-  for (const d of ['.config/opencode', '.local/share/opencode', '.local/state/opencode', '.cache/opencode', '.ssh', '.claude/ide', '.config/gh']) {
+  for (const d of ['.config/opencode', '.local/share/opencode', '.local/state/opencode', '.cache/opencode', '.ssh', '.claude/ide', '.config/gh', '.config/glab-cli', 'Library/Application Support/glab-cli']) {
     expect(p).toContain(`(subpath "${path.join(h, d)}")`);
   }
   expect(p).toMatch(/\(deny file-read\*/);

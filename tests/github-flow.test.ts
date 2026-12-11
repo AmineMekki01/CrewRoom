@@ -85,7 +85,7 @@ test('a Stage 2 ticket waiting for a local merge goes through the PR flow once t
   await team.setTicketStatus(t.id, 'in_review', 'Done locally.', 'Amine');
   store.updateTicket(t.id, { reviewer: null, qa: null }); // approved before reviewers existed
   expect(store.getTicket(t.id)!.pr).toBeNull();
-  (github.gh as any).repoOf = async () => 'me/notes'; // the user logs in to gh / the remote is detected
+  (github.gh as any).repoOf = async () => ({ repo: 'me/notes', host: null }); // the user logs in to gh / the remote is detected
   store.updateRepo(store.getProject(projectId)!.repos[0].id, { githubRepo: null });
   await team.refreshProjects();
   const after = store.getTicket(t.id)!;

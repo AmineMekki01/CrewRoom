@@ -158,6 +158,8 @@ export const migrations: string[] = [
   'ALTER TABLE ticket_repos ADD COLUMN comments TEXT;',
   // Whether the teammates GitHub asks to approve each PR did.
   'ALTER TABLE ticket_repos ADD COLUMN approval TEXT;',
+  // A repo on GitLab: its host.
+  'ALTER TABLE repos ADD COLUMN host TEXT;',
 ];
 
 export function openDb(file: string): Db {

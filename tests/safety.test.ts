@@ -94,7 +94,7 @@ describe('step 2: secrets are never read', () => {
     const wt = c.store.getTicket(a.id)!.worktree!;
     fs.writeFileSync(path.join(wt, '.env.local'), 'TOKEN=y');
     const deny = amine.opts.sandbox!.filesystem!.denyRead!;
-    expect(deny).toEqual(expect.arrayContaining(['~/.ssh', '~/.aws', '~/.npmrc', '~/.config/gh', path.join(c.proj, '.env')]));
+    expect(deny).toEqual(expect.arrayContaining(['~/.ssh', '~/.aws', '~/.npmrc', '~/.config/gh', '~/.config/glab-cli', path.join(c.proj, '.env')]));
     expect(amine.opts.disallowedTools).toEqual(expect.arrayContaining(['Read(**/.env)', 'Read(**/.env.local)', `Read(/${os.homedir()}/.ssh/**)`]));
     expect(amine.opts.preCheck!('Read', { file_path: path.join(wt, '.env.local') })).toMatch(/secret/);
     expect(amine.opts.preCheck!('Read', { file_path: path.join(wt, '.env.example') })).toBeNull();

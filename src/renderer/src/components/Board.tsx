@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { commentsOf, prsOf, repoOf, reposOf, ticketChecks, waitsForTeammate } from '../../../shared/repos';
+import { commentsOf, hostName, prsOf, prWord, repoOf, reposOf, ticketChecks, waitsForTeammate } from '../../../shared/repos';
 import type { InboxItem, Character, GitState, Project, Proposal, Session, Ticket, TicketStatus } from '../../../shared/types';
 import { planInProgress } from '../planning';
 import { Answer } from './Inbox';
@@ -89,7 +89,7 @@ export function Board(p: {
     <div className="board">
       <div className="page-head">
         <h1>Board</h1>
-        <span className="note">{p.project.name}{several ? ` · ${repos.length} repos` : github ? ` · GitHub: ${repos[0].githubRepo}` : ''}</span>
+        <span className="note">{p.project.name}{several ? ` · ${repos.length} repos` : github ? ` · ${hostName(repos[0])}: ${repos[0].githubRepo}` : ''}</span>
         <span className="grow" />
         <button className="primary" onClick={p.onNewPlan} disabled={!ready}><Icon name="plus" size={16} /> New plan</button>
       </div>
@@ -176,10 +176,10 @@ export function Board(p: {
                       {several && reposOf(p.project, t).map((r, i, all) => <span key={r.id} className="chip-num repo" title={all.length > 1 ? `Changes ${all.map((x) => x.name).join(', then ')}: one PR per repo, merged in that order` : `In the ${r.name} repo`}>{r.name}</span>)}
                       {s && t.status === 'in_progress' && <span className={`dot ${s.status}`} title={s.status} />}
                       {t.issue ? <span className="chip-num">#{t.issue}</span> : null}
-                      {t.pr ? <span className="chip-num">{prsOf(p.project, t).length > 1 ? (prsOf(p.project, t).some((x) => x.mergedAt) && t.status !== 'merged' ? `${prsOf(p.project, t).filter((x) => x.mergedAt).length} of ${prsOf(p.project, t).length} merged` : `${prsOf(p.project, t).length} PRs`) : `PR ${t.pr}`}</span> : null}
+                      {t.pr ? <span className="chip-num">{prsOf(p.project, t).length > 1 ? (prsOf(p.project, t).some((x) => x.mergedAt) && t.status !== 'merged' ? `${prsOf(p.project, t).filter((x) => x.mergedAt).length} of ${prsOf(p.project, t).length} merged` : `${prsOf(p.project, t).length} PRs`) : `${prWord(repoOf(p.project, t)).slice(0, 2)} ${t.pr}`}</span> : null}
                       {t.status !== 'merged' && ticketChecks(t) && <span className={`chip-num check ${ticketChecks(t)!.state}`} title={ticketChecks(t)!.title}>{ticketChecks(t)!.text}</span>}
                       {t.status !== 'merged' && commentsOf(t).length > 0 && <span className="chip-num check pending" title={`Comments on the PR to answer, from ${[...new Set(commentsOf(t).map((c) => c.by))].join(', ')}`}>💬 {commentsOf(t).length}</span>}
-                      {waitsForTeammate(t) ? <span className="tag in_review" title="Reviewed and tested here. GitHub asks for a teammate's approval before it can merge">Waiting for a teammate</span>
+                      {waitsForTeammate(t) ? <span className="tag in_review" title={`Reviewed and tested here. ${hostName(repoOf(p.project, t))} asks for a teammate's approval before it can merge`}>Waiting for a teammate</span>
                         : labelFor(t.status, github) && <span className={`tag ${t.status}`}>{labelFor(t.status, github)}</span>}
                       {t.needsDesign && (t.status === 'planned' || t.status === 'approved') && <span className="tag in_design" title="Needs design: the designer writes a brief first and checks the result">Design</span>}
                       {t.needsNative && repoOf(p.project, t).testing !== 'web' && t.status !== 'merged' && <span className="tag" title="QA also checks it on a phone">Phone</span>}

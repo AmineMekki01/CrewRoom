@@ -61,7 +61,7 @@ export function opencodeSandboxProfile(writable: string[], agentHome: string): s
   const home = os.homedir();
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
   const paths = (dirs: string[]) => [...new Set(dirs.flatMap((d) => [d, real(d)]))].map((d) => `(subpath ${JSON.stringify(d)})`).join(' ');
-  const hidden = ['.config/opencode', '.local/share/opencode', '.local/state/opencode', '.cache/opencode', '.ssh', '.claude/ide', '.config/gh'].map((d) => path.join(home, d));
+  const hidden = ['.config/opencode', '.local/share/opencode', '.local/state/opencode', '.cache/opencode', '.ssh', '.claude/ide', '.config/gh', '.config/glab-cli', 'Library/Application Support/glab-cli'].map((d) => path.join(home, d));
   return [
     '(version 1)', '(allow default)',
     '(deny file-write*)', `(allow file-write* ${paths([...writable, agentHome, '/dev'])})`,

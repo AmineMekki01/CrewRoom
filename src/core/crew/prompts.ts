@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Character, MemoryNote, Project, Repo, Role, Ticket } from '../../shared/types';
-import { appRepoOf, reposOf } from '../../shared/repos';
+import { appRepoOf, hostName, reposOf } from '../../shared/repos';
 
 const ROLE_TEXT: Record<Role, string> = {
   chief: `You are the chief: the one the user asks about anything in any of their projects, now or years back. You
@@ -230,7 +230,7 @@ export function buildSystemPrompt(o: PromptInput): string {
     ...(o.chief ? [] : [`## Project\n${o.project.name} (${o.project.path})`]),
   ];
   if (!o.chief && o.project.repos.length > 1) {
-    const list = o.project.repos.map((r) => `- ${r.name} (${r.kind}): ${r.path}, ${r.githubRepo ? `GitHub ${r.githubRepo}` : 'no GitHub remote'}`).join('\n');
+    const list = o.project.repos.map((r) => `- ${r.name} (${r.kind}): ${r.path}, ${r.githubRepo ? `${hostName(r)} ${r.githubRepo}` : 'no GitHub or GitLab remote'}`).join('\n');
     const mine = o.ticket ? o.project.repos.find((r) => r.id === o.ticket!.repoId) : undefined;
     const across = o.ticket && o.ticket.parts.length > 1 ? reposOf(o.project, o.ticket) : null;
     // A repo whose PR already merged is out of the work that is left.

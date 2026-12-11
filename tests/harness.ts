@@ -15,7 +15,7 @@ import { Accounts } from '../src/core/accounts/accounts';
 import { CrewMcpHttp } from '../src/core/crew/crewMcpHttp';
 
 /** A recording GitHub. repo null = a project without a GitHub remote. */
-export function fakeGitHub(o: { repo?: string | null } = {}) {
+export function fakeGitHub(o: { repo?: string | null; /** A GitLab host: the repo is there. */ host?: string } = {}) {
   const calls: { method: string; args: unknown[] }[] = [];
   const failing = new Set<string>();
   let n = 10;
@@ -30,7 +30,7 @@ export function fakeGitHub(o: { repo?: string | null } = {}) {
     return Promise.resolve(value());
   };
   const gh: GitHub = {
-    repoOf: (...a) => rec('repoOf', a, () => o.repo ?? null),
+    repoOf: (...a) => rec('repoOf', a, () => (o.repo ? { repo: o.repo, host: o.host ?? null } : null)),
     createIssue: (...a) => rec('createIssue', a, () => ++n),
     closeIssue: (...a) => rec('closeIssue', a, () => undefined),
     pushBranch: (...a) => rec('pushBranch', a, () => undefined),
