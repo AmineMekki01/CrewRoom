@@ -262,7 +262,7 @@ describe('repos', () => {
     expect(s.getProject(8)!.repos).toHaveLength(1);
     expect(s.listTickets(7).map((t) => t.repoId)).toEqual([p.repos[0].id, p.repos[0].id]);
     // A ticket's PR is now kept with its repo (a ticket can have one per repo).
-    expect(s.listTickets(7).map((t) => t.parts)).toEqual([[{ repoId: p.repos[0].id, pr: 12, mergedAt: null, checks: null }], [{ repoId: p.repos[0].id, pr: null, mergedAt: null, checks: null }]]);
+    expect(s.listTickets(7).map((t) => t.parts)).toEqual([[{ repoId: p.repos[0].id, pr: 12, mergedAt: null, checks: null, comments: null }], [{ repoId: p.repos[0].id, pr: null, mergedAt: null, checks: null, comments: null }]]);
   });
 
   test('updating an older database keeps a copy of it as it was', () => {

@@ -124,13 +124,17 @@ export function TicketPanel(p: {
               {prs.map((x) => {
                 const url = `https://github.com/${x.repo.githubRepo}/pull/${x.pr}`;
                 // CI on the PR's last commit, as GitHub last said (read every minute and on Check GitHub).
-                const ci = x.mergedAt ? null : checksLabel(t.parts.find((y) => y.repoId === x.repo.id)?.checks);
+                const part = x.mergedAt ? undefined : t.parts.find((y) => y.repoId === x.repo.id);
+                const ci = checksLabel(part?.checks);
+                // Teammates' comments the dev was sent to answer.
+                const asked = part?.comments ?? [];
                 return (
                   <span key={x.repo.id} className="pr-link">
                     <button className="linkish" title={x.mergedAt ? 'Merged' : undefined} onClick={() => swarm.openExternal(url)}>
                       {prs.length > 1 ? `${x.repo.name} ` : ''}PR #{x.pr}{x.mergedAt && prs.length > 1 ? ' ✓' : ''}
                     </button>
                     {ci && <button className={`chip-num check ${ci.state}`} title={ci.title} onClick={() => swarm.openExternal(ci.link ?? `${url}/checks`)}>{ci.text}</button>}
+                    {asked.length > 0 && <button className="chip-num check pending" title={`To answer: ${asked.map((c) => `${c.by}: ${c.text}`).join(' · ')}`} onClick={() => swarm.openExternal(url)}>💬 {asked.length} to answer</button>}
                   </span>
                 );
               })}
@@ -141,7 +145,7 @@ export function TicketPanel(p: {
             <div className="verdicts">
               {t.verdicts.map((v) => (
                 <div key={v.at} className={`verdict ${v.ok ? 'ok' : 'bad'}`}>
-                  <div className="verdict-head">{{ review: '🔍 Review', design: '🎨 Design check', qa: '🧪 QA', checks: '⚙️ Checks' }[v.step]}{v.step === 'checks' ? ' on GitHub' : ` by ${v.by}`}: {v.ok ? '✅ approved' : v.step === 'checks' ? '❌ failing' : '❌ changes needed'}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
+                  <div className="verdict-head">{{ review: '🔍 Review', design: '🎨 Design check', qa: '🧪 QA', checks: '⚙️ Checks', comments: '💬 Comments on the PR' }[v.step]}{v.step === 'checks' ? ' on GitHub' : ` by ${v.by}`}{v.step === 'comments' ? '' : `: ${v.ok ? '✅ approved' : v.step === 'checks' ? '❌ failing' : '❌ changes needed'}`}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
                   <VerdictDetail v={v} />
                 </div>
               ))}

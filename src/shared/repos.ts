@@ -55,3 +55,6 @@ export const appRepoOf = (p: Pick<Project, 'repos'>, t: Pick<Ticket, 'parts'>): 
   const repos = reposOf(p, t);
   return repos.find(wantsProof) ?? repos.find((r) => r.startCommand) ?? repos[0];
 };
+/** The comments on the ticket's PRs its dev was sent to answer, numbered as the dev was given them. */
+export const commentsOf = (t: Pick<Ticket, 'parts'>) => t.parts.filter((x) => x.pr != null && !x.mergedAt)
+  .flatMap((x) => (x.comments ?? []).map((c) => ({ ...c, repoId: x.repoId, pr: x.pr! }))).map((c, i) => ({ ...c, n: i + 1 }));

@@ -32,7 +32,7 @@ import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
 import type { SessionManager, SessionSetup } from '../agents/sessionManager';
 import type { Store } from '../data/store';
-import { appRepoOf, copyOf, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
+import { appRepoOf, commentsOf, copyOf, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
 import { MAX_RUNS_WITH, checkAppEnv, fillAppEnv, runsWith } from '../../shared/stack';
 import type { Repo, RepoDraft, RepoSettings } from '../../shared/types';
 import type { Decision, PackageCheck, PermissionRule, Safety, Testing, TicketSpend, HomeSummary } from '../../shared/types';
@@ -682,6 +682,10 @@ export class Team extends EventEmitter implements TeamPort {
       };
       if (repo.githubRepo) {
         if (!done?.what?.trim() || !done.howTested?.trim()) throw new Error('say what changed (what) and how you tested it (how_tested), in a few lines each.');
+        // Teammates' comments on the PR: each one gets the dev's answer, posted once the work is pushed.
+        const asked = commentsOf(t);
+        const missing = asked.filter((c) => !done!.replies?.some((r) => r.comment === c.n && r.reply?.trim()));
+        if (missing.length) throw new Error(`answer every comment left on the PR: ${missing.length === asked.length ? 'none has a reply' : `no reply for ${missing.map((c) => c.n).join(', ')}`}. Pass replies to update_ticket: one { comment: <its number>, reply: <what you changed, or why you didn't> } each.`);
         // Spec §21: the dev proves it works, when proof is possible (an app command and a browser).
         if (wantsProof(repo) && this.browser) {
           if (t.appRound < t.round) throw new Error('Run the app first (start_app) and try your change in the browser.');

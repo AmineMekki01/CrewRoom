@@ -67,13 +67,15 @@ export interface ConsoleError { errors: string[]; after: string[] }
 export interface ProofLink { name: string; kind: 'image' | 'video'; local: string; url: string | null; /** Identical screenshots folded into this one. */ repeats?: number }
 export interface ScenarioResult { name: string; ok: boolean; steps?: string; expected?: string; actual?: string }
 export interface Verdict {
-  by: string; step: 'review' | 'qa' | 'design' | 'checks'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
+  by: string; step: 'review' | 'qa' | 'design' | 'checks' | 'comments'; ok: boolean; notes: string; scenarios?: { passed: number; total: number }; at: number;
   summary?: string; findings?: Finding[]; questions?: string[];
   results?: ScenarioResult[]; skipped?: { name: string; reason: string }[]; proof?: ProofLink[];
   /** Spec §28: checks the acceptance criteria need that couldn't be run, each with why. */
   unverified?: string[];
   /** The reviewer's check of each acceptance criterion. */
   criteria?: CriterionCheck[];
+  /** Comments that came once everything had passed: where the branch was then. Answered with no new commit, the ticket is ready again. */
+  tip?: string;
   /** Errors the app logged in the browser console during QA. */
   consoleErrors?: (string | ConsoleError)[]; // plain strings: verdicts from before the steps were kept
 }
@@ -97,8 +99,13 @@ export interface Proposal {
 /** One repo a ticket changes, with its PR there. */
 /** One CI check on a PR, as GitHub reports it for the PR's last commit. */
 export interface PrCheck { name: string; state: 'pass' | 'fail' | 'pending'; link: string | null }
-/** checks: null until GitHub was asked about this PR's last commit. */
-export interface TicketPart { repoId: number; pr: number | null; mergedAt: number | null; checks: PrCheck[] | null }
+/**
+ * What someone wrote on a PR that nobody answered yet: a comment on a line (id: the first comment of its thread), or
+ * a review's own text (id: the review).
+ */
+export interface PrComment { id: number; by: string; text: string; file?: string; line?: number; review?: boolean }
+/** checks: null until GitHub was asked about this PR's last commit. comments: the ones the dev was sent to answer. */
+export interface TicketPart { repoId: number; pr: number | null; mergedAt: number | null; checks: PrCheck[] | null; comments: PrComment[] | null }
 
 export interface Ticket {
   id: number;
@@ -154,6 +161,8 @@ export interface Handin {
   skipChecks?: { script: string; why: string }[];
   /** What Crewroom's own check at hand-in found, e.g. "typecheck, build and test passed". */
   checks?: string;
+  /** The dev's answer to each comment teammates left on the PR, by the number it was given. */
+  replies?: { comment: number; reply: string }[];
 }
 /** A reviewer's check of one acceptance criterion, with what proves it. */
 export interface CriterionCheck { criterion: string; met: boolean | 'unverified'; proof: string }

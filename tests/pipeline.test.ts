@@ -1092,3 +1092,82 @@ test('a failed check GitHub still shows for an older commit is not held against 
   t = await c.team.pipeline.verdict(t.id, qa(c, t), { ok: true, notes: 'ok', scenarios: { passed: 2, total: 2 } });
   expect(t.status).toBe('changes_needed');
 });
+
+const LINE = { id: 101, by: 'alice', text: 'Why not reuse the handler?', file: 'a.txt', line: 1 };
+const WHOLE = { id: 51, by: 'bob', text: 'Please add a test.', review: true };
+const reviews = (c: any, t: any) => c.store.listSessions(c.projectId).filter((s: any) => s.ticketId === t.id && s.role === 'reviewer').length;
+const commit = (t: any, file: string) => {
+  fs.writeFileSync(path.join(t.worktree!, file), file);
+  git(t.worktree!, ['add', '-A']);
+  git(t.worktree!, ['commit', '-qm', file]);
+};
+
+test("teammates' comments on the PR send a ready ticket back to its dev, and its answers are posted where they were asked", async () => {
+  const c = await ghCrew();
+  let t = await readyTicket(c);
+  c.github.comments.set(t.pr!, [LINE, WHOLE]);
+  await c.team.pipeline.poll();
+  t = c.store.getTicket(t.id)!;
+  // Not a failure of the dev's: a long exchange with a teammate never blocks the ticket.
+  expect(t).toMatchObject({ status: 'changes_needed', round: 2, failures: 0, parts: [expect.objectContaining({ comments: [LINE, WHOLE] })] });
+  expect(t.verdicts.at(-1)).toMatchObject({ by: 'alice and bob', step: 'comments', ok: false, notes: expect.stringContaining('Why not reuse the handler?') });
+  expect(c.team.inbox(c.projectId).filter((i) => i.kind === 'review')).toEqual([]);
+  const said = devSaid(c, t);
+  expect(said).toContain(`alice and bob left 2 comments on PR #${t.pr}`);
+  expect(said).toContain('1. alice on a.txt line 1');
+  expect(said).toContain('Why not reuse the handler?');
+  expect(said).toContain('2. bob, on the whole change');
+  expect(said).toMatch(/replies/);
+  await c.team.pipeline.poll(); // sent back once
+  expect(c.store.getTicket(t.id)).toMatchObject({ round: 2 });
+
+  commit(t, 'test.txt');
+  const handin = { what: 'Reused the handler, added a test.', howTested: 'Ran it.' };
+  await expect(c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', handin)).rejects.toThrow(/answer every comment/);
+  await expect(c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { ...handin, replies: [{ comment: 1, reply: 'Reused it.' }] })).rejects.toThrow(/no reply for 2/);
+  expect(c.github.called('reply')).toEqual([]);
+  await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { ...handin, replies: [{ comment: 2, reply: 'Added one.' }, { comment: 1, reply: 'Reused it.' }] });
+  expect(c.github.called('reply').map((x) => x.args)).toEqual([
+    [c.proj, 'me/notes', t.pr, expect.objectContaining({ id: 101 }), '**Amine**: Reused it.'],
+    [c.proj, 'me/notes', t.pr, expect.objectContaining({ id: 51 }), '**Amine**: Added one.'],
+  ]);
+  // A new commit: it is reviewed again.
+  expect(c.store.getTicket(t.id)).toMatchObject({ status: 'in_review', parts: [expect.objectContaining({ comments: null })] });
+  expect(reviews(c, t)).toBe(2);
+});
+
+test('comments answered without a new commit: a ticket that was ready is ready again, with no second review or QA', async () => {
+  const c = await ghCrew();
+  let t = await readyTicket(c);
+  c.github.comments.set(t.pr!, [LINE]);
+  await expect(c.team.merge(t.id)).rejects.toThrow(new RegExp(`alice left a comment on PR #${t.pr}, so it went back to Amine to answer`));
+  expect(c.github.called('mergePr')).toEqual([]);
+  t = await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Nothing: answered.', howTested: 'No change.', replies: [{ comment: 1, reply: 'The handler takes a path; this one has none.' }] });
+  expect(t.status).toBe('ready_to_merge');
+  expect(reviews(c, t)).toBe(1);
+  expect(c.github.called('reply')).toHaveLength(1);
+  expect(c.team.inbox(c.projectId).filter((i) => i.kind === 'review')).toHaveLength(1);
+  expect((await c.team.merge(t.id)).status).toBe('merged');
+});
+
+test('a comment left during the review is picked up when the review ends, before QA starts; it is reviewed again once answered', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.github.comments.set(t.pr!, [LINE]);
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  expect(t.status).toBe('changes_needed');
+  expect(c.sessionOf(t.id, 'qa')).toBeUndefined();
+  t = await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Answered.', howTested: 'No change.', replies: [{ comment: 1, reply: 'It has no path.' }] });
+  expect(t.status).toBe('in_review');
+  expect(reviews(c, t)).toBe(2);
+});
+
+test('an answer GitHub refuses blocks the ticket, so the comment does not come back to the dev round after round', async () => {
+  const c = await ghCrew();
+  let t = await readyTicket(c);
+  c.github.comments.set(t.pr!, [LINE]);
+  await c.team.pipeline.poll();
+  c.github.failNext('reply');
+  t = await c.team.setTicketStatus(t.id, 'in_review', '', 'Amine', { what: 'Answered.', howTested: 'No change.', replies: [{ comment: 1, reply: 'It has no path.' }] });
+  expect(t).toMatchObject({ status: 'blocked', round: 2, notes: expect.stringMatching(/Couldn't post Amine's answer to alice on PR #\d+: reply failed/) });
+});
