@@ -65,3 +65,15 @@ export const approvalOf = (t: Pick<Ticket, 'parts'>): Approval | null => {
 };
 /** Passed review and QA here, and GitHub still wants a teammate's approval: nothing is left for the user to do but wait. */
 export const waitsForTeammate = (t: Pick<Ticket, 'parts' | 'status'>): boolean => t.status === 'ready_to_merge' && ['changes', 'needed'].includes(approvalOf(t) ?? '');
+
+type Hosted = Pick<Repo, 'githubRepo' | 'host'>;
+/** Where a repo's PRs are: GitHub, or GitLab (where a PR is a merge request, written !7). */
+export const hostName = (r: Pick<Repo, 'host'>) => (r.host ? 'GitLab' : 'GitHub');
+export const prWord = (r: Pick<Repo, 'host'>) => (r.host ? 'MR !' : 'PR #');
+const repoUrl = (r: Hosted) => `https://${r.host ?? 'github.com'}/${r.githubRepo}`;
+export const prUrl = (r: Hosted, pr: number) => `${repoUrl(r)}${r.host ? '/-/merge_requests/' : '/pull/'}${pr}`;
+export const issueUrl = (r: Hosted, issue: number) => `${repoUrl(r)}${r.host ? '/-' : ''}/issues/${issue}`;
+/** A PR named from another repo's text. */
+export const prRef = (r: Hosted, pr: number) => `${r.githubRepo}${r.host ? '!' : '#'}${pr}`;
+/** A file on a branch, as a link that shows the file itself. */
+export const rawUrl = (r: Hosted, branch: string, file: string) => (r.host ? `${repoUrl(r)}/-/raw/${branch}/${file}` : `${repoUrl(r)}/blob/${branch}/${file}?raw=true`);

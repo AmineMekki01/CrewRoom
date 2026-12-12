@@ -18,7 +18,7 @@ import type { Store } from '../core/data/store';
 import type { Team } from '../core/crew/team';
 import type { GitState, MeetingKind, NoteKind, RepoDraft, RepoSettings, Safety, Testing } from '../shared/types';
 import { detectKind, findRepos } from '../core/workspace/repos';
-import { copyOf, mergeStep, repoOf, reposOf, ticketChecks } from '../shared/repos';
+import { copyOf, hostName, mergeStep, prWord, repoOf, reposOf, ticketChecks } from '../shared/repos';
 import type { notifications } from './notifications';
 
 export type Handlers = Record<string, (...a: any[]) => unknown>;
@@ -146,16 +146,16 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       const step = mergeStep(p, t);
       const ci = ticketChecks(t);
       // Merging doesn't wait for CI: say so when something is still running.
-      const running = ci?.state === 'pending' ? `\n\n${ci.title} on GitHub. Merging now doesn't wait for them.` : '';
+      const running = ci?.state === 'pending' ? `\n\n${ci.title} on ${hostName(repo)}. Merging now doesn't wait for them.` : '';
       if (step.prs.length > 1) {
         // A ticket across repos: what this click merges, in order, and where it stops.
         const [first] = step.now;
-        const named = step.now.map((x) => `${x.repo.name} PR #${x.pr}`);
+        const named = step.now.map((x) => `${x.repo.name} ${prWord(x.repo)}${x.pr}`);
         const done = step.prs.length - step.left.length;
         const detail = [
           done ? `${done} of ${step.prs.length} already merged.` : '',
-          step.now.length > 1 ? `Merges them on GitHub in this order: ${named.join(', then ')}.` : `Merges ${named[0]} on GitHub (${first.repo.githubRepo}).`,
-          step.stopsAt ? `Stops before ${step.stopsAt.repo.name} PR #${step.stopsAt.pr}: merging ${step.stopsAt.repo.name} deploys, so that one waits for your next Merge.` : "Then updates the default branches here and removes the ticket's worktrees.",
+          step.now.length > 1 ? `Merges them on ${hostName(first.repo)} in this order: ${named.join(', then ')}.` : `Merges ${named[0]} on ${hostName(first.repo)} (${first.repo.githubRepo}).`,
+          step.stopsAt ? `Stops before ${step.stopsAt.repo.name} ${prWord(step.stopsAt.repo)}${step.stopsAt.pr}: merging ${step.stopsAt.repo.name} deploys, so that one waits for your next Merge.` : "Then updates the default branches here and removes the ticket's worktrees.",
           first.repo.mergingDeploys ? `\nMerging ${first.repo.name} deploys.` : '',
         ].filter(Boolean).join('\n') + running;
         if (!(await confirm(step.now.length > 1 ? `Merge ${step.now.length} PRs of "${t.title}"?` : `Merge ${named[0]} "${t.title}"?`, detail, first.repo.mergingDeploys ? 'Merge and deploy' : 'Merge'))) return false;
@@ -163,9 +163,9 @@ export function crewHandlers(ctx: IpcContext): Handlers {
         return true;
       }
       const detail = repo.githubRepo
-        ? `Merges PR #${t.pr} on GitHub (${repo.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${repo.defaultBranch} here and removes the ticket's worktrees.`
+        ? `Merges ${prWord(repo)}${t.pr} on ${hostName(repo)} (${repo.githubRepo}), which closes issue #${t.issue ?? '?'}. Then updates ${repo.defaultBranch} here and removes the ticket's worktrees.`
         : `Merges ${t.branch} in ${repo.path}, then removes the ticket's worktree and branch.`;
-      if (!(await confirm(repo.githubRepo ? `Merge PR #${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${repo.defaultBranch}?`, (repo.mergingDeploys ? `${detail}\n\nMerging ${repo.name} deploys.` : detail) + running, repo.mergingDeploys ? 'Merge and deploy' : 'Merge'))) return false;
+      if (!(await confirm(repo.githubRepo ? `Merge ${prWord(repo)}${t.pr} "${t.title}"?` : `Merge "${t.title}" into ${repo.defaultBranch}?`, (repo.mergingDeploys ? `${detail}\n\nMerging ${repo.name} deploys.` : detail) + running, repo.mergingDeploys ? 'Merge and deploy' : 'Merge'))) return false;
       await team.merge(ticketId);
       return true;
     },
@@ -190,7 +190,11 @@ export function crewHandlers(ctx: IpcContext): Handlers {
       mgr.send(sessionId, text);
     },
     retryTicket: (id: number, note?: string) => team.retryTicket(id, note),
-    openExternal: (url: string) => { if (/^https:\/\/github\.com\//.test(url) || isSignInPage(url) || url === XCODE_STORE) return shell.openExternal(url); },
+    // GitHub, and the GitLab hosts the user's own repos are on.
+    openExternal: (url: string) => {
+      const known = /^https:\/\/github\.com\//.test(url) || store.listProjects().some((p) => p.repos.some((r) => r.host && url.startsWith(`https://${r.host}/`)));
+      if (known || isSignInPage(url) || url === XCODE_STORE) return shell.openExternal(url);
+    },
     pollGitHub: (projectId: number) => team.pipeline.poll(projectId),
     overlaps: (projectId: number) => team.overlaps(projectId),
     listMeetings: (projectId: number) => store.listMeetings(projectId),

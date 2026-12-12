@@ -26,7 +26,10 @@ export interface RepoDraft { path: string; name: string; kind: RepoKind }
 export interface RepoChoice { dir: string; repos: RepoDraft[] }
 export interface Repo {
   id: number; projectId: number; name: string; path: string; kind: RepoKind;
+  /** githubRepo: its name on the host its PRs are on (owner/name), GitLab included. Null: no such remote, work merges locally. */
   defaultBranch: string | null; githubRepo: string | null; startCommand: string | null; testing: Testing; position: number;
+  /** The GitLab host its code is on (gitlab.com, or a company's own). Null on GitHub. */
+  host: string | null;
   /** Ignored files (or folders) a fresh worktree lacks, copied from the user's checkout: paths inside the repo. */
   copyFiles: string[];
   /** One command Crewroom runs in each new worktree (installs, code generation). */
@@ -103,7 +106,7 @@ export interface PrCheck { name: string; state: 'pass' | 'fail' | 'pending'; lin
  * What someone wrote on a PR that nobody answered yet: a comment on a line (id: the first comment of its thread), or
  * a review's own text (id: the review).
  */
-export interface PrComment { id: number; by: string; text: string; file?: string; line?: number; review?: boolean }
+export interface PrComment { id: number | string; by: string; text: string; file?: string; line?: number; review?: boolean }
 /** Whether the people GitHub asks to approve a PR did: still needed, approved, or one of them asked for changes. */
 export type Approval = 'needed' | 'approved' | 'changes';
 /**

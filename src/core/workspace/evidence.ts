@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ConsoleError, StoredEvent, Ticket } from '../../shared/types';
+import type { ConsoleError, Repo, StoredEvent, Ticket } from '../../shared/types';
+import { rawUrl } from '../../shared/repos';
 
 export type ProofRole = 'dev' | 'review' | 'qa';
 export interface Proof { name: string; kind: 'image' | 'video'; local: string; url: string | null; repeats?: number }
@@ -236,11 +237,11 @@ const git = async (cwd: string, args: string[]) =>
 
 /**
  * Pushes proof files to the project's `crewroom-evidence` branch (an orphan branch with only proof) through a worktree
- * of its own, and returns them with GitHub URLs. Best effort: on any failure the proof comes back local-only.
+ * of its own, and returns them with their URLs on GitHub or GitLab. Best effort: on any failure the proof comes back local-only.
  * The caller holds the project's git lock.
  */
 export async function publishProof(o: {
-  home: string; projectId: number; projectPath: string; repo: string; ticketId: number; round: number; role: ProofRole; proofs: Proof[];
+  home: string; projectId: number; projectPath: string; repo: Pick<Repo, 'githubRepo' | 'host'>; ticketId: number; round: number; role: ProofRole; proofs: Proof[];
 }): Promise<Proof[]> {
   if (!o.proofs.length) return [];
   const rel = `t${o.ticketId}/r${o.round}-${o.role}`;
@@ -255,7 +256,7 @@ export async function publishProof(o: {
       await git(wt, [...who, 'commit', '-q', '-m', `Proof for #${o.ticketId} round ${o.round} (${o.role})`]);
     }
     await git(wt, ['push', '-q', '-u', 'origin', EVIDENCE_BRANCH]);
-    return o.proofs.map((p) => ({ ...p, url: `https://github.com/${o.repo}/blob/${EVIDENCE_BRANCH}/${rel}/${p.name}?raw=true` }));
+    return o.proofs.map((p) => ({ ...p, url: rawUrl(o.repo, EVIDENCE_BRANCH, `${rel}/${p.name}`) }));
   } catch (e) {
     console.error('publishing proof failed:', (e as Error).message);
     return o.proofs.map((p) => ({ ...p, url: null }));

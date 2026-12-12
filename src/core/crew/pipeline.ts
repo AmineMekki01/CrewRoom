@@ -5,7 +5,7 @@ import { consoleErrorLines, consoleErrorsWithSteps, evidenceDir, listProof, proo
 import type { Team } from './team';
 import { LARGE_CHANGE, packagesNote, sizeText } from '../../shared/review';
 import type { Approval, ConsoleError, PrCheck, CriterionCheck, Handin, Project, Repo, ScenarioResult, Ticket, Verdict } from '../../shared/types';
-import { appRepoOf, approvalOf, commentsOf, copyOf, mergeStep, needsQa, prsOf, repoOf, reposOf, wantsProof } from '../../shared/repos';
+import { appRepoOf, approvalOf, commentsOf, copyOf, hostName, mergeStep, needsQa, prRef, prsOf, prWord, repoOf, reposOf, wantsProof } from '../../shared/repos';
 
 export const FAILURE_LIMIT = 3;
 export const QA_PORT_OFFSET = 5;
@@ -90,10 +90,10 @@ const and = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(
 /** How a ticket's PRs are named in a sentence: "PR #7", or "api PR #4 and web PR #13" for a ticket across repos. */
 export const prLabel = (p: Project, t: Ticket): string => {
   const prs = prsOf(p, t);
-  return t.parts.length > 1 && prs.length ? and(prs.map((x) => `${x.repo.name} PR #${x.pr}`)) : `PR #${t.pr}`;
+  return t.parts.length > 1 && prs.length ? and(prs.map((x) => `${x.repo.name} ${prWord(x.repo)}${x.pr}`)) : `${prWord(repoOf(p, t))}${t.pr}`;
 };
 /** One PR in a sentence: "PR #7", or "web PR #13" where the ticket has several. */
-const prName = (several: boolean) => (x: { repo: Repo; pr: number }) => `${several ? `${x.repo.name} ` : ''}PR #${x.pr}`;
+const prName = (several: boolean) => (x: { repo: Repo; pr: number }) => `${several ? `${x.repo.name} ` : ''}${prWord(x.repo)}${x.pr}`;
 /** The PRs still to look at, for the agent asked to: several are one change, and one that merged is out of it. */
 const prsToCheck = (p: Project, t: Ticket): string => {
   const { prs, left } = mergeStep(p, t);
@@ -120,7 +120,7 @@ export class Pipeline {
     await shortenVideos(evidenceDir(this.o.home, t, 'dev')); // outside the git lock: nothing here needs it
     try {
       const pr = await team.lock(p.id).run(async () => {
-        const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: repo.path, repo: repo.githubRepo!, ticketId: t.id,
+        const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: repo.path, repo, ticketId: t.id,
           round: t.round, role: 'dev', proofs: listProof(evidenceDir(this.o.home, t, 'dev')) });
         const body = prBody(t, done, proofs);
         await team.github.pushBranch(repo.path, t.branch!);
@@ -156,7 +156,7 @@ export class Pipeline {
       const set: { repo: Repo; pr: number; reused: boolean; merged?: boolean }[] = [];
       await team.lock(p.id).run(async () => {
         // Proof is published once, where the app is; the other PRs point to it.
-        const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: app.path, repo: app.githubRepo!, ticketId: t.id,
+        const proofs = await publishProof({ home: this.o.home, projectId: p.id, projectPath: app.path, repo: app, ticketId: t.id,
           round: t.round, role: 'dev', proofs: listProof(evidenceDir(this.o.home, t, 'dev')) });
         const shown = changed.includes(app) ? app : changed[0];
         const title = (i: number) => (changed.length > 1 ? `[${i + 1}/${changed.length}] ${t.title}` : t.title);
@@ -164,9 +164,9 @@ export class Pipeline {
           const ref = (r: Repo, n: number) => (r === repo ? `#${n}` : `${r.githubRepo}#${n}`);
           const shots = set.find((x) => x.repo === shown);
           return prBody(t, done, repo === shown ? proofs : [], {
-            order: set.length > 1 ? set.map((x, i) => `${i + 1}. ${x.repo === repo ? `**${repo.name}** (this PR)` : `${x.repo.name}: ${x.repo.githubRepo}#${x.pr}`}`).join('\n') : undefined,
+            order: set.length > 1 ? set.map((x, i) => `${i + 1}. ${x.repo === repo ? `**${repo.name}** (this ${repo.host ? 'merge request' : 'PR'})` : `${x.repo.name}: ${prRef(x.repo, x.pr)}`}`).join('\n') : undefined,
             issue: t.issue ? `${repo === changed.at(-1) ? 'Closes' : 'Part of'} ${ref(repos[0], t.issue)}` : undefined,
-            proof: proofs.length && shots && shots.repo !== repo ? `In ${shots.repo.githubRepo}#${shots.pr}.` : undefined,
+            proof: proofs.length && shots && shots.repo !== repo ? `In ${prRef(shots.repo, shots.pr)}.` : undefined,
           });
         };
         for (const [i, repo] of changed.entries()) {
@@ -286,7 +286,7 @@ export class Pipeline {
       throw new Error('Attach proof: screenshots of key passes and every failure, with browser_take_screenshot (no filename).');
     }
     const published = await team.lock(p.id).run(() => publishProof({ home: this.o.home, projectId: p.id, projectPath: repo.path,
-      repo: repo.githubRepo!, ticketId: t.id, round: t.round, role: step, proofs }));
+      repo, ticketId: t.id, round: t.round, role: step, proofs }));
     // Spec §29: errors the app logged while QA used it are reported whatever QA concluded, in either verdict form.
     const errors = step === 'qa' ? consoleErrorsWithSteps(evidenceDir(this.o.home, t, 'qa'), team.store.listEvents(from.sessionId)) : [];
     const errorsText = errors.length ? `\n\n**Errors in the app's console during QA**\n${consoleErrorLines(errors, from.character, { markdown: true })}` : '';
@@ -373,13 +373,13 @@ export class Pipeline {
     };
     for (const x of step.now) {
       const state = await team.github.prState(x.repo.path, x.pr);
-      if (state.state === 'CLOSED') throw new Error(`${name(x)} is closed on GitHub. Reopen it there, or abandon the ticket.${done()}`);
+      if (state.state === 'CLOSED') throw new Error(`${name(x)} is closed on ${hostName(x.repo)}. Reopen it there, or abandon the ticket.${done()}`);
       if (state.state !== 'MERGED') {
         // The repo's rules ask for an approval the user can't give themselves: GitHub would refuse the merge.
         if (state.review === 'needed' || state.review === 'changes') {
           this.keepApproval(t, x.repo, state.review);
-          throw new Error((state.review === 'needed' ? `${name(x)} needs a teammate's approval on GitHub before it can merge. Merge here once it has it, or let them merge there: the ticket closes by itself.`
-            : `A teammate asked for changes on ${name(x)} on GitHub: it can't merge until they approve.`) + done());
+          throw new Error((state.review === 'needed' ? `${name(x)} needs a teammate's approval on ${hostName(x.repo)} before it can merge. Merge here once it has it, or let them merge there: the ticket closes by itself.`
+            : `A teammate asked for changes on ${name(x)} on ${hostName(x.repo)}: it can't merge until they approve.`) + done());
         }
         if (state.mergeable === 'CONFLICTING') {
           await this.conflicted(t, p, x);
@@ -389,7 +389,7 @@ export class Pipeline {
           await team.github.mergePr(x.repo.path, x.pr);
         } catch (e) {
           const said = done();
-          throw new Error(`GitHub couldn't merge ${name(x)}: ${(e as Error).message}${said && `.${said}`}`);
+          throw new Error(`${hostName(x.repo)} couldn't merge ${name(x)}: ${(e as Error).message}${said && `.${said}`}`);
         }
       }
       await this.partMerged(t, x);
@@ -416,12 +416,12 @@ export class Pipeline {
     // The dev can't reach GitHub from its sandbox: fetch what GitHub has, so origin/<base> is current whatever the
     // project folder has checked out.
     await team.lock(p.id).run(() => fetchBranch(x.repo.path, base)).catch((e) =>
-      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't fetch ${base} from GitHub for #${t.id}'s rebase: ${(e as Error).message}` }));
+      team.addItem({ projectId: p.id, kind: 'alert', ticketId: t.id, text: `Couldn't fetch ${base} from ${hostName(x.repo)} for #${t.id}'s rebase: ${(e as Error).message}` }));
     const dev = team.store.sessionForTicket(t.id);
     if (!dev) return;
     const merged = prs.filter((y) => y.mergedAt);
     team.mgr.close(dev.id);
-    team.mgr.deliver(dev.id, 'Crewroom', `${base} changed on GitHub and ${name(x)} now conflicts with it. ` +
+    team.mgr.deliver(dev.id, 'Crewroom', `${base} changed on ${hostName(x.repo)} and ${name(x)} now conflicts with it. ` +
       `Rebase your branch onto it${t.parts.length > 1 ? ` in ${x.repo.name}/` : ''} (git rebase origin/${base}), resolve the conflicts keeping both changes working, ` +
       'run your checks again, commit, then call update_ticket with in_review.' +
       (merged.length ? ` ${and(merged.map(name))} ${merged.length > 1 ? 'are' : 'is'} already merged: change nothing in ${and(merged.map((y) => `${y.repo.name}/`))}.` : ''), { wake: true });
@@ -549,7 +549,7 @@ export class Pipeline {
     team.resolveTicketItems(t.id);
     // Their words are quoted, and cut where they run long.
     const quoted = (text: string) => text.trim().slice(0, 2000).split('\n').map((l) => `   > ${l}`).join('\n');
-    this.fail(updated, by, 'comments', `${what}.`, `${what}. You can't reach GitHub: Crewroom posts your answers there.\n\n` +
+    this.fail(updated, by, 'comments', `${what}.`, `${what}. You can't reach ${hostName(repo(asked[0]))}: Crewroom posts your answers there.\n\n` +
       `${asked.map((c) => `${c.n}. ${c.by}${where(c)}:\n${quoted(c.text)}`).join('\n')}\n\n` +
       'For each one, make the change it asks for or decide not to, and commit what you changed. Then call update_ticket with in_review and replies: ' +
       "one { comment: <its number>, reply: <what you changed, or why you didn't, in a line or two> } for every comment. A comment that only asks a question needs only its reply. " +
@@ -755,9 +755,10 @@ export class Pipeline {
     else if (checks.length) parts.push('checks ✅');
     // An approval the repo's rules ask of teammates: the user can only wait for it (or for them to merge there).
     const approval = approvalOf(updated);
-    if (approval === 'needed') parts.push("⏳ needs a teammate's approval on GitHub: Merge works once it has it, and the ticket closes by itself if they merge there");
-    else if (approval === 'changes') parts.push('⚠ a teammate asked for changes on GitHub');
-    else if (approval === 'approved') parts.push('approved on GitHub ✅');
+    const on = hostName(repo);
+    if (approval === 'needed') parts.push(`⏳ needs a teammate's approval on ${on}: Merge works once it has it, and the ticket closes by itself if they merge there`);
+    else if (approval === 'changes') parts.push(`⚠ a teammate asked for changes on ${on}`);
+    else if (approval === 'approved') parts.push(`approved on ${on} ✅`);
     if (left.length > 1) parts.push(`Merge merges them in this order: ${left.map((x) => x.repo.name).join(', then ')}${stopsAt ? `. It stops before ${stopsAt.repo.name}, whose merge deploys` : ''}`);
     else if (prs.length > 1 && left.length) parts.push(`${prs.length - 1} of ${prs.length} merged: Merge merges ${left[0].repo.name}`);
     const dev = team.store.sessionForTicket(t.id);

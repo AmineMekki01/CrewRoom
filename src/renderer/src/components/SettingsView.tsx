@@ -476,7 +476,7 @@ function ReposSetting({ project }: { project: Project }) {
               <select value={r.kind} aria-label={`Kind of ${r.name}`} title={KINDS.find((k) => k.id === r.kind)!.hint} onChange={(e) => void act(() => swarm.updateRepo(r.id, { kind: e.target.value as RepoKind }))}>
                 {KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
               </select>
-              <span className="note path">{tidy(r.path)} · {r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'} · {r.githubRepo ? `GitHub: ${r.githubRepo}` : 'no GitHub remote: merges stay on this Mac'}</span>
+              <span className="note path">{tidy(r.path)} · {r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'} · {r.githubRepo ? `${r.host ? 'GitLab' : 'GitHub'}: ${r.githubRepo}` : 'no GitHub or GitLab remote: merges stay on this Mac'}</span>
               <button className="ibx-link" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'Hide setup' : 'Setup and checks'}</button>
               {project.repos.length > 1 && <button className="danger-link" onClick={() => void act(() => swarm.removeRepo(r.id))}>Remove</button>}
               {open === r.id && <RepoSetup key={r.id} repo={r} others={project.repos.filter((x) => x.id !== r.id)} onSave={(patch) => act(() => swarm.updateRepo(r.id, patch))} />}

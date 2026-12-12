@@ -8,11 +8,11 @@ type Row = Record<string, any>;
 
 const toRepo = (r: Row): Repo => ({
   id: r.id, projectId: r.project_id, name: r.name, path: r.path, kind: r.kind, defaultBranch: r.default_branch,
-  githubRepo: r.github_repo, startCommand: r.start_command, testing: r.testing, position: r.position,
+  githubRepo: r.github_repo, host: r.host ?? null, startCommand: r.start_command, testing: r.testing, position: r.position,
   copyFiles: JSON.parse(r.copy_files ?? '[]'), setupCommand: r.setup_command ?? null, checks: JSON.parse(r.checks ?? '[]'), mergingDeploys: !!r.merging_deploys,
   runsWith: JSON.parse(r.runs_with ?? '[]'), appEnv: JSON.parse(r.app_env ?? '[]'),
 });
-const repoColumns = { name: 'name', kind: 'kind', defaultBranch: 'default_branch', githubRepo: 'github_repo', startCommand: 'start_command', testing: 'testing',
+const repoColumns = { name: 'name', kind: 'kind', defaultBranch: 'default_branch', githubRepo: 'github_repo', host: 'host', startCommand: 'start_command', testing: 'testing',
   copyFiles: 'copy_files', setupCommand: 'setup_command', checks: 'checks', mergingDeploys: 'merging_deploys', runsWith: 'runs_with', appEnv: 'app_env' } as const;
 /** Tickets with the repo each belongs to. */
 const TICKETS = `SELECT *, (SELECT json_group_array(json_object('repoId', repo_id, 'pr', pr, 'mergedAt', merged_at, 'checks', json(checks), 'comments', json(comments), 'approval', approval))

@@ -374,7 +374,7 @@ test("files a ticket across repos will change start with the repo's name, and ar
 
 test("start_app runs the ticket's app with its other repos from the dev's own copies, started again on each call; a test run names its repo", async () => {
   const github = fakeGitHub({ repo: 'me/notes' });
-  github.gh.repoOf = async (dir: string) => `me/${path.basename(dir)}`;
+  github.gh.repoOf = async (dir: string) => ({ repo: `me/${path.basename(dir)}`, host: null });
   const c = await crew({ portBase: 24600, github, browser: null }); // away from the other test files' apps
   const root = tmp('across-');
   const mk = (name: string, files: Record<string, string>) => {

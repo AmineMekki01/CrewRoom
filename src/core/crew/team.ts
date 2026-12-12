@@ -26,7 +26,7 @@ import { BROADCAST, USER } from '../../shared/crew';
 import { SessionSetups, agentCache } from '../agents/sessionSetup';
 import { Pipeline, QA_PORT_OFFSET, REVIEW_PORT_OFFSET, qaWorktree, reviewWorktree, type DevDone, type Finding, type VerdictInput } from './pipeline';
 import { type TeamPort, type ToolCtx } from './teamTools';
-import { ghCli, type GitHub } from '../workspace/github';
+import { codeHost, type GitHub } from '../workspace/github';
 import { AppRunner, checkScripts, detectDevCommand, freeOwnPort, runSandboxed } from '../workspace/apps';
 import { findBrowser, type Browser } from '../workspace/browser';
 import { evidenceDir, listProof, sweepProof } from '../workspace/evidence';
@@ -97,7 +97,7 @@ export class Team extends EventEmitter implements TeamPort {
   constructor(public store: Store, readonly mgr: SessionManager, private o: { home: string; charactersDir: string; github?: GitHub; apps?: AppRunner; browser?: Browser | null; memory?: Memory; complete?: Complete; crewMcp?: CrewMcpHttp; /** First ticket port (tests use their own range). */ portBase?: number; /** The iPhone Simulator for QA's phone checks. */ ios?: IosRunner; /** npm lookups for new packages (tests use a fake). */ npm?: FetchJson; /** Between agents resumed after a restart. */ resumeGapMs?: number }) {
     super();
     this.ios = o.ios ?? new IosRunner({ home: o.home });
-    this.github = o.github ?? ghCli();
+    this.github = o.github ?? codeHost();
     this.apps = o.apps ?? new AppRunner();
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
@@ -354,8 +354,8 @@ export class Team extends EventEmitter implements TeamPort {
     return this.lock(projectId).run(async () => {
       const branch = await setupRepo(repo.path);
       const hooks = await installHooks(repo.path);
-      const githubRepo = await this.github.repoOf(repo.path);
-      this.emit('project', this.store.updateRepo(repo.id, { defaultBranch: branch, githubRepo }));
+      const at = await this.github.repoOf(repo.path);
+      this.emit('project', this.store.updateRepo(repo.id, { defaultBranch: branch, githubRepo: at?.repo ?? null, host: at?.host ?? null }));
       this.adoptStartCommand(projectId, repo);
       return hooks.note;
     });
@@ -550,8 +550,9 @@ export class Team extends EventEmitter implements TeamPort {
   async refreshProjects(): Promise<void> {
     for (const p of this.store.listProjects()) for (const repo of p.repos) {
       if (!repo.defaultBranch || (repo.githubRepo && repo.startCommand)) continue;
-      const githubRepo = repo.githubRepo ?? (await this.github.repoOf(repo.path));
-      if (githubRepo !== repo.githubRepo) this.emit('project', this.store.updateRepo(repo.id, { githubRepo }));
+      const at = repo.githubRepo ? null : await this.github.repoOf(repo.path);
+      const githubRepo = repo.githubRepo ?? at?.repo ?? null;
+      if (githubRepo !== repo.githubRepo) this.emit('project', this.store.updateRepo(repo.id, { githubRepo, host: at?.host ?? null }));
       if (!repo.startCommand) this.adoptStartCommand(p.id, repo);
       if (githubRepo && !repo.githubRepo) {
         // Tickets that were waiting for a local merge now go through the PR flow instead of getting stuck.

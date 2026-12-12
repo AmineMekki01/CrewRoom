@@ -5,7 +5,7 @@ import path from 'node:path';
 /** Folders and files under the home folder that hold credentials: agents never read them. */
 export const SECRET_HOME_PATHS = [
   '.ssh', '.aws', '.config/gcloud', '.kube', '.docker/config.json', '.netrc', '.npmrc', '.gnupg', '.git-credentials',
-  '.config/gh', '.pypirc', '.cargo/credentials.toml', '.azure', 'Library/Keychains',
+  '.config/gh', '.config/glab-cli', '.pypirc', '.cargo/credentials.toml', '.azure', 'Library/Keychains',
   // The agent tools' own logins, browser data (cookies, saved logins) and shell history.
   '.codex', '.claude', '.claude.json', '.config/opencode', '.local/share/opencode', 'Library/Application Support', 'Library/Cookies',
   '.zsh_history', '.bash_history', '.python_history', '.node_repl_history', '.psql_history', '.mysql_history', '.lesshst',

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { isLarge, sizeText } from '../../../shared/review';
 import type { Character, Repo, Session, Ticket, TicketSpend } from '../../../shared/types';
 import { spendBy, spendLine } from '../../../shared/spend';
-import { checksLabel, mergeStep, prsOf, reposOf, waitsForTeammate } from '../../../shared/repos';
+import { checksLabel, hostName, issueUrl, mergeStep, prsOf, prUrl, prWord, reposOf, waitsForTeammate } from '../../../shared/repos';
 import { swarm } from '../api';
 import { ProofStrip } from './Proof';
 import type { ProofLink, Verdict } from '../../../shared/types';
@@ -120,9 +120,9 @@ export function TicketPanel(p: {
           {(t.reviewer || t.qa) && <div className="note">Review: {t.reviewer ?? 'nobody'}{t.needsDesign ? ` · Design: ${t.designer ?? 'the designer'}` : ''} · QA: {t.qa ?? 'nobody'}</div>}
           {githubRepo && (t.issue || t.pr) && (
             <div className="row-actions">
-              {t.issue ? <button className="linkish" onClick={() => swarm.openExternal(`https://github.com/${githubRepo}/issues/${t.issue}`)}>Issue #{t.issue}</button> : null}
+              {t.issue ? <button className="linkish" onClick={() => swarm.openExternal(issueUrl(p.repo, t.issue!))}>Issue #{t.issue}</button> : null}
               {prs.map((x) => {
-                const url = `https://github.com/${x.repo.githubRepo}/pull/${x.pr}`;
+                const url = prUrl(x.repo, x.pr);
                 // CI on the PR's last commit, as GitHub last said (read every minute and on Check GitHub).
                 const part = x.mergedAt ? undefined : t.parts.find((y) => y.repoId === x.repo.id);
                 const ci = checksLabel(part?.checks);
@@ -131,22 +131,22 @@ export function TicketPanel(p: {
                 return (
                   <span key={x.repo.id} className="pr-link">
                     <button className="linkish" title={x.mergedAt ? 'Merged' : undefined} onClick={() => swarm.openExternal(url)}>
-                      {prs.length > 1 ? `${x.repo.name} ` : ''}PR #{x.pr}{x.mergedAt && prs.length > 1 ? ' ✓' : ''}
+                      {prs.length > 1 ? `${x.repo.name} ` : ''}{prWord(x.repo)}{x.pr}{x.mergedAt && prs.length > 1 ? ' ✓' : ''}
                     </button>
-                    {ci && <button className={`chip-num check ${ci.state}`} title={ci.title} onClick={() => swarm.openExternal(ci.link ?? `${url}/checks`)}>{ci.text}</button>}
-                    {part?.approval && <button className={`chip-num check ${{ needed: 'pending', approved: 'pass', changes: 'fail' }[part.approval]}`} title="What GitHub says of the approval this repo asks of teammates" onClick={() => swarm.openExternal(url)}>{{ needed: 'approval needed', approved: '✓ approved', changes: 'changes requested' }[part.approval]}</button>}
+                    {ci && <button className={`chip-num check ${ci.state}`} title={ci.title} onClick={() => swarm.openExternal(ci.link ?? `${url}/${x.repo.host ? 'pipelines' : 'checks'}`)}>{ci.text}</button>}
+                    {part?.approval && <button className={`chip-num check ${{ needed: 'pending', approved: 'pass', changes: 'fail' }[part.approval]}`} title={`What ${hostName(x.repo)} says of the approval this repo asks of teammates`} onClick={() => swarm.openExternal(url)}>{{ needed: 'approval needed', approved: '✓ approved', changes: 'changes requested' }[part.approval]}</button>}
                     {asked.length > 0 && <button className="chip-num check pending" title={`To answer: ${asked.map((c) => `${c.by}: ${c.text}`).join(' · ')}`} onClick={() => swarm.openExternal(url)}>💬 {asked.length} to answer</button>}
                   </span>
                 );
               })}
-              {t.pr ? <button className="linkish" onClick={p.onCheckGitHub}>Check GitHub</button> : null}
+              {t.pr ? <button className="linkish" onClick={p.onCheckGitHub}>Check {hostName(p.repo)}</button> : null}
             </div>
           )}
           {t.verdicts.length > 0 && (
             <div className="verdicts">
               {t.verdicts.map((v) => (
                 <div key={v.at} className={`verdict ${v.ok ? 'ok' : 'bad'}`}>
-                  <div className="verdict-head">{{ review: '🔍 Review', design: '🎨 Design check', qa: '🧪 QA', checks: '⚙️ Checks', comments: '💬 Comments on the PR' }[v.step]}{v.step === 'checks' ? ' on GitHub' : ` by ${v.by}`}{v.step === 'comments' ? '' : `: ${v.ok ? '✅ approved' : v.step === 'checks' ? '❌ failing' : '❌ changes needed'}`}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
+                  <div className="verdict-head">{{ review: '🔍 Review', design: '🎨 Design check', qa: '🧪 QA', checks: '⚙️ Checks', comments: '💬 Comments on the PR' }[v.step]}{v.step === 'checks' ? ` on ${hostName(p.repo)}` : ` by ${v.by}`}{v.step === 'comments' ? '' : `: ${v.ok ? '✅ approved' : v.step === 'checks' ? '❌ failing' : '❌ changes needed'}`}{v.scenarios ? ` (${v.scenarios.passed}/${v.scenarios.total} scenarios)` : ''}</div>
                   <VerdictDetail v={v} />
                 </div>
               ))}
@@ -198,7 +198,7 @@ export function TicketPanel(p: {
               {step.stopsAt && ` It stops before ${step.stopsAt.repo.name} #${step.stopsAt.pr}, whose merge deploys.`}
             </div>
           )}
-          {waitsForTeammate(t) && <div className="note">Reviewed and tested here. GitHub asks for a teammate's approval before this can merge: Merge works once it has it, and the ticket closes by itself if they merge it there.</div>}
+          {waitsForTeammate(t) && <div className="note">Reviewed and tested here. {hostName(p.repo)} asks for a teammate's approval before this can merge: Merge works once it has it, and the ticket closes by itself if they merge it there.</div>}
           <div className="row-actions">
             {prs.length > 1 && t.status === 'ready_to_merge' && step.now.length > 0 && (
               <button className="primary" disabled={waitsForTeammate(t)} onClick={p.onMerge} title={step.now[0].repo.mergingDeploys ? `Merging ${step.now[0].repo.name} deploys` : undefined}>

@@ -4,8 +4,8 @@ import path from 'node:path';
 import { vi } from 'vitest';
 import { crew, fakeGitHub, git } from './harness';
 
-async function ghCrew(o: { designer?: boolean } = {}) {
-  const c = await crew({ ...o, github: fakeGitHub({ repo: 'me/notes' }) });
+async function ghCrew(o: { designer?: boolean; /** The repo is on this GitLab host. */ host?: string } = {}) {
+  const c = await crew({ designer: o.designer, github: fakeGitHub({ repo: 'me/notes', host: o.host }) });
   /** One ticket for Amine (reviewer Lea, QA Kai or Nora), started, with a commit, then marked done. */
   const done = async (draftKey = 'a', assignee = 'Amine', o: { files?: Record<string, string>; handin?: Record<string, unknown> } = {}) => {
     const [t] = c.team.proposePlan(c.projectId, 0, [c.draft(draftKey, assignee)]);
@@ -1206,4 +1206,18 @@ test('a teammate who asked for changes on GitHub stops Merge; a PR merged there 
   c.github.setPr(t.pr!, { state: 'MERGED', mergeable: 'UNKNOWN' });
   await c.team.pipeline.poll();
   expect(c.store.getTicket(t.id)!.status).toBe('merged');
+});
+
+test('a repo on GitLab goes through the same flow, with its merge request named and linked the GitLab way', async () => {
+  const c = await ghCrew({ host: 'gitlab.com' });
+  expect(c.store.getProject(c.projectId)!.repos[0]).toMatchObject({ githubRepo: 'me/notes', host: 'gitlab.com' });
+  let t = await c.done();
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', review: 'needed' });
+  t = await readyAfter(c, t);
+  const card = c.team.inbox(c.projectId).find((i) => i.kind === 'review')!.text;
+  expect(card).toContain(`MR !${t.pr} "Ticket a" ready`);
+  expect(card).toContain("needs a teammate's approval on GitLab");
+  await expect(c.team.merge(t.id)).rejects.toThrow(new RegExp(`MR !${t.pr} needs a teammate's approval on GitLab`));
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE' });
+  expect((await c.team.merge(t.id)).status).toBe('merged');
 });
