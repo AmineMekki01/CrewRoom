@@ -307,3 +307,39 @@ test('closing then waking a session keeps the new live session (the old one ends
   mgr.deliver(s.id, 'Lea', 'one more thing', { wake: true });
   expect(opened).toHaveLength(2);
 });
+
+test('closing a session mid-turn (a verdict just saved) lets the turn end on its own: no interrupt, recorded as done', async () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'review' });
+  mgr.close(s.id, { afterTurn: true }); // the tool call that saved the verdict is still open
+  await new Promise((r) => setTimeout(r, 20));
+  expect(opened[0].interrupt).not.toHaveBeenCalled();
+  expect(opened[0].close).not.toHaveBeenCalled();
+  opened[0].opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0.1, inputTokens: 1, outputTokens: 1 });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(opened[0].close).toHaveBeenCalled();
+  expect(store.listEvents(s.id).at(-1)!.event).toMatchObject({ kind: 'turn_done', isError: false });
+  expect(store.listEvents(s.id).at(-1)!.event).not.toHaveProperty('stopped');
+});
+
+test("a turn that doesn't end soon after close is stopped, and says Crewroom stopped it, not the user", async () => {
+  const { store, project, mgr, opened } = setup();
+  mgr.closeGraceMs = 30;
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'review' });
+  mgr.close(s.id, { afterTurn: true });
+  await new Promise((r) => setTimeout(r, 60));
+  expect(opened[0].interrupt).toHaveBeenCalled();
+  opened[0].opts.onEvent({ kind: 'turn_done', isError: true, costUsd: 0, inputTokens: 0, outputTokens: 0, errorText: 'interrupted' });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(opened[0].close).toHaveBeenCalled();
+  expect(store.listEvents(s.id).at(-1)!.event).toMatchObject({ kind: 'turn_done', isError: false, stopped: true, stoppedBy: 'crewroom' });
+});
+
+test('a message to a session still ending its turn after close stops that turn now, as before', async () => {
+  const { project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'build' });
+  mgr.close(s.id, { afterTurn: true });
+  mgr.send(s.id, 'Review asked for changes');
+  await new Promise((r) => setTimeout(r, 10));
+  expect(opened[0].interrupt).toHaveBeenCalled();
+});

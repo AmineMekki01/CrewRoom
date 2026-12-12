@@ -87,6 +87,12 @@ export class SessionManager extends EventEmitter {
   readonly handoff = new Map<number, string>();
   private pending = new Map<string, Pending>();
   private stopping = new Set<number>(); // sessions whose current turn the user stopped
+  /** Sessions closed mid-turn, waiting for that turn to end: called when it does. */
+  private turnEnds = new Map<number, () => void>();
+  /** The same sessions: stops their turn now (a new message is about to reopen the session). */
+  private hurry = new Map<number, () => void>();
+  /** How long a session closed mid-turn gets to end its turn before it is stopped. */
+  closeGraceMs = 20_000;
   private takenOver = new Set<number>(); // sessions the user is running in a terminal: the agent stays paused
   private createSession: (o: ClaudeSessionOpts) => Live;
   private readonly placement = new Placement(this);
@@ -133,6 +139,7 @@ export class SessionManager extends EventEmitter {
 
   private dispatch(sessionId: number, text: string): boolean {
     if (this.takenOver.has(sessionId) || !this.store.getSession(sessionId)) return false;
+    this.hurry.get(sessionId)?.(); // its old turn, still ending after a close, stops now
     // A turn is about to start: if the session's account is no longer usable (cap lowered, switched off), move first.
     const cur = this.store.getSession(sessionId);
     const accountId = cur?.accountId;
@@ -249,14 +256,33 @@ export class SessionManager extends EventEmitter {
     this.dispatch(sessionId, msg);
   }
 
-  /** Ends a session for good (e.g. its ticket was merged); it can still be reopened by sending to it. */
-  close(sessionId: number): void {
+  /**
+   * Ends a session for good (e.g. its ticket was merged); it can still be reopened by sending to it. A turn under way
+   * is stopped. afterTurn: the session is done (its verdict is in, from inside its own tool call): its turn gets
+   * closeGraceMs to end on its own first.
+   */
+  close(sessionId: number, o: { afterTurn?: boolean } = {}): void {
     this.unparkSession(sessionId);
     for (const [rid, p] of this.pending) if (p.sessionId === sessionId) this.resolvePermission(rid, 'deny');
     const live = this.live.get(sessionId);
     this.live.delete(sessionId);
-    if (live && this.store.getSession(sessionId)?.status === 'running') {
-      // Mid-turn (a reviewer closed right after its verdict): stop the turn first, so the tool reports what it cost.
+    const midTurn = !!live && this.store.getSession(sessionId)?.status === 'running';
+    if (live && midTurn && o.afterTurn) {
+      // Closed from inside its own tool call (a verdict just saved): the turn ends on its own once the tool returns.
+      // Only one that goes on is stopped, and says Crewroom stopped it.
+      const ended = new Promise<void>((r) => this.turnEnds.set(sessionId, r));
+      const late = new Promise((r) => { this.hurry.set(sessionId, () => r('late')); setTimeout(() => r('late'), this.closeGraceMs); });
+      void Promise.race([ended.then(() => 'ended'), late])
+        .then(async (how) => {
+          if (how !== 'late') return;
+          this.stopping.add(sessionId);
+          await Promise.race([live.interrupt(), new Promise((r) => setTimeout(r, 5000))]);
+          await Promise.race([ended, new Promise((r) => setTimeout(r, 5000))]);
+        })
+        .catch((e) => console.error(`stopping session ${sessionId} before closing:`, e))
+        .finally(() => { this.turnEnds.delete(sessionId); this.hurry.delete(sessionId); live.close(); });
+    } else if (live && midTurn) {
+      // Mid-turn otherwise (abandoned, stopped): stop the turn first, so the tool reports what it cost.
       this.stopping.add(sessionId);
       void Promise.race([live.interrupt(), new Promise((r) => setTimeout(r, 5000))])
         .catch((e) => console.error(`stopping session ${sessionId} before closing:`, e))
@@ -444,8 +470,9 @@ export class SessionManager extends EventEmitter {
     }
     // Claude reports a turn the user stopped as an error; record it as a clean stop instead.
     if (e.kind === 'turn_done' && e.isError && this.stopping.has(sessionId)) {
-      e = { ...e, isError: false, stopped: true, errorText: undefined };
+      e = { ...e, isError: false, stopped: true, errorText: undefined, ...(this.turnEnds.has(sessionId) ? { stoppedBy: 'crewroom' as const } : {}) };
     }
+    if (e.kind === 'turn_done') this.turnEnds.get(sessionId)?.();
     this.record(sessionId, e);
     if (e.kind === 'session_started') this.emit('session', this.store.updateSession(sessionId, { nativeId: e.nativeId, model: e.model }));
     if (e.kind === 'turn_done') {
