@@ -3,6 +3,7 @@ import { SECTIONS, type PlaybookRevision } from '../../../shared/playbook';
 import type { Repo } from '../../../shared/types';
 import { ago } from '../../../shared/inboxView';
 import { swarm } from '../api';
+import { Markdown } from './Markdown';
 
 const message = (e: unknown) => String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
@@ -70,10 +71,11 @@ function Section({ projectId, repoId, id, title, hint, latest }: { projectId: nu
   useEffect(() => { if (history) void swarm.playbookHistory(projectId, id, repoId).then(setHistory).catch(() => undefined); }, [latest?.id]);
   const edit = () => { setBase(latest?.id ?? null); setEditing(now?.text ?? ''); };
   return (
-    <section className="playbook-section">
+    <section className={`playbook-section ${now || editing != null ? '' : 'unwritten'}`}>
       <div className="playbook-section-head">
         <b>{title}</b>
-        {latest && <span className="note">{latest.author === 'you' ? 'You' : latest.author} · {ago(latest.at)}{latest.reason ? ` · ${latest.reason}` : ''}</span>}
+        {!now && editing == null && <span className="note">{hint}</span>}
+        {latest && now && <span className="note">{latest.author === 'you' ? 'You' : latest.author} · {ago(latest.at)}{latest.reason ? ` · ${latest.reason}` : ''}</span>}
         <span className="grow" />
         {editing == null && <button className="ibx-link" onClick={edit}>{now ? 'Edit' : 'Write it'}</button>}
         {latest && editing == null && <button className="ibx-link" aria-expanded={!!history} onClick={() => void showHistory()}>{history ? 'Hide history' : 'History'}</button>}
@@ -83,7 +85,7 @@ function Section({ projectId, repoId, id, title, hint, latest }: { projectId: nu
           <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={Math.max(4, Math.min(16, editing.split('\n').length + 1))} autoFocus aria-label={title} placeholder={hint} />
           <div className="row-actions"><button type="submit" className="primary">Save</button><button type="button" onClick={() => setEditing(null)}>Cancel</button></div>
         </form>
-      ) : now ? <pre className="playbook-text">{now.text}</pre> : <p className="note playbook-empty">{hint}</p>}
+      ) : now ? <div className="playbook-text"><Markdown text={now.text} /></div> : null}
       {error && <div className="error-row" role="alert">{error}</div>}
       {history && (
         <ol className="playbook-history">

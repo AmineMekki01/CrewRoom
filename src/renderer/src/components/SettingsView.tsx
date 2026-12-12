@@ -44,6 +44,8 @@ export function useModels(): Record<Provider, ModelChoice[]> {
 /** A model's name as its tool calls it ("sonnet" → "Sonnet 5.5"). */
 export const modelName = (list: ModelChoice[], value?: string) => (value ? list.find((m) => m.value === value)?.name ?? value : '');
 const toolName = (p: Provider) => TOOLS.find((t) => t.v === p)!.label;
+/** A date in a few words: Dec 10, 8:42 PM. */
+const when = (at: number) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const message = (e: unknown) => String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 interface Draft {
@@ -433,24 +435,34 @@ function SafetySetting({ project }: { project: Project }) {
         {error && <div className="callout small bad" role="alert">{error}</div>}
         <details className="safety-details">
           <summary>What agents can do</summary>
-          <ul className="safety-list">
-            <li>✓ Read the project, and change it only in their own copy of the branch</li>
-            <li>✓ Run its tests and the app; read their own ticket's screenshots</li>
-            <li>✓ Reach {project.safety === 'careful' ? 'package registries (npm, PyPI…)' : project.safety === 'handsoff' ? 'any website' : 'package registries and known dev sites (Expo, Playwright)'}{project.safety === 'handsoff' ? '' : ', plus your rules below; anything else asks you'}</li>
-            <li>✗ Never read your secrets: .env files (not .env.example), ~/.ssh, ~/.aws, cloud and package tokens, the logins of Crewroom, Claude, Codex and OpenCode, browser data and shell history</li>
-            <li>✗ Never write or delete outside their folders, push, merge or change git settings (Crewroom pushes after its checks)</li>
-            <li>✓ Crewroom checks every commit of a hand-in for keys, tokens and .env files before anything is pushed, and new packages on npm</li>
-            <li className="note">Claude characters are held to this by macOS's sandbox. Codex and OpenCode characters can only write in their own folder, but their sandbox can't stop them reading files like ~/.ssh or .env: if that matters, keep them on projects without secrets, or move those characters to Claude.</li>
-          </ul>
+          <div className="can-grid">
+            <div>
+              <div className="can-head">They can</div>
+              <ul className="can-list yes">
+                <li>Read the project, and change it only in their own copy of the branch</li>
+                <li>Run its tests and the app, and see their own ticket's screenshots</li>
+                <li>Reach {project.safety === 'careful' ? 'package registries (npm, PyPI…)' : project.safety === 'handsoff' ? 'any website' : 'package registries and known dev sites (Expo, Playwright)'}{project.safety === 'handsoff' ? '' : ', plus your rules. Anything else asks you'}</li>
+              </ul>
+            </div>
+            <div>
+              <div className="can-head">They never</div>
+              <ul className="can-list no">
+                <li>Read your secrets: .env files (not .env.example), ~/.ssh, ~/.aws, cloud and package tokens, the logins of Crewroom, Claude, Codex and OpenCode, browser data and shell history</li>
+                <li>Write or delete outside their folders, push, merge or change git settings</li>
+              </ul>
+            </div>
+          </div>
+          <p className="note can-foot">Crewroom checks every hand-in for keys, tokens and .env files before it pushes, and checks new npm packages. Claude characters are held to all this by macOS's sandbox. Codex and OpenCode ones can only write in their own folder, but can still read files like ~/.ssh or .env: keep them on projects without secrets, or move them to Claude.</p>
         </details>
         <details className="safety-details">
           <summary>Your rules ({rules.length})</summary>
           {rules.length ? (
-            <ul className="safety-list">
+            <ul className="log-rows">
               {rules.map((r) => (
                 <li key={r.id}>
-                  {r.kind === 'host' ? `Reach ${r.value}` : `Read files in ${r.value.replace(/^\/Users\/[^/]+/, '~')}`} <span className="note">· added {new Date(r.createdAt).toLocaleDateString()}</span>{' '}
-                  <button className="danger-link" onClick={() => swarm.removeRule(r.id).then(load, (e) => setError(message(e)))}>Remove</button>
+                  <span>{r.kind === 'host' ? <>Reach <code>{r.value}</code></> : <>Read files in <code>{r.value.replace(/^\/Users\/[^/]+/, '~')}</code></>}</span>
+                  <span className="note">added {when(r.createdAt)}</span>
+                  <button className="repo-remove" onClick={() => swarm.removeRule(r.id).then(load, (e) => setError(message(e)))}>Remove</button>
                 </li>
               ))}
             </ul>
@@ -459,8 +471,17 @@ function SafetySetting({ project }: { project: Project }) {
         <details className="safety-details" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open) void load(); }}>
           <summary>Recent decisions</summary>
           {decisions.length ? (
-            <ul className="safety-list">
-              {decisions.map((d, i) => <li key={i}><b>{d.character}</b> {d.what} <span className="note">· {d.decision} · {new Date(d.at).toLocaleString()}</span></li>)}
+            <ul className="log-rows">
+              {decisions.map((d, i) => {
+                const host = /^reach (\S+)$/.exec(d.what)?.[1];
+                return (
+                  <li key={i}>
+                    <span><b>{d.character}</b> {host ? <>reach <code>{host}</code></> : d.what}</span>
+                    <span className={`pill ${d.decision.startsWith('allow') ? 'ok' : 'bad'}`}>{d.decision[0].toUpperCase() + d.decision.slice(1)}</span>
+                    <span className="note">{when(d.at)}</span>
+                  </li>
+                );
+              })}
             </ul>
           ) : <p className="note">Nothing asked yet.</p>}
         </details>
