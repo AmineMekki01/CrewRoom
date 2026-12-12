@@ -2,12 +2,12 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { SECRET_HOME_PATHS } from '../safety/secrets';
 
 const KEEP_LINES = 300;
 
-interface App { proc: ChildProcess; lines: string[]; exited: boolean }
+interface App { proc: ChildProcess; cwd: string; lines: string[]; exited: boolean }
 
 /** What an app's sandbox is built from. `hidden`: more it must never read (Crewroom's own accounts and database). */
 export interface AppSandbox { hidden?: string[]; home?: string; sshAgent?: string }
@@ -131,6 +131,25 @@ export class AppRunner {
   private apps = new Map<string, App>();
   private lastLogs = new Map<string, string[]>();
 
+  /**
+   * state: a file where the running apps are kept (process group and folder). An app left there by a Crewroom that
+   * died (a crash, a hot reload in development) is stopped now, so it doesn't hold its port.
+   */
+  constructor(private state?: string) {
+    if (!state || !fs.existsSync(state)) return;
+    try {
+      const left: { pid: number; cwd: string }[] = JSON.parse(fs.readFileSync(state, 'utf8'));
+      for (const x of left) if (groupIn(x.pid, x.cwd)) killGroup(x.pid, 'SIGKILL');
+    } catch (e) {
+      console.error('stopping apps left running failed:', e);
+    }
+    this.save();
+  }
+
+  private save(): void {
+    if (this.state) fs.writeFileSync(this.state, JSON.stringify([...this.apps.values()].map((a) => ({ pid: a.proc.pid, cwd: a.cwd }))));
+  }
+
   async start(key: string, o: { cwd: string; command: string; port: number; timeoutMs?: number; sandbox?: { writable: string[]; npmCache?: string; hidden?: string[] }; ownRoots?: string[]; /** What the app is told (where the repos it runs with are). */ env?: Record<string, string> }): Promise<{ url: string }> {
     await this.stopAndWait(key, o.port);
     if (o.ownRoots && (await portOpen(o.port))) await freeOwnPort(o.port, o.ownRoots); // a server this ticket left behind
@@ -144,8 +163,9 @@ export class AppRunner {
       cwd: o.cwd, detached: true,
       env: { ...(o.sandbox ? appEnv() : process.env), ...o.env, PORT: String(o.port), BROWSER: 'none', CI: '1', ...(o.sandbox?.npmCache ? { npm_config_cache: o.sandbox.npmCache } : {}) },
     });
-    const app: App = { proc, lines: [], exited: false };
+    const app: App = { proc, cwd: o.cwd, lines: [], exited: false };
     this.apps.set(key, app);
+    this.save();
     this.lastLogs.set(key, app.lines);
     const keep = (d: Buffer) => {
       app.lines.push(...d.toString().split('\n').filter(Boolean));
@@ -172,6 +192,7 @@ export class AppRunner {
     const app = this.apps.get(key);
     if (!app) return;
     this.apps.delete(key);
+    this.save();
     killGroup(app.proc.pid!, 'SIGTERM'); // the whole group, even if sh already exited and left children
   }
 
@@ -200,6 +221,18 @@ export class AppRunner {
   stopAll(): void {
     for (const key of [...this.apps.keys()]) this.stop(key);
   }
+}
+
+/** True when a process of group `pgid` still runs in `cwd` (or a folder inside it): the app, and not a program that got its number since. */
+function groupIn(pgid: number, cwd: string): boolean {
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const root = real(cwd);
+  const run = (cmd: string, args: string[]) => { try { return execFileSync(cmd, args, { encoding: 'utf8' }); } catch (e) { return String((e as { stdout?: string }).stdout ?? ''); } };
+  const pids = run('ps', ['-A', '-o', 'pid=,pgid=']).split('\n').map((l) => l.trim().split(/\s+/).map(Number)).filter(([, g]) => g === pgid).map(([p]) => p);
+  return pids.some((pid) => {
+    const dir = run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']).split('\n').find((l) => l.startsWith('n'))?.slice(1);
+    return !!dir && (real(dir) === root || real(dir).startsWith(root + path.sep));
+  });
 }
 
 function killGroup(pid: number, signal: NodeJS.Signals): void {

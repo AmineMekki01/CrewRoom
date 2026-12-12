@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -127,3 +128,25 @@ test('the app sandbox keeps the shared npm cache read-only', async () => {
   expect(writes).toContain('"/w/1"');
   expect(writes).not.toContain(path.join(os.homedir(), '.npm'));
 });
+
+test('an app left running when Crewroom died (crash, hot reload) is stopped at the next start; a program that took its place is not', async () => {
+  const state = path.join(tmp(), 'apps.json');
+  const p = port();
+  const before = new AppRunner(state);
+  await before.start('t6', { cwd: tmp(), port: p, timeoutMs: 15000, command: `node -e "require('http').createServer((q,s)=>s.end('old')).listen(process.env.PORT)"` });
+  expect(await (await fetch(`http://localhost:${p}`)).text()).toBe('old');
+  // Crewroom dies here: nothing stops the app. The next one cleans up.
+  new AppRunner(state);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && (await fetch(`http://localhost:${p}`).then(() => true, () => false))) await new Promise((r) => setTimeout(r, 100));
+  expect(await fetch(`http://localhost:${p}`).then(() => true, () => false)).toBe(false);
+  expect(JSON.parse(fs.readFileSync(state, 'utf8'))).toEqual([]);
+
+  // Its number reused by something else, in another folder: left alone.
+  const other = spawn('sleep', ['30'], { cwd: tmp(), detached: true });
+  fs.writeFileSync(state, JSON.stringify([{ pid: other.pid, cwd: tmp() }]));
+  new AppRunner(state);
+  await new Promise((r) => setTimeout(r, 300));
+  expect(other.exitCode).toBeNull();
+  process.kill(-other.pid!, 'SIGKILL');
+}, 20000);

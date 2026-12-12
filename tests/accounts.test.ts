@@ -164,7 +164,7 @@ test('refreshing a Codex account reads its logs', async () => {
   const codexHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxr-'));
   const day = path.join(codexHomeDir, 'sessions', '2026', '11', '23');
   fs.mkdirSync(day, { recursive: true });
-  fs.writeFileSync(path.join(day, 'rollout-a.jsonl'), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 93, window_minutes: 300, resets_at: 1797000000 } } } }) + '\n');
+  fs.writeFileSync(path.join(day, 'rollout-a.jsonl'), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 93, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 3600 } } } }) + '\n');
   const { accounts } = accountsSetup({ codexHomeDir, usageOf: async () => { throw new Error('the Claude usage call must not run for Codex'); } });
   const x = accounts.ensureDefault('codex');
   await accounts.refresh(x.id);

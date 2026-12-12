@@ -98,7 +98,7 @@ export class Team extends EventEmitter implements TeamPort {
     super();
     this.ios = o.ios ?? new IosRunner({ home: o.home });
     this.github = o.github ?? codeHost();
-    this.apps = o.apps ?? new AppRunner();
+    this.apps = o.apps ?? new AppRunner(path.join(o.home, 'apps.json'));
     this.browser = o.browser === undefined ? findBrowser() : o.browser;
     this.pipeline = new Pipeline(this, { home: o.home });
     this.learning = new Learning(this, o.complete);

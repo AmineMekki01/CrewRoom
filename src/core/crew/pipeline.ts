@@ -314,7 +314,7 @@ export class Pipeline {
     const record: Verdict = { by: from.character, step, ok, notes, scenarios: v.scenarios, at: Date.now(), proof: published, unverified: v.unverified, ...(step === 'qa' ? { consoleErrors: errors } : {}),
       ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}), ...(v.criteria?.length ? { criteria: v.criteria } : {}) };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
-    team.mgr.close(from.sessionId);
+    team.mgr.close(from.sessionId, { afterTurn: true }); // its own tool call is still open: let it return
     if (!ok) {
       const forDev = structured ? findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n') || notes : notes;
       return this.fail(updated, from.character, step, forDev + forDevErrors);
@@ -342,7 +342,7 @@ export class Pipeline {
     const scenarios = { passed: results.filter((r) => r.ok).length, total: results.length };
     const record: Verdict = { by: from.character, step: 'qa', ok, notes: summary, scenarios, at: Date.now(), summary, results, skipped: v.skipped ?? [], proof: proofs, unverified: v.unverified, consoleErrors: errors };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
-    team.mgr.close(from.sessionId);
+    team.mgr.close(from.sessionId, { afterTurn: true }); // its own tool call is still open: let it return
     team.stopAppOf(t, 'qa');
     if (!ok) {
       const failed = results.filter((r) => !r.ok).map((r) => `${r.name}: ${r.steps ?? ''} → expected ${r.expected ?? '?'} / got ${r.actual ?? '?'}`);
@@ -675,7 +675,7 @@ export class Pipeline {
     await this.post(p, t, `${from.character}'s design check`, (x) => team.github.comment(x.repo.path, x.pr, body));
     const record: Verdict = { by: from.character, step: 'design', ok, notes: v.summary, summary: v.summary, findings: v.findings, at: Date.now() };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
-    team.mgr.close(from.sessionId);
+    team.mgr.close(from.sessionId, { afterTurn: true }); // its own tool call is still open: let it return
     if (!ok) return this.fail(updated, from.character, 'design', v.findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n'));
     return this.startQa(updated, p);
   }

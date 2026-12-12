@@ -64,7 +64,7 @@ export function EventItem({ se, character, results, active }: { se: StoredEvent;
     case 'turn_done':
       return e.isError
         ? <div className="note err">Turn failed: {e.errorText}</div>
-        : <div className="note">{e.stopped ? 'Stopped by you' : 'Done'} · ${e.costUsd.toFixed(3)} so far this session</div>;
+        : <div className="note">{e.stopped ? (e.stoppedBy === 'crewroom' ? 'Stopped by Crewroom' : 'Stopped by you') : 'Done'} · ${e.costUsd.toFixed(3)} so far this session</div>;
     case 'permission':
       return e.decision ? <div className="note">{e.decision === 'allow' ? 'You allowed' : 'You denied'} {e.toolName} {mainArg(e.input)}</div> : null;
     case 'error':
