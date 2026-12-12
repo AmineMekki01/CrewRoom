@@ -1,6 +1,7 @@
 import { KINDS } from './RepoPickDialog';
+import { hostName, repoUrl } from '../../../shared/repos';
 import { usdText } from '../../../shared/spend';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { Account, Character, Decision, ModelChoice, NativeCheck, NativeFix, PermissionRule, Project, Provider, RepoKind, Repo, RepoSettings, Safety, Testing, Usage } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
 import { personalityFor } from '../../../shared/characterCopy';
@@ -361,11 +362,15 @@ export function SettingsView({ section, onSection, projectId, onProject, onLogin
             {!shown && <div className="page-head"><h2>Projects</h2><span className="grow" /><button className="primary" onClick={onAddProject}>Add a project</button></div>}
             {!shown && <p className="note">No project yet.</p>}
             {shown && [shown].map((p) => (
-              <div key={p.id} className="group-card">
-                <div className="setting-row">
-                  <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}</div></div>
-                  <button className="danger-link" onClick={() => onRemoveProject(p.id)}>Remove</button>
+              <Fragment key={p.id}>
+                <div className="project-head">
+                  <h2>{p.name}</h2>
+                  <span className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}</span>
                 </div>
+                <ReposSetting project={p} />
+                <section className="settings-section">
+                  <h3>Work</h3>
+                  <div className="group-card">
                 <div className="setting-row">
                   <div className="grow"><b>Up to {p.maxConcurrent} at once</b><div className="note">The most tickets worked on at the same time. The lead plans what can run in parallel; tickets that change the same files wait for each other, and none start while every account they could use is full.</div></div>
                   <span className="stepper">
@@ -374,13 +379,24 @@ export function SettingsView({ section, onSection, projectId, onProject, onLogin
                     <button onClick={() => onSetMax(p.id, p.maxConcurrent + 1)} disabled={p.maxConcurrent >= 8} aria-label="More">+</button>
                   </span>
                 </div>
-                <ReposSetting project={p} />
-                <SafetySetting project={p} />
                 <TestingSetting project={p} />
-                <PlaybookView projectId={p.id} repos={p.repos} />
-              </div>
+                  </div>
+                </section>
+                <section className="settings-section">
+                  <h3>What agents can reach</h3>
+                  <div className="group-card"><SafetySetting project={p} /></div>
+                </section>
+                <div className="group-card"><PlaybookView projectId={p.id} repos={p.repos} /></div>
+                <section className="settings-section">
+                  <div className="group-card">
+                    <div className="setting-row">
+                      <div className="grow"><b>Remove {p.name}</b><div className="note">Deletes its sessions and history from Crewroom. Your files and repos are not touched.</div></div>
+                      <button className="danger-button" onClick={() => onRemoveProject(p.id)}>Remove project</button>
+                    </div>
+                  </div>
+                </section>
+              </Fragment>
             ))}
-            {shown && <p className="note">Removing a project deletes its sessions and history from Crewroom. Your files are not touched.</p>}
           </>
         )}
         {section === 'accounts' && (<><h2>Accounts</h2><AccountsTab accounts={accounts} onLogin={onLogin} /></>)}
@@ -406,7 +422,7 @@ function SafetySetting({ project }: { project: Project }) {
   return (
     <div className="setting-row safety">
       <div className="grow">
-        <b>How much should agents ask?</b>
+        <b>How much should they ask?</b>
         <div className="note">{level.hint}</div>
         <div className="segmented" role="group" aria-label="How much should agents ask?">
           {SAFETY.map((s) => (
@@ -465,34 +481,44 @@ function ReposSetting({ project }: { project: Project }) {
   const act = (fn: () => Promise<unknown>) => fn().then(() => setError(null), (e) => setError(message(e)));
   const tidy = (d: string) => d.replace(/^\/Users\/[^/]+/, '~');
   const [open, setOpen] = useState<number | null>(null);
+  // Where a repo lives, said from the project's folder when it is inside it.
+  const where = (r: Repo) => (r.path.startsWith(project.path + '/') ? `${r.path.slice(project.path.length + 1)}/` : tidy(r.path));
   return (
-    <div className="setting-row repos">
-      <div className="grow">
-        <div className="repos-head">
-          <b>Repos</b>
-          <span className="note">The git folders this project is made of. Each ticket changes one of them and gets its PR there.</span>
-          <span className="grow" />
-          <button onClick={() => void act(() => swarm.addRepo(project.id))}>Add a repo</button>
-        </div>
-        <ul className="repo-rows">
-          {project.repos.map((r) => (
-            <li key={r.id}>
-              <input className="repo-name" defaultValue={r.name} key={r.name} aria-label={`Name of ${r.name}`}
+    <section className="settings-section">
+      <div className="section-head">
+        <h3>Repos</h3>
+        <span className="note">The git folders this project is made of. Each ticket changes one of them and gets its PR there.</span>
+        <span className="grow" />
+        <button onClick={() => void act(() => swarm.addRepo(project.id))}>Add a repo</button>
+      </div>
+      <ul className="group-card repo-list">
+        {project.repos.map((r) => (
+          <li key={r.id} className="repo-item">
+            <div className="repo-main">
+              <input className="repo-name" defaultValue={r.name} key={r.name} size={Math.max(r.name.length, 4)} aria-label={`Name of ${r.name}`} title="Rename"
                 onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                 onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== r.name) void act(() => swarm.updateRepo(r.id, { name: v })); else e.target.value = r.name; }} />
-              <select value={r.kind} aria-label={`Kind of ${r.name}`} title={KINDS.find((k) => k.id === r.kind)!.hint} onChange={(e) => void act(() => swarm.updateRepo(r.id, { kind: e.target.value as RepoKind }))}>
+              <select className="repo-kind" value={r.kind} aria-label={`Kind of ${r.name}`} title={KINDS.find((k) => k.id === r.kind)!.hint} onChange={(e) => void act(() => swarm.updateRepo(r.id, { kind: e.target.value as RepoKind }))}>
                 {KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
               </select>
-              <span className="note path">{tidy(r.path)} · {r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'} · {r.githubRepo ? `${r.host ? 'GitLab' : 'GitHub'}: ${r.githubRepo}` : 'no GitHub or GitLab remote: merges stay on this Mac'}</span>
-              <button className="ibx-link" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'Hide setup' : 'Setup and checks'}</button>
-              {project.repos.length > 1 && <button className="danger-link" onClick={() => void act(() => swarm.removeRepo(r.id))}>Remove</button>}
-              {open === r.id && <RepoSetup key={r.id} repo={r} others={project.repos.filter((x) => x.id !== r.id)} onSave={(patch) => act(() => swarm.updateRepo(r.id, patch))} />}
-            </li>
-          ))}
-        </ul>
-        {error && <div className="error-row" role="alert">{error}</div>}
-      </div>
-    </div>
+              {r.mergingDeploys && <span className="tag warn" title="A merge here goes live: you are warned before merging">Merging deploys</span>}
+              <span className="grow" />
+              <button aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'Close setup' : 'Setup and checks'}</button>
+              {project.repos.length > 1 && <button className="repo-remove" title={`Remove ${r.name} from this project`} onClick={() => void act(() => swarm.removeRepo(r.id))}>Remove</button>}
+            </div>
+            <div className="repo-meta note">
+              <span>{where(r)}</span>
+              <span>{r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'}</span>
+              {r.githubRepo
+                ? <button className="linkish" onClick={() => swarm.openExternal(repoUrl(r))}>{hostName(r)} · {r.githubRepo}</button>
+                : <span>No GitHub or GitLab remote: merges stay on this Mac</span>}
+            </div>
+            {open === r.id && <RepoSetup key={r.id} repo={r} others={project.repos.filter((x) => x.id !== r.id)} onSave={(patch) => act(() => swarm.updateRepo(r.id, patch))} />}
+          </li>
+        ))}
+      </ul>
+      {error && <div className="error-row" role="alert">{error}</div>}
+    </section>
   );
 }
 

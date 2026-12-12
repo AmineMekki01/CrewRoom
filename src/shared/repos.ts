@@ -70,7 +70,8 @@ type Hosted = Pick<Repo, 'githubRepo' | 'host'>;
 /** Where a repo's PRs are: GitHub, or GitLab (where a PR is a merge request, written !7). */
 export const hostName = (r: Pick<Repo, 'host'>) => (r.host ? 'GitLab' : 'GitHub');
 export const prWord = (r: Pick<Repo, 'host'>) => (r.host ? 'MR !' : 'PR #');
-const repoUrl = (r: Hosted) => `https://${r.host ?? 'github.com'}/${r.githubRepo}`;
+/** The repo's own page on GitHub or GitLab. */
+export const repoUrl = (r: Hosted) => `https://${r.host ?? 'github.com'}/${r.githubRepo}`;
 export const prUrl = (r: Hosted, pr: number) => `${repoUrl(r)}${r.host ? '/-/merge_requests/' : '/pull/'}${pr}`;
 export const issueUrl = (r: Hosted, issue: number) => `${repoUrl(r)}${r.host ? '/-' : ''}/issues/${issue}`;
 /** A PR named from another repo's text. */
