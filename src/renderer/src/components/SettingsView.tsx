@@ -296,7 +296,9 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
 
 /** Settings like any desktop app: General (appearance), Projects (each project's own settings), Accounts. */
 export type SettingsSection = 'general' | 'projects' | 'accounts';
-export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax, maxAgents, onMaxAgents }: {
+export function SettingsView({ section, onSection, projectId, onProject, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax, maxAgents, onMaxAgents }: {
+  /** The project the Projects section shows: one page per project. */
+  projectId: number | null; onProject: (id: number) => void;
   /** "Agents at once, all projects". */
   maxAgents: number; onMaxAgents: (n: number) => void;
   section: SettingsSection; onSection: (s: SettingsSection) => void; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void;
@@ -309,14 +311,19 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
     load();
     return swarm.onAccounts(load);
   }, []);
-  const SECTIONS: { id: SettingsSection; label: string }[] = [{ id: 'general', label: 'General' }, { id: 'projects', label: 'Projects' }, { id: 'accounts', label: 'Accounts' }];
+  const shown = projects.find((p) => p.id === projectId) ?? projects[0];
+  const item = (on: boolean, label: string, go: () => void, cls = '') => (
+    <button key={label} className={`nav-item ${cls} ${on ? 'on' : ''}`} aria-current={on ? 'page' : undefined} onClick={go}>{label}</button>
+  );
   return (
     <div className="settings-page">
       <nav className="settings-nav" aria-label="Settings">
         <h1>Settings</h1>
-        {SECTIONS.map((x) => (
-          <button key={x.id} className={`nav-item ${section === x.id ? 'on' : ''}`} aria-current={section === x.id ? 'page' : undefined} onClick={() => onSection(x.id)}>{x.label}</button>
-        ))}
+        {item(section === 'general', 'General', () => onSection('general'))}
+        {item(section === 'accounts', 'Accounts', () => onSection('accounts'))}
+        <div className="settings-nav-head">Projects</div>
+        {projects.map((p) => item(section === 'projects' && p.id === shown?.id, p.name, () => { onProject(p.id); onSection('projects'); }, 'sub'))}
+        {item(false, 'Add a project', onAddProject, 'sub add')}
       </nav>
       <div className="settings-body">
         {section === 'general' && (
@@ -351,9 +358,9 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
         )}
         {section === 'projects' && (
           <>
-            <div className="page-head"><h2>Projects</h2><span className="grow" /><button className="primary" onClick={onAddProject}>Add a project</button></div>
-            {projects.length === 0 && <p className="note">No project yet.</p>}
-            {projects.map((p) => (
+            {!shown && <div className="page-head"><h2>Projects</h2><span className="grow" /><button className="primary" onClick={onAddProject}>Add a project</button></div>}
+            {!shown && <p className="note">No project yet.</p>}
+            {shown && [shown].map((p) => (
               <div key={p.id} className="group-card">
                 <div className="setting-row">
                   <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}</div></div>
@@ -373,7 +380,7 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                 <PlaybookView projectId={p.id} repos={p.repos} />
               </div>
             ))}
-            <p className="note">Removing a project deletes its sessions and history from Crewroom. Your files are not touched.</p>
+            {shown && <p className="note">Removing a project deletes its sessions and history from Crewroom. Your files are not touched.</p>}
           </>
         )}
         {section === 'accounts' && (<><h2>Accounts</h2><AccountsTab accounts={accounts} onLogin={onLogin} /></>)}
