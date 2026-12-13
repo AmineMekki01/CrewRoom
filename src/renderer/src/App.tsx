@@ -53,6 +53,8 @@ export function App() {
   const [view, setView] = useState<View>('board');
   const [focusEventId, setFocusEventId] = useState<number | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  /** The project whose settings page is open. */
+  const [settingsProject, setSettingsProject] = useState<number | null>(null);
   const [characterTab, setCharacterTab] = useState<CharacterTab>('work');
   const [panel, setPanel] = useState<'inbox' | 'chat' | null>(null);
   const [navOpen, setNavOpen] = useState(false);
@@ -195,7 +197,7 @@ export function App() {
   };
   const openBoard = () => { setView('board'); setSessionId(null); };
   const openPlace = (p: Place) => { setSessionId(null); setPanel(null); setView(p); };
-  const openSettings = (section: SettingsSection) => { setSettingsSection(section); setView('settings'); setPanel(null); };
+  const openSettings = (section: SettingsSection, forProject: number | null = projectId) => { setSettingsSection(section); setSettingsProject(forProject); setView('settings'); setPanel(null); };
   // "Waiting for you" only for a session with a question, a permission or a stuck pause open for the user.
   const asking = new Set([...inbox.filter((i) => i.kind === 'question' || i.kind === 'permission' || i.kind === 'stuck').flatMap((i) => i.sessionIds), ...permissions.map((p) => p.sessionId)]);
   const status = crewStatus(characters.map((c) => c.name), sessions, asking);
@@ -284,7 +286,7 @@ export function App() {
       setPanel(null);
       const o = openTargetFor(i);
       if (o.view === 'meeting' && o.meetingId != null) { setProjectId(o.projectId); setMeetingId(o.meetingId); setView('meeting'); return; }
-      if (o.view === 'playbook') { setProjectId(o.projectId); openSettings('projects'); return; }
+      if (o.view === 'playbook') { setProjectId(o.projectId); openSettings('projects', o.projectId); return; }
       if (o.view === 'proposal' || o.view === 'memory') { setProjectId(o.projectId); setView(o.view); return; }
       setOpenTarget({ projectId: o.projectId, ticketId: o.ticketId, sessionId: o.sessionId });
     },
@@ -294,7 +296,7 @@ export function App() {
   if (repoChoice) {
     body = <RepoPickDialog key={repoChoice.dir} choice={repoChoice} onAdd={addProjectWith} onCancel={() => setRepoChoice(null)} />;
   } else if (view === 'settings') {
-    body = <SettingsView section={settingsSection} onSection={setSettingsSection} onLogin={(t) => { setTakeOvers((list) => [...list, t]); setTerminalOpen(true); }}
+    body = <SettingsView section={settingsSection} onSection={setSettingsSection} projectId={settingsProject} onProject={setSettingsProject} onLogin={(t) => { setTakeOvers((list) => [...list, t]); setTerminalOpen(true); }}
       themeChoice={themeChoice} onTheme={setTheme} projects={projects} onAddProject={addProject} onRemoveProject={removeProject}
       maxAgents={home?.agents.max ?? 6} onMaxAgents={(n) => attempt(() => swarm.setMaxAgents(n))}
       onSetMax={(id, n) => attempt(() => swarm.setMaxConcurrent(id, n))} />;
@@ -404,7 +406,8 @@ export function App() {
         onSettings={() => (view === 'settings' ? (projects.length > 1 ? openHome() : openBoard()) : openSettings('general'))} settingsOn={view === 'settings'} />
       <div className={`main ${railPinned ? 'rail-pinned' : ''}`}>
         <Rail projects={projects} home={home} projectId={projectId} homeOn={view === 'home'} onHome={() => { setNavOpen(false); openHome(); }}
-          onProject={(id) => { setNavOpen(false); selectProject(id); }} onAddProject={addProject} pinned={railPinned} onPin={toggleRail} open={navOpen} />
+          onProject={(id) => { setNavOpen(false); selectProject(id); }} onAddProject={addProject} pinned={railPinned} onPin={toggleRail} open={navOpen}
+          onProjectSettings={(id) => { setNavOpen(false); openSettings('projects', id); }} />
         <Sidebar view={view} onPlace={openPlace} hasProject={!!project && view !== 'home'}
           title={view === 'home' || !project ? 'Home' : project.name}
           subtitle={view === 'home' || !project ? `${projects.length} project${projects.length === 1 ? '' : 's'}` : project.path.replace(/^\/Users\/[^/]+/, '~')}
@@ -437,7 +440,7 @@ export function App() {
             else if (it.kind === 'meeting') { setMeetingId(Number(it.id)); setView('meeting'); }
             else if (it.kind === 'history') void openEvent(it.hit.firstEvent);
             else if (it.kind === 'note' && it.note.scope === 'character' && it.note.character) openCharacter(it.note.character, 'memory');
-            else setView('memory');
+            else { if (it.kind === 'note' && it.note.projectId != null) setProjectId(it.note.projectId); setView('memory'); }
           }} />
       )}
       {panel && project && (

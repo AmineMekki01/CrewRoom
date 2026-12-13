@@ -22,14 +22,17 @@ function score(q: string, title: string, body = ''): number {
   return (t.startsWith(q.trim().toLowerCase()) ? 50 : 0) + inTitle * 10 + (ws.length - inTitle);
 }
 
-/** Results across tickets, people, sessions and meetings, best first (a ticket number goes straight to it). */
-export function searchLocal(query: string, d: Data): SearchResult[] {
+/**
+ * Results across tickets, people, sessions and meetings, best first (a ticket number goes straight to it, in any
+ * project). everywhere: other projects' tickets are found by their words too.
+ */
+export function searchLocal(query: string, d: Data, o: { everywhere?: boolean } = {}): SearchResult[] {
   const q = query.trim();
   if (!q) return [];
   const out: SearchResult[] = [];
   const num = /^#?(\d+)$/.exec(q)?.[1];
   for (const t of d.tickets) {
-    const s = num && String(t.id) === num ? 100 : score(q.replace(/^#/, ''), t.title, t.spec);
+    const s = num && String(t.id) === num ? 100 : t.project && !o.everywhere ? 0 : score(q.replace(/^#/, ''), t.title, t.spec);
     if (s) out.push({ kind: 'ticket', id: t.id, title: `#${t.id} ${t.title}`, detail: t.status.replaceAll('_', ' ') + (t.project ? ` · ${t.project}` : ''), score: s + 2 - (t.project ? 1 : 0), ...(t.project ? { projectId: t.projectId } : {}) });
   }
   for (const c of d.characters) {
@@ -45,4 +48,11 @@ export function searchLocal(query: string, d: Data): SearchResult[] {
     if (v) out.push({ kind: 'meeting', id: m.id, title: m.title, detail: `meeting · ${m.status}`, score: v + 1 });
   }
   return out.sort((a, b) => b.score - a.score);
+}
+
+/** The first `limit` items taken in turn from each list: one long list doesn't push the others out. */
+export function interleave<T>(lists: T[][], limit: number): T[] {
+  const out: T[] = [];
+  for (let i = 0; out.length < limit && lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length && out.length < limit) out.push(l[i]);
+  return out;
 }

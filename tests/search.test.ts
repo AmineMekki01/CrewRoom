@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { searchLocal } from '../src/shared/search';
+import { interleave, searchLocal } from '../src/shared/search';
 
 const data = {
   tickets: [
@@ -40,4 +40,16 @@ test('a number also finds sessions and meetings that mention it', () => {
 test('tickets from other projects are found too, and say which project they are in', () => {
   const r = searchLocal('#10', { ...(data as any), tickets: [...(data as any).tickets, { id: 10, title: 'Collision-free note ids', spec: '', status: 'merged', projectId: 2, project: 'smart-note-taking-app' }] } as never);
   expect(r[0]).toMatchObject({ kind: 'ticket', id: 10, projectId: 2, detail: 'merged · smart-note-taking-app' });
+});
+
+test("another project's tickets are found by number only, unless the search covers all projects", () => {
+  const d = { ...(data as any), tickets: [...(data as any).tickets, { id: 31, title: 'Search the API logs', spec: '', status: 'planned', projectId: 2, project: 'api' }] };
+  expect(searchLocal('search', d).map((r) => r.id)).not.toContain(31);
+  expect(searchLocal('#31', d)[0]).toMatchObject({ id: 31, projectId: 2, detail: 'planned · api' });
+  expect(searchLocal('search', d, { everywhere: true }).map((r) => r.id)).toContain(31);
+});
+
+test('results from several projects are interleaved, so one busy project does not push out the others', () => {
+  expect(interleave([[1, 2, 3], [4], [5, 6]], 4)).toEqual([1, 4, 5, 2]);
+  expect(interleave([[], [7]], 5)).toEqual([7]);
 });

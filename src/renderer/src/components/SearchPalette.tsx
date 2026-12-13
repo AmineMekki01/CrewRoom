@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Character, HistoryHit, Meeting, MemoryNote, Project, Session, Ticket } from '../../../shared/types';
-import { searchLocal, type SearchResult } from '../../../shared/search';
+import { interleave, searchLocal, type SearchResult } from '../../../shared/search';
 import { Icon } from './Icon';
 import { swarm } from '../api';
 
 type Item =
   | (SearchResult & { group: string })
   | { kind: 'note'; id: number; title: string; detail: string; group: string; note: MemoryNote }
+  // history: hit.firstEvent opens it in whichever project it is from.
   | { kind: 'history'; id: number; title: string; detail: string; group: string; hit: HistoryHit };
 
 const GROUP: Record<string, string> = { ticket: 'Tickets', character: 'Crew', session: 'Sessions', meeting: 'Meetings' };
@@ -14,7 +15,8 @@ const ICON: Record<Item['kind'], string> = { ticket: 'board', character: 'crew',
 
 /**
  * ⌘K: one box to find anything in the project: tickets (by number or words), the crew, sessions, meetings, what the
- * crew remembers and past conversations. Arrows move, Enter opens, Escape closes.
+ * crew remembers and past conversations. "All projects" widens tickets, memory and conversations to every project.
+ * Arrows move, Enter opens, Escape closes.
  */
 export function SearchPalette({ projectId, projects, tickets, characters, sessions, meetings, onClose, onOpen }: {
   projectId: number; projects: Project[]; tickets: Ticket[]; characters: Character[]; sessions: Session[]; meetings: Meeting[];
@@ -23,6 +25,8 @@ export function SearchPalette({ projectId, projects, tickets, characters, sessio
   const ref = useRef<HTMLDialogElement>(null);
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
+  const [everywhere, setEverywhere] = useState(false);
+  const nameOf = (id: number | null) => projects.find((p) => p.id === id)?.name;
   // Ticket numbers are unique across projects: tickets of the other projects are found too.
   const [elsewhere, setElsewhere] = useState<(Ticket & { project: string })[]>([]);
   useEffect(() => {
@@ -30,31 +34,43 @@ export function SearchPalette({ projectId, projects, tickets, characters, sessio
     Promise.all(others.map((p) => swarm.listTickets(p.id).then((ts) => ts.map((t) => ({ ...t, project: p.name })))))
       .then((l) => setElsewhere(l.flat())).catch(() => undefined);
   }, [projects, projectId]);
-  const [memory, setMemory] = useState<{ notes: MemoryNote[]; history: HistoryHit[] }>({ notes: [], history: [] });
+  const [memory, setMemory] = useState<{ notes: MemoryNote[]; history: (HistoryHit & { projectId?: number })[] }>({ notes: [], history: [] });
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;
     ref.current?.showModal();
     return () => back?.focus?.();
   }, []);
-  // Memory and past conversations are searched by meaning in the main process, a moment after typing stops.
+  // Memory and past conversations are searched by meaning in the main process, a moment after typing stops: in this
+  // project, or in each one, taken in turn.
   useEffect(() => {
     if (q.trim().length < 2) { setMemory({ notes: [], history: [] }); return; }
     let live = true;
-    const t = setTimeout(() => { swarm.memorySearch(projectId, q).then((r) => { if (live) setMemory(r); }).catch(() => undefined); }, 250);
+    const ids = everywhere ? [projectId, ...projects.map((p) => p.id).filter((id) => id !== projectId)] : [projectId];
+    const t = setTimeout(() => {
+      Promise.all(ids.map((id) => swarm.memorySearch(id, q).then((r) => ({ id, r }), () => ({ id, r: { notes: [], history: [] } }))))
+        .then((rs) => {
+          if (!live) return;
+          // A crew-wide note comes back from every project: kept once.
+          const notes = interleave(rs.map((x) => x.r.notes), 20).filter((n, i, all) => all.findIndex((m) => m.id === n.id) === i);
+          const history = interleave(rs.map((x) => x.r.history.map((h) => ({ ...h, projectId: x.id }))), 20);
+          setMemory({ notes, history });
+        });
+    }, 250);
     return () => { live = false; clearTimeout(t); };
-  }, [q, projectId]);
+  }, [q, projectId, projects, everywhere]);
   const items = useMemo<Item[]>(() => {
     const local = searchLocal(q, {
       tickets: [...tickets, ...elsewhere], characters: characters.filter((c) => !c.unsupported),
       sessions: sessions.filter((s) => s.role !== 'chat' && s.role !== 'meeting'), meetings,
-    }).map((r) => ({ ...r, group: GROUP[r.kind] }));
+    }, { everywhere }).map((r) => ({ ...r, group: GROUP[r.kind] }));
+    const where = (id: number | null | undefined) => (everywhere && id != null && id !== projectId ? ` · ${nameOf(id)}` : '');
     const groups = ['Tickets', 'Crew', 'Sessions', 'Meetings'].flatMap((g) => local.filter((r) => r.group === g).slice(0, 5));
     return [
       ...groups,
-      ...memory.notes.slice(0, 5).map((n) => ({ kind: 'note' as const, id: n.id, title: n.text, detail: n.scope === 'character' ? `${n.character} · ${n.kind}` : n.kind, group: 'Memory', note: n })),
-      ...memory.history.slice(0, 5).map((h) => ({ kind: 'history' as const, id: h.chunkId, title: h.text.replace(/\s+/g, ' ').slice(0, 140), detail: h.character, group: 'Conversations', hit: h })),
+      ...memory.notes.slice(0, 5).map((n) => ({ kind: 'note' as const, id: n.id, title: n.text, detail: (n.scope === 'character' ? `${n.character} · ${n.kind}` : n.kind) + where(n.projectId), group: 'Memory', note: n })),
+      ...memory.history.slice(0, 5).map((h) => ({ kind: 'history' as const, id: h.chunkId, title: h.text.replace(/\s+/g, ' ').slice(0, 140), detail: h.character + where(h.projectId), group: 'Conversations', hit: h })),
     ];
-  }, [q, tickets, elsewhere, characters, sessions, meetings, memory]);
+  }, [q, tickets, elsewhere, characters, sessions, meetings, memory, everywhere]);
   useEffect(() => setActive(0), [q]);
   const open = (i: Item) => { onOpen(i); onClose(); };
   return (
@@ -69,6 +85,12 @@ export function SearchPalette({ projectId, projects, tickets, characters, sessio
             if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
             if (e.key === 'Enter' && items[active]) { e.preventDefault(); open(items[active]); }
           }} />
+        {projects.length > 1 && (
+          <div className="segmented" role="group" aria-label="Where to search">
+            <button className={everywhere ? '' : 'on'} aria-pressed={!everywhere} onClick={() => setEverywhere(false)}>This project</button>
+            <button className={everywhere ? 'on' : ''} aria-pressed={everywhere} onClick={() => setEverywhere(true)}>All projects</button>
+          </div>
+        )}
         <kbd>esc</kbd>
       </div>
       <ul id="search-results" className="search-results" role="listbox">

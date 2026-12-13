@@ -1,6 +1,7 @@
 import { KINDS } from './RepoPickDialog';
+import { hostName, repoUrl } from '../../../shared/repos';
 import { usdText } from '../../../shared/spend';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { Account, Character, Decision, ModelChoice, NativeCheck, NativeFix, PermissionRule, Project, Provider, RepoKind, Repo, RepoSettings, Safety, Testing, Usage } from '../../../shared/types';
 import type { ThemeChoice } from '../theme';
 import { personalityFor } from '../../../shared/characterCopy';
@@ -43,6 +44,8 @@ export function useModels(): Record<Provider, ModelChoice[]> {
 /** A model's name as its tool calls it ("sonnet" → "Sonnet 5.5"). */
 export const modelName = (list: ModelChoice[], value?: string) => (value ? list.find((m) => m.value === value)?.name ?? value : '');
 const toolName = (p: Provider) => TOOLS.find((t) => t.v === p)!.label;
+/** A date in a few words: Dec 10, 8:42 PM. */
+const when = (at: number) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const message = (e: unknown) => String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 interface Draft {
@@ -296,7 +299,9 @@ function AccountsTab({ accounts, onLogin }: { accounts: AccountRow[]; onLogin: (
 
 /** Settings like any desktop app: General (appearance), Projects (each project's own settings), Accounts. */
 export type SettingsSection = 'general' | 'projects' | 'accounts';
-export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax, maxAgents, onMaxAgents }: {
+export function SettingsView({ section, onSection, projectId, onProject, onLogin, themeChoice, onTheme, projects, onAddProject, onRemoveProject, onSetMax, maxAgents, onMaxAgents }: {
+  /** The project the Projects section shows: one page per project. */
+  projectId: number | null; onProject: (id: number) => void;
   /** "Agents at once, all projects". */
   maxAgents: number; onMaxAgents: (n: number) => void;
   section: SettingsSection; onSection: (s: SettingsSection) => void; onLogin: (tab: { accountId: number; ptyId: string; title: string }) => void;
@@ -309,14 +314,19 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
     load();
     return swarm.onAccounts(load);
   }, []);
-  const SECTIONS: { id: SettingsSection; label: string }[] = [{ id: 'general', label: 'General' }, { id: 'projects', label: 'Projects' }, { id: 'accounts', label: 'Accounts' }];
+  const shown = projects.find((p) => p.id === projectId) ?? projects[0];
+  const item = (on: boolean, label: string, go: () => void, cls = '') => (
+    <button key={label} className={`nav-item ${cls} ${on ? 'on' : ''}`} aria-current={on ? 'page' : undefined} onClick={go}>{label}</button>
+  );
   return (
     <div className="settings-page">
       <nav className="settings-nav" aria-label="Settings">
         <h1>Settings</h1>
-        {SECTIONS.map((x) => (
-          <button key={x.id} className={`nav-item ${section === x.id ? 'on' : ''}`} aria-current={section === x.id ? 'page' : undefined} onClick={() => onSection(x.id)}>{x.label}</button>
-        ))}
+        {item(section === 'general', 'General', () => onSection('general'))}
+        {item(section === 'accounts', 'Accounts', () => onSection('accounts'))}
+        <div className="settings-nav-head">Projects</div>
+        {projects.map((p) => item(section === 'projects' && p.id === shown?.id, p.name, () => { onProject(p.id); onSection('projects'); }, 'sub'))}
+        {item(false, 'Add a project', onAddProject, 'sub add')}
       </nav>
       <div className="settings-body">
         {section === 'general' && (
@@ -351,14 +361,18 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
         )}
         {section === 'projects' && (
           <>
-            <div className="page-head"><h2>Projects</h2><span className="grow" /><button className="primary" onClick={onAddProject}>Add a project</button></div>
-            {projects.length === 0 && <p className="note">No project yet.</p>}
-            {projects.map((p) => (
-              <div key={p.id} className="group-card">
-                <div className="setting-row">
-                  <div className="grow"><b>{p.name}</b><div className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}</div></div>
-                  <button className="danger-link" onClick={() => onRemoveProject(p.id)}>Remove</button>
+            {!shown && <div className="page-head"><h2>Projects</h2><span className="grow" /><button className="primary" onClick={onAddProject}>Add a project</button></div>}
+            {!shown && <p className="note">No project yet.</p>}
+            {shown && [shown].map((p) => (
+              <Fragment key={p.id}>
+                <div className="project-head">
+                  <h2>{p.name}</h2>
+                  <span className="note">{p.path.replace(/^\/Users\/[^/]+/, '~')}</span>
                 </div>
+                <ReposSetting project={p} />
+                <section className="settings-section">
+                  <h3>Work</h3>
+                  <div className="group-card">
                 <div className="setting-row">
                   <div className="grow"><b>Up to {p.maxConcurrent} at once</b><div className="note">The most tickets worked on at the same time. The lead plans what can run in parallel; tickets that change the same files wait for each other, and none start while every account they could use is full.</div></div>
                   <span className="stepper">
@@ -367,13 +381,24 @@ export function SettingsView({ section, onSection, onLogin, themeChoice, onTheme
                     <button onClick={() => onSetMax(p.id, p.maxConcurrent + 1)} disabled={p.maxConcurrent >= 8} aria-label="More">+</button>
                   </span>
                 </div>
-                <ReposSetting project={p} />
-                <SafetySetting project={p} />
                 <TestingSetting project={p} />
-                <PlaybookView projectId={p.id} repos={p.repos} />
-              </div>
+                  </div>
+                </section>
+                <section className="settings-section">
+                  <h3>What agents can reach</h3>
+                  <div className="group-card"><SafetySetting project={p} /></div>
+                </section>
+                <div className="group-card"><PlaybookView projectId={p.id} repos={p.repos} /></div>
+                <section className="settings-section">
+                  <div className="group-card">
+                    <div className="setting-row">
+                      <div className="grow"><b>Remove {p.name}</b><div className="note">Deletes its sessions and history from Crewroom. Your files and repos are not touched.</div></div>
+                      <button className="danger-button" onClick={() => onRemoveProject(p.id)}>Remove project</button>
+                    </div>
+                  </div>
+                </section>
+              </Fragment>
             ))}
-            <p className="note">Removing a project deletes its sessions and history from Crewroom. Your files are not touched.</p>
           </>
         )}
         {section === 'accounts' && (<><h2>Accounts</h2><AccountsTab accounts={accounts} onLogin={onLogin} /></>)}
@@ -399,7 +424,7 @@ function SafetySetting({ project }: { project: Project }) {
   return (
     <div className="setting-row safety">
       <div className="grow">
-        <b>How much should agents ask?</b>
+        <b>How much should they ask?</b>
         <div className="note">{level.hint}</div>
         <div className="segmented" role="group" aria-label="How much should agents ask?">
           {SAFETY.map((s) => (
@@ -410,24 +435,34 @@ function SafetySetting({ project }: { project: Project }) {
         {error && <div className="callout small bad" role="alert">{error}</div>}
         <details className="safety-details">
           <summary>What agents can do</summary>
-          <ul className="safety-list">
-            <li>✓ Read the project, and change it only in their own copy of the branch</li>
-            <li>✓ Run its tests and the app; read their own ticket's screenshots</li>
-            <li>✓ Reach {project.safety === 'careful' ? 'package registries (npm, PyPI…)' : project.safety === 'handsoff' ? 'any website' : 'package registries and known dev sites (Expo, Playwright)'}{project.safety === 'handsoff' ? '' : ', plus your rules below; anything else asks you'}</li>
-            <li>✗ Never read your secrets: .env files (not .env.example), ~/.ssh, ~/.aws, cloud and package tokens, the logins of Crewroom, Claude, Codex and OpenCode, browser data and shell history</li>
-            <li>✗ Never write or delete outside their folders, push, merge or change git settings (Crewroom pushes after its checks)</li>
-            <li>✓ Crewroom checks every commit of a hand-in for keys, tokens and .env files before anything is pushed, and new packages on npm</li>
-            <li className="note">Claude characters are held to this by macOS's sandbox. Codex and OpenCode characters can only write in their own folder, but their sandbox can't stop them reading files like ~/.ssh or .env: if that matters, keep them on projects without secrets, or move those characters to Claude.</li>
-          </ul>
+          <div className="can-grid">
+            <div>
+              <div className="can-head">They can</div>
+              <ul className="can-list yes">
+                <li>Read the project, and change it only in their own copy of the branch</li>
+                <li>Run its tests and the app, and see their own ticket's screenshots</li>
+                <li>Reach {project.safety === 'careful' ? 'package registries (npm, PyPI…)' : project.safety === 'handsoff' ? 'any website' : 'package registries and known dev sites (Expo, Playwright)'}{project.safety === 'handsoff' ? '' : ', plus your rules. Anything else asks you'}</li>
+              </ul>
+            </div>
+            <div>
+              <div className="can-head">They never</div>
+              <ul className="can-list no">
+                <li>Read your secrets: .env files (not .env.example), ~/.ssh, ~/.aws, cloud and package tokens, the logins of Crewroom, Claude, Codex and OpenCode, browser data and shell history</li>
+                <li>Write or delete outside their folders, push, merge or change git settings</li>
+              </ul>
+            </div>
+          </div>
+          <p className="note can-foot">Crewroom checks every hand-in for keys, tokens and .env files before it pushes, and checks new npm packages. Claude characters are held to all this by macOS's sandbox. Codex and OpenCode ones can only write in their own folder, but can still read files like ~/.ssh or .env: keep them on projects without secrets, or move them to Claude.</p>
         </details>
         <details className="safety-details">
           <summary>Your rules ({rules.length})</summary>
           {rules.length ? (
-            <ul className="safety-list">
+            <ul className="log-rows">
               {rules.map((r) => (
                 <li key={r.id}>
-                  {r.kind === 'host' ? `Reach ${r.value}` : `Read files in ${r.value.replace(/^\/Users\/[^/]+/, '~')}`} <span className="note">· added {new Date(r.createdAt).toLocaleDateString()}</span>{' '}
-                  <button className="danger-link" onClick={() => swarm.removeRule(r.id).then(load, (e) => setError(message(e)))}>Remove</button>
+                  <span>{r.kind === 'host' ? <>Reach <code>{r.value}</code></> : <>Read files in <code>{r.value.replace(/^\/Users\/[^/]+/, '~')}</code></>}</span>
+                  <span className="note">added {when(r.createdAt)}</span>
+                  <button className="repo-remove" onClick={() => swarm.removeRule(r.id).then(load, (e) => setError(message(e)))}>Remove</button>
                 </li>
               ))}
             </ul>
@@ -436,8 +471,17 @@ function SafetySetting({ project }: { project: Project }) {
         <details className="safety-details" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open) void load(); }}>
           <summary>Recent decisions</summary>
           {decisions.length ? (
-            <ul className="safety-list">
-              {decisions.map((d, i) => <li key={i}><b>{d.character}</b> {d.what} <span className="note">· {d.decision} · {new Date(d.at).toLocaleString()}</span></li>)}
+            <ul className="log-rows">
+              {decisions.map((d, i) => {
+                const host = /^reach (\S+)$/.exec(d.what)?.[1];
+                return (
+                  <li key={i}>
+                    <span><b>{d.character}</b> {host ? <>reach <code>{host}</code></> : d.what}</span>
+                    <span className={`pill ${d.decision.startsWith('allow') ? 'ok' : 'bad'}`}>{d.decision[0].toUpperCase() + d.decision.slice(1)}</span>
+                    <span className="note">{when(d.at)}</span>
+                  </li>
+                );
+              })}
             </ul>
           ) : <p className="note">Nothing asked yet.</p>}
         </details>
@@ -458,34 +502,44 @@ function ReposSetting({ project }: { project: Project }) {
   const act = (fn: () => Promise<unknown>) => fn().then(() => setError(null), (e) => setError(message(e)));
   const tidy = (d: string) => d.replace(/^\/Users\/[^/]+/, '~');
   const [open, setOpen] = useState<number | null>(null);
+  // Where a repo lives, said from the project's folder when it is inside it.
+  const where = (r: Repo) => (r.path.startsWith(project.path + '/') ? `${r.path.slice(project.path.length + 1)}/` : tidy(r.path));
   return (
-    <div className="setting-row repos">
-      <div className="grow">
-        <div className="repos-head">
-          <b>Repos</b>
-          <span className="note">The git folders this project is made of. Each ticket changes one of them and gets its PR there.</span>
-          <span className="grow" />
-          <button onClick={() => void act(() => swarm.addRepo(project.id))}>Add a repo</button>
-        </div>
-        <ul className="repo-rows">
-          {project.repos.map((r) => (
-            <li key={r.id}>
-              <input className="repo-name" defaultValue={r.name} key={r.name} aria-label={`Name of ${r.name}`}
+    <section className="settings-section">
+      <div className="section-head">
+        <h3>Repos</h3>
+        <span className="note">The git folders this project is made of. Each ticket changes one of them and gets its PR there.</span>
+        <span className="grow" />
+        <button onClick={() => void act(() => swarm.addRepo(project.id))}>Add a repo</button>
+      </div>
+      <ul className="group-card repo-list">
+        {project.repos.map((r) => (
+          <li key={r.id} className="repo-item">
+            <div className="repo-main">
+              <input className="repo-name" defaultValue={r.name} key={r.name} size={Math.max(r.name.length, 4)} aria-label={`Name of ${r.name}`} title="Rename"
                 onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                 onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== r.name) void act(() => swarm.updateRepo(r.id, { name: v })); else e.target.value = r.name; }} />
-              <select value={r.kind} aria-label={`Kind of ${r.name}`} title={KINDS.find((k) => k.id === r.kind)!.hint} onChange={(e) => void act(() => swarm.updateRepo(r.id, { kind: e.target.value as RepoKind }))}>
+              <select className="repo-kind" value={r.kind} aria-label={`Kind of ${r.name}`} title={KINDS.find((k) => k.id === r.kind)!.hint} onChange={(e) => void act(() => swarm.updateRepo(r.id, { kind: e.target.value as RepoKind }))}>
                 {KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
               </select>
-              <span className="note path">{tidy(r.path)} · {r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'} · {r.githubRepo ? `${r.host ? 'GitLab' : 'GitHub'}: ${r.githubRepo}` : 'no GitHub or GitLab remote: merges stay on this Mac'}</span>
-              <button className="ibx-link" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'Hide setup' : 'Setup and checks'}</button>
-              {project.repos.length > 1 && <button className="danger-link" onClick={() => void act(() => swarm.removeRepo(r.id))}>Remove</button>}
-              {open === r.id && <RepoSetup key={r.id} repo={r} others={project.repos.filter((x) => x.id !== r.id)} onSave={(patch) => act(() => swarm.updateRepo(r.id, patch))} />}
-            </li>
-          ))}
-        </ul>
-        {error && <div className="error-row" role="alert">{error}</div>}
-      </div>
-    </div>
+              {r.mergingDeploys && <span className="tag warn" title="A merge here goes live: you are warned before merging">Merging deploys</span>}
+              <span className="grow" />
+              <button aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'Close setup' : 'Setup and checks'}</button>
+              {project.repos.length > 1 && <button className="repo-remove" title={`Remove ${r.name} from this project`} onClick={() => void act(() => swarm.removeRepo(r.id))}>Remove</button>}
+            </div>
+            <div className="repo-meta note">
+              <span>{where(r)}</span>
+              <span>{r.defaultBranch ? `branch ${r.defaultBranch}` : 'git not set up yet'}</span>
+              {r.githubRepo
+                ? <button className="linkish" onClick={() => swarm.openExternal(repoUrl(r))}>{hostName(r)} · {r.githubRepo}</button>
+                : <span>No GitHub or GitLab remote: merges stay on this Mac</span>}
+            </div>
+            {open === r.id && <RepoSetup key={r.id} repo={r} others={project.repos.filter((x) => x.id !== r.id)} onSave={(patch) => act(() => swarm.updateRepo(r.id, patch))} />}
+          </li>
+        ))}
+      </ul>
+      {error && <div className="error-row" role="alert">{error}</div>}
+    </section>
   );
 }
 
