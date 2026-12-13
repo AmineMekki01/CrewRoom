@@ -70,11 +70,15 @@ export function opencodeSandboxProfile(writable: string[], agentHome: string): s
   ].join('\n');
 }
 
+/** Process groups of the test runs going now: stopped with the apps when Crewroom quits. */
+const testRuns = new Set<number>();
+
 export function runSandboxed(o: { cwd: string; command: string; env?: Record<string, string>; writable: string[]; timeoutMs: number } & AppSandbox): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const proc = spawn('/usr/bin/sandbox-exec', ['-p', appSandboxProfile([o.cwd, ...o.writable], o), '/bin/sh', '-c', o.command], {
       cwd: o.cwd, detached: true, env: { ...appEnv(), BROWSER: 'none', CI: '1', ...o.env },
     });
+    if (proc.pid) testRuns.add(proc.pid);
     const lines: string[] = [];
     const keep = (d: Buffer) => {
       lines.push(...d.toString().split('\n'));
@@ -90,6 +94,7 @@ export function runSandboxed(o: { cwd: string; command: string; env?: Record<str
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (proc.pid) testRuns.delete(proc.pid);
       killGroup(proc.pid!, 'SIGKILL'); // servers the tests started and left behind
       proc.stdout!.destroy();
       proc.stderr!.destroy();
@@ -174,6 +179,8 @@ export class AppRunner {
     proc.stdout!.on('data', keep);
     proc.stderr!.on('data', keep);
     proc.on('exit', () => { app.exited = true; });
+    // Not even launched (its folder or sandbox-exec missing): fail now, not at the timeout.
+    proc.on('error', (e) => { app.lines.push(e.message); app.exited = true; });
 
     const fail = (why: string) => {
       this.stop(key);
@@ -220,6 +227,7 @@ export class AppRunner {
 
   stopAll(): void {
     for (const key of [...this.apps.keys()]) this.stop(key);
+    for (const pid of testRuns) killGroup(pid, 'SIGKILL'); // test runs still going (Crewroom is quitting)
   }
 }
 

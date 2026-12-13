@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AppRunner, detectDevCommand } from '../src/core/workspace/apps';
+import { AppRunner, detectDevCommand, runSandboxed } from '../src/core/workspace/apps';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'app-'));
 const port = () => 20000 + Math.floor(Math.random() * 20000);
@@ -150,3 +150,22 @@ test('an app left running when Crewroom died (crash, hot reload) is stopped at t
   expect(other.exitCode).toBeNull();
   process.kill(-other.pid!, 'SIGKILL');
 }, 20000);
+
+test("an app that can't even be launched fails at once, not after two minutes", async () => {
+  const apps = new AppRunner();
+  const t0 = Date.now();
+  await expect(apps.start('t7', { cwd: path.join(tmp(), 'missing'), port: port(), command: 'node x.js', timeoutMs: 60000 })).rejects.toThrow(/didn't start/);
+  expect(Date.now() - t0).toBeLessThan(3000);
+});
+
+test('a test run still going when Crewroom quits is stopped with the apps', async () => {
+  const apps = new AppRunner();
+  const dir = tmp();
+  const run = runSandboxed({ cwd: dir, command: 'sleep 30', writable: [dir], timeoutMs: 60000 });
+  await new Promise((r) => setTimeout(r, 300));
+  const t0 = Date.now();
+  apps.stopAll();
+  const r = await run;
+  expect(Date.now() - t0).toBeLessThan(3000);
+  expect(r.code).not.toBe(0);
+});

@@ -142,4 +142,6 @@ test('links and references are written the way each host reads them', () => {
   expect([prUrl(lab, 7), issueUrl(lab, 5), prRef(lab, 7)]).toEqual(['https://gitlab.com/acme/tools/api/-/merge_requests/7', 'https://gitlab.com/acme/tools/api/-/issues/5', 'acme/tools/api!7']);
   expect(rawUrl(hub, 'crewroom-evidence', 't1/a.png')).toBe('https://github.com/me/notes/blob/crewroom-evidence/t1/a.png?raw=true');
   expect(rawUrl(lab, 'crewroom-evidence', 't1/a.png')).toBe('https://gitlab.com/acme/tools/api/-/raw/crewroom-evidence/t1/a.png');
+  // A file name with spaces, # or ? stays one working link.
+  expect(rawUrl(hub, 'crewroom-evidence', 't1/r1-qa/sign in #2 (big?).png')).toBe('https://github.com/me/notes/blob/crewroom-evidence/t1/r1-qa/sign%20in%20%232%20(big%3F).png?raw=true');
 });

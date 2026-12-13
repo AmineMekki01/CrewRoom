@@ -618,6 +618,9 @@ describe('chat tools', async () => {
     expect(all.find((t) => t.id === pending.id)!.status).toBe('planned');
     expect(c.store.openInbox(c.projectId).some((i) => i.kind === 'plan' && i.text === 'Amine proposed a ticket: Cache lowercased note text')).toBe(true);
     expect(await handlers.propose_ticket({ ...chatCtx(c, 'Amine'), role: 'dev' }, { title: 'x', spec: 'y', acceptance: [] })).toMatch(/^Error: only a chat/);
+    // A ticket needs a title and at least one acceptance criterion.
+    expect(await handlers.propose_ticket(chatCtx(c, 'Amine'), { title: '  ', spec: 'y', acceptance: ['a'] })).toMatch(/^Error: give the ticket a title/);
+    expect(await handlers.propose_ticket(chatCtx(c, 'Amine'), { title: 'x', spec: 'y', acceptance: [' '] })).toMatch(/^Error: list at least one acceptance criterion/);
   });
 
   test("tell_ticket reaches the character's own live work and refuses merged or other people's tickets", async () => {

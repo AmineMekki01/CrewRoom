@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { vi } from 'vitest';
 import { crew, fakeGitHub, git } from './harness';
+import { handlers } from '../src/core/crew/teamTools';
 
 async function ghCrew(o: { designer?: boolean; /** The repo is on this GitLab host. */ host?: string } = {}) {
   const c = await crew({ designer: o.designer, github: fakeGitHub({ repo: 'me/notes', host: o.host }) });
@@ -1259,4 +1260,33 @@ test("agents' git doesn't run its automatic clean-up, which the sandbox refuses 
   // git reads these as config: the clean-up is off for whatever the agent runs.
   const read = (key: string) => execFileSync('git', ['config', key], { cwd: dev.opts.cwd!, env: { ...process.env, ...dev.opts.env } }).toString().trim();
   expect([read('gc.auto'), read('maintenance.auto')]).toEqual(['0', 'false']);
+});
+
+test('QA approving with no scenarios is refused: a QA verdict says what was tried', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  t = await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  await expect(c.team.pipeline.verdict(t.id, qa(c, t), { ok: true, summary: 'Looks fine', results: [] })).rejects.toThrow(/list the scenarios you tried/);
+  expect(c.store.getTicket(t.id)!.status).toBe('in_qa');
+});
+
+test('two verdicts sent at the same moment: only the first counts', async () => {
+  const c = await ghCrew();
+  const t = await c.done();
+  const from = reviewer(c, t);
+  const both = await Promise.allSettled([
+    c.team.pipeline.verdict(t.id, from, { ok: true, notes: 'ok' }),
+    c.team.pipeline.verdict(t.id, from, { ok: false, notes: 'no' }),
+  ]);
+  expect(both.map((x) => x.status).sort()).toEqual(['fulfilled', 'rejected']);
+  expect(c.store.getTicket(t.id)!.verdicts.filter((v) => v.step === 'review')).toHaveLength(1);
+});
+
+test('only the dev of a ticket can hand it in or block it', async () => {
+  const c = await ghCrew();
+  const t = await c.done();
+  const s = c.sessionOf(t.id, 'reviewer')!;
+  const out = await handlers.update_ticket({ team: c.team, sessionId: s.id, character: s.character, role: 'reviewer', projectId: c.projectId, ticketId: t.id } as any, { id: t.id, status: 'blocked', notes: 'x' });
+  expect(out).toMatch(/^Error: only the dev/);
+  expect(c.store.getTicket(t.id)!.status).toBe('in_review');
 });
