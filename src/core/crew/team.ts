@@ -294,10 +294,12 @@ export class Team extends EventEmitter implements TeamPort {
     const delivered: number[] = [];
     if (to === BROADCAST) {
       for (const s of this.store.listSessions(projectId)) {
-        if (s.character !== from && s.role !== 'chat' && s.role !== 'meeting' && this.mgr.isLive(s.id)) {
-          this.mgr.deliver(s.id, from, text, { wake: false });
-          delivered.push(s.id);
-        }
+        if (s.character === from || s.role === 'chat' || s.role === 'meeting') continue;
+        // Not running but still on a ticket (closed at its cap between turns): it gets it when it next runs.
+        const live = this.mgr.isLive(s.id);
+        if (!live && !this.hasActiveWork(s)) continue;
+        this.mgr.deliver(s.id, from, text, { wake: false, later: !live });
+        delivered.push(s.id);
       }
     } else if (to !== USER) {
       const s = this.sessionOf(projectId, to, ticketId);

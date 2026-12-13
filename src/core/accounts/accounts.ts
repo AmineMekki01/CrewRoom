@@ -14,13 +14,19 @@ const HOUR = 60 * 60_000;
  * Exact usage of a login, from the SDK's /usage call: no prompt, no tokens (verified 2026-11-22, spec §23).
  * ponytail: the call is marked experimental; callers treat any failure as "unknown" and fall back to stream events.
  */
+/** `p`, or an error after `ms`; the timer is cleared either way. */
+export function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([p, new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(message)), ms); })]).finally(() => clearTimeout(timer));
+}
+
 export async function sdkUsage(configDir: string | null): Promise<Usage> {
   const input = new AsyncQueue<never>();
   const q = query({ prompt: input, options: { settingSources: [], persistSession: false, tools: [],
     ...(configDir ? { env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } as Record<string, string> } : {}) } });
   try {
     const call = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
-    const r = await Promise.race([call, new Promise<never>((_, no) => setTimeout(() => no(new Error('usage call timed out')), 10_000))]);
+    const r = await withTimeout(call, 10_000, 'usage call timed out');
     const rl = r.rate_limits;
     if (!r.rate_limits_available || !rl) throw new Error('no plan limits for this login');
     const resets = [rl.five_hour?.resets_at, rl.seven_day?.resets_at].filter((x): x is string => !!x).map((x) => Date.parse(x));
@@ -96,7 +102,8 @@ export async function sdkInfo(configDir: string | null): Promise<{ email: string
   const input = new AsyncQueue<never>();
   const q = query({ prompt: input, options: { ...(configDir ? { env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } as Record<string, string> } : {}) } });
   try {
-    const i = await q.accountInfo();
+    // A login that never answers would leave "Done" hanging: it is given up after 15 s.
+    const i = await withTimeout(q.accountInfo(), 15_000, 'the login check timed out');
     return { email: i.email ?? '', plan: i.subscriptionType ?? '' };
   } finally {
     input.end();

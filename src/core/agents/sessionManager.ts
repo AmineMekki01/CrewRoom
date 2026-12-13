@@ -59,7 +59,8 @@ const waitingNote = (tool: Provider) => `Waiting: all ${SHORT[tool]} accounts ar
 const isWaitingNote = (text: string) => /^Waiting: all \w+ accounts are at their cap\.$/.test(text);
 
 /** A turn that failed because the account hit its usage limit. */
-const LIMIT_ERROR = /usage limit|rate limit|limit reached|quota|429/i;
+// A 429 counts only as an HTTP status ("API Error: 429", "status 429"), not any number in an error (a line, an id).
+const LIMIT_ERROR = /usage limit|rate[ _]limit|limit reached|quota|too many requests|(?:error|status|http)[: ]+429\b/i;
 
 /** The session's folder no longer exists (its ticket was merged or removed): it can't run there. */
 export class SessionGoneError extends Error {
@@ -244,11 +245,15 @@ export class SessionManager extends EventEmitter {
    * A message from a teammate (or the user via the team). A live session gets it at its next step; an idle one
    * is reopened only when `wake` is set, otherwise the message is just kept in its history.
    */
-  deliver(sessionId: number, from: string, text: string, opts: { wake: boolean }): void {
+  /** later: a session that isn't running gets it with the next message that reopens it (instead of only in its history). */
+  deliver(sessionId: number, from: string, text: string, opts: { wake: boolean; later?: boolean }): void {
     this.record(sessionId, { kind: 'message_in', from, text });
     if (this.takenOver.has(sessionId)) return; // kept in its history; the user sees it in the terminal session's log
     const live = this.live.get(sessionId);
-    if (!live && !opts.wake) return;
+    if (!live && !opts.wake) {
+      if (opts.later) this.handoff.set(sessionId, [this.handoff.get(sessionId), `Message from ${from}: ${text}`].filter(Boolean).join('\n\n'));
+      return;
+    }
     this.stopping.delete(sessionId);
     const msg = `Message from ${from}: ${text}`;
     if (this.paused.has(sessionId)) { this.paused.get(sessionId)!.push(msg); return; }
@@ -499,7 +504,8 @@ export class SessionManager extends EventEmitter {
     const accountId = this.store.getSession(sessionId)?.accountId;
     if (!accounts || accountId == null) return false;
     if (this.parked.has(sessionId)) return true; // already waiting for an account: a late turn end changes nothing
-    const limited = e.isError && LIMIT_ERROR.test(e.errorText ?? '');
+    // The account said it hit its limit (a rejected rate_limit event): the failed turn is that, whatever its text.
+    const limited = e.isError && (LIMIT_ERROR.test(e.errorText ?? '') || accounts.overCap(accountId));
     if (limited) accounts.limitHit(accountId);
     if (!limited && !accounts.overCap(accountId) && !this.placement.goesHome(this.store.getSession(sessionId)!)) return false;
     const live = this.live.get(sessionId);

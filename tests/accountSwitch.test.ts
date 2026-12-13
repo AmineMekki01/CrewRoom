@@ -280,3 +280,41 @@ test('a session on an API-key account runs with that key', async () => {
   expect(c.opened[0].opts.configDir).toBe(key.configDir);
   expect(c.opened[0].opts.env).toMatchObject({ ANTHROPIC_API_KEY: 'sk-ant-api03-real' });
 });
+
+test('an error that only mentions 429 (a line number, an id) is a plain error, not a usage limit', async () => {
+  const c = switchSetup();
+  const { s, f } = await running(c);
+  f.opts.onEvent(turnDone({ isError: true, errorText: 'TypeError at server.js:429: cannot read x' }));
+  expect(c.opened).toHaveLength(1);
+  expect(c.accounts.overCap(c.a2.id)).toBe(false);
+  expect(c.store.getSession(s.id)!.status).toBe('error');
+});
+
+test('a real 429 from the API is a usage limit', async () => {
+  const c = switchSetup();
+  const { f } = await running(c);
+  f.opts.onEvent(turnDone({ isError: true, errorText: 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}' }));
+  expect(c.opened).toHaveLength(2);
+  expect(c.opened[1].send).toHaveBeenCalledWith('hi');
+});
+
+test('a turn that fails right after the account reported its limit is moved and retried, whatever its error says', async () => {
+  const c = switchSetup();
+  const { f } = await running(c);
+  f.opts.onEvent({ kind: 'rate_limit', status: 'rejected', limitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 600 });
+  f.opts.onEvent(turnDone({ isError: true, errorText: 'Request failed' }));
+  expect(c.opened).toHaveLength(2);
+  expect(c.opened[1].send).toHaveBeenCalledWith('hi');
+});
+
+test('moved without its transcript after a limit, the brief does not repeat the message it then sends', async () => {
+  const c = switchSetup();
+  const { s, f } = await running(c, false);
+  f.opts.onEvent(turnDone());
+  c.mgr.send(s.id, 'next');
+  f.opts.onEvent(turnDone({ isError: true, errorText: 'usage limit reached' })); // failed before any answer
+  const sent = c.opened[1].send.mock.calls[0][0] as string;
+  expect(sent).toContain('The secret word is pelican.');
+  expect(sent.endsWith('\n\nnext')).toBe(true);
+  expect(sent).not.toContain('- Asked: next');
+});
