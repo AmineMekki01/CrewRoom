@@ -165,6 +165,13 @@ export class Team extends EventEmitter implements TeamPort {
       this.resolveWhere((i) => i.kind === 'stuck' && i.sessionIds.includes(sessionId));
     });
     mgr.on('permissionResolved', (requestId: string) => { this.askedRules.delete(requestId); this.resolveWhere((i) => i.requestId === requestId); });
+    this.clearStalePermissions(); // at startup no agent waits yet: cards from before are dead
+  }
+
+  /** Permission cards no agent waits on (left from before Crewroom restarted): nothing can answer them now. */
+  clearStalePermissions(): void {
+    const waiting = new Set(this.mgr.pendingPermissions().map((p) => p.requestId));
+    this.resolveWhere((i) => i.kind === 'permission' && !waiting.has(i.requestId ?? ''));
   }
 
   /** Open inbox items for a project, newest first. */

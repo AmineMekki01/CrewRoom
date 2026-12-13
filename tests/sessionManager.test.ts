@@ -343,3 +343,16 @@ test('a message to a session still ending its turn after close stops that turn n
   await new Promise((r) => setTimeout(r, 10));
   expect(opened[0].interrupt).toHaveBeenCalled();
 });
+
+test("an agent that ends while it waits for a permission drops the request: nothing is left to answer, and no decision is recorded", () => {
+  const { store, project, mgr, opened } = setup();
+  const s = mgr.start({ projectId: project.id, character: 'Amine', prompt: 'hi' });
+  const resolved: string[] = [];
+  mgr.on('permissionResolved', (id: string) => resolved.push(id));
+  void opened[0].opts.onPermission('WebFetch', { url: 'https://github.com' }, new AbortController().signal);
+  const [req] = mgr.pendingPermissions();
+  opened[0].opts.onEnd();
+  expect(mgr.pendingPermissions()).toEqual([]);
+  expect(resolved).toEqual([req.requestId]);
+  expect(store.listEvents(s.id).filter((e) => e.event.kind === 'permission' && 'decision' in e.event)).toEqual([]);
+});

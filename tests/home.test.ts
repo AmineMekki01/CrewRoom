@@ -65,3 +65,11 @@ test('the cap is kept between 1 and 24 and survives a restart of the team', asyn
   expect(c.team.setMaxAgents(99)).toBe(24);
   expect(c.store.getSetting('max_agents')).toBe('24');
 });
+
+test("permission cards left from before Crewroom restarted are cleared: their agent can't be answered any more", async () => {
+  const c = await crew();
+  c.team.addItem({ projectId: c.projectId, kind: 'permission', requestId: 'gone', text: 'Lea wants to reach github.com', sessionIds: [] });
+  c.team.addItem({ projectId: c.projectId, kind: 'alert', text: 'Something broke', sessionIds: [] });
+  c.team.clearStalePermissions();
+  expect(c.team.inbox(c.projectId).map((i) => i.kind)).toEqual(['alert']);
+});
