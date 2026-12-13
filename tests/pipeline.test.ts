@@ -1221,3 +1221,42 @@ test('a repo on GitLab goes through the same flow, with its merge request named 
   c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE' });
   expect((await c.team.merge(t.id)).status).toBe('merged');
 });
+
+test("the dev's app stops when the work is handed in, and the reviewer's when the review ends, with what they ran with", async () => {
+  const c = await ghCrew();
+  const stopped: string[] = [];
+  const orig = c.apps.stop.bind(c.apps);
+  c.apps.stop = (k: string) => { stopped.push(k); orig(k); };
+  const t = await c.done();
+  expect(stopped).toContain(`${t.id}-dev`);
+  expect(stopped).not.toContain(`${t.id}-review`);
+  await c.team.pipeline.verdict(t.id, reviewer(c, t), { ok: true, notes: 'ok' });
+  expect(stopped).toContain(`${t.id}-review`);
+});
+
+test('a ready card that said checks were still running is renewed once they pass', async () => {
+  const c = await ghCrew();
+  let t = await c.done();
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', checks: [{ name: 'test', state: 'pending', link: RUN }] });
+  t = await readyAfter(c, t);
+  const card = () => c.team.inbox(c.projectId).filter((i) => i.kind === 'review');
+  expect(card()[0].text).toContain('⏳ checks still running: test');
+  c.github.setPr(t.pr!, { state: 'OPEN', mergeable: 'MERGEABLE', checks: [{ name: 'test', state: 'pass', link: RUN }] });
+  await c.team.pipeline.poll();
+  expect(card()).toHaveLength(1);
+  expect(card()[0].text).not.toContain('still running');
+  expect(card()[0].text).toContain('checks ✅');
+  await c.team.pipeline.poll(); // nothing new: the card stays as it is
+  expect(card()).toHaveLength(1);
+});
+
+test("agents' git doesn't run its automatic clean-up, which the sandbox refuses and reports as an error after each commit", async () => {
+  const c = await ghCrew();
+  const [t0] = c.team.proposePlan(c.projectId, 0, [c.draft('p')]);
+  await c.team.approvePlan(c.projectId);
+  await c.team.tick(c.projectId);
+  const dev = c.opened.find((o) => o.opts.cwd === c.store.getTicket(t0.id)!.worktree)!;
+  // git reads these as config: the clean-up is off for whatever the agent runs.
+  const read = (key: string) => execFileSync('git', ['config', key], { cwd: dev.opts.cwd!, env: { ...process.env, ...dev.opts.env } }).toString().trim();
+  expect([read('gc.auto'), read('maintenance.auto')]).toEqual(['0', 'false']);
+});

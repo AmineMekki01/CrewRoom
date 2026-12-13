@@ -27,7 +27,9 @@ export function agentCache(home: string): string {
 /** The env that points npm and Playwright at the shared agent cache. */
 export function agentCacheEnv(home: string): Record<string, string> {
   const dir = agentCache(home);
-  return { npm_config_cache: path.join(dir, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(dir, 'ms-playwright') };
+  return { npm_config_cache: path.join(dir, 'npm'), PLAYWRIGHT_BROWSERS_PATH: path.join(dir, 'ms-playwright'),
+    // git's automatic clean-up after a commit rewrites packed-refs, which the sandbox protects: it would print an error the agent takes for a failed commit.
+    GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'gc.auto', GIT_CONFIG_VALUE_0: '0', GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false' };
 }
 
 // Claude Code's own cross-session tools reach every Claude session on the machine: crew agents talk through the crew tools only.

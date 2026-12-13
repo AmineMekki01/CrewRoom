@@ -1,6 +1,7 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { crew, fakeGitHub, git, tmp } from './harness';
 import { acme } from './acme';
 import { waitsFor } from '../src/shared/parallel';
@@ -430,9 +431,12 @@ test("start_app runs the ticket's app with its other repos from the dev's own co
     const reviewer = c.store.sessionForTicket(t.id, 'reviewer')!;
     const rctx = { ...ctx, sessionId: reviewer.id, character: reviewer.character, role: 'reviewer' as const };
     fs.writeFileSync(path.join(t.worktree!, 'api', 'data.txt'), 'dev edits after the hand-in');
-    // Crewroom closed without stopping the API the hand-in's test run started from the dev's folder: after a restart
-    // it knows nothing of it, and it still holds the port. The reviewer's start stops it instead of failing.
-    expect(await body(`http://localhost:${port + 10}`)).toBe('api:again');
+    // The hand-in stopped the dev's app and the API that ran with it.
+    await expect(fetch(`http://localhost:${port + 10}`)).rejects.toThrow();
+    // An API left running from the dev's folder by a Crewroom that crashed: after a restart it knows nothing of it,
+    // and it still holds the port. The reviewer's start stops it instead of failing.
+    spawn('node', ['server.js'], { cwd: path.join(t.worktree!, 'api'), env: { ...process.env, PORT: String(port + 10) }, detached: true, stdio: 'ignore' }).unref();
+    await vi.waitFor(async () => expect(await body(`http://localhost:${port + 10}`)).toBe('api:dev edits after the hand-in'), { timeout: 5000 });
     (c.apps as unknown as { apps: Map<string, unknown> }).apps.clear();
     (c.team as unknown as { ranFrom: Map<string, string> }).ranFrom.clear();
     const seen = await handlers.start_app(rctx, {});

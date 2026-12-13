@@ -198,6 +198,7 @@ export class Pipeline {
   /** The work is pushed: the dev's answers go where teammates asked, then the review starts (or the ticket is ready again). */
   private async handedIn(before: Ticket, t: Ticket, p: Project, done: DevDone): Promise<Ticket> {
     const { team } = this;
+    team.stopAppOf(t, 'dev'); // the reviewer and QA run their own copies; a new round starts it again
     team.resolveTicketItems(t.id);
     team.emit('ticket', t);
     const name = prName(prsOf(p, before).length > 1);
@@ -315,6 +316,7 @@ export class Pipeline {
       ...(structured ? { summary: notes, findings, questions: v.questions ?? [] } : {}), ...(v.criteria?.length ? { criteria: v.criteria } : {}) };
     const updated = team.store.updateTicket(t.id, { verdicts: [...t.verdicts, record] });
     team.mgr.close(from.sessionId, { afterTurn: true }); // its own tool call is still open: let it return
+    if (step === 'review') team.stopAppOf(t, 'review');
     if (!ok) {
       const forDev = structured ? findings.filter((f) => f.severity === 'blocking').map(findingLine).join('\n') || notes : notes;
       return this.fail(updated, from.character, step, forDev + forDevErrors);
@@ -448,9 +450,12 @@ export class Pipeline {
         let closed: (typeof prs)[number] | null = null;
         let failing = false;
         let approved = false;
+        let settled = false; // checks that were running all passed: the ready card says so
         for (const x of prs) {
           if (x.mergedAt) continue;
           const state = await team.github.prState(x.repo.path, x.pr).catch(() => null);
+          const had = t.parts.find((y) => y.repoId === x.repo.id)?.checks;
+          if (state?.state === 'OPEN' && state.checks && had?.some((c) => c.state === 'pending') && state.checks.every((c) => c.state === 'pass')) settled = true;
           if (state?.state === 'OPEN' && state.checks) failing ||= this.keepChecks(t, x.repo, state.checks).some((c) => c.state === 'fail');
           if (state?.state === 'OPEN') approved = this.keepApproval(t, x.repo, state.review ?? null) || approved;
           if (state?.state === 'MERGED') {
@@ -464,7 +469,7 @@ export class Pipeline {
           const held = await (failing ? this.checksFailed(t, p) : Promise.resolve(null)).then((h) => h ?? this.commentsWaiting(t, p, true))
             .catch((e) => { console.error(`checks and comments of #${t.id} failed:`, e); return 'unknown'; });
           // The approval it waited for is there: the ready card says so, as new.
-          if (!held && approved) await this.ready(team.store.getTicket(t.id)!, p).catch((e) => console.error(`ready card of #${t.id} failed:`, e));
+          if (!held && (approved || settled)) await this.ready(team.store.getTicket(t.id)!, p).catch((e) => console.error(`ready card of #${t.id} failed:`, e));
         }
       }
     }

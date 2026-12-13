@@ -399,6 +399,13 @@ export class SessionManager extends EventEmitter {
       // A closed session ends on a later tick: by then a new one may already be live for this id. Leave that one alone.
       if (this.live.get(sessionId) !== live) return;
       this.live.delete(sessionId);
+      // What it was waiting to be allowed can't be answered any more: the card goes, with no decision recorded.
+      for (const [rid, p] of this.pending) {
+        if (p.sessionId !== sessionId) continue;
+        this.pending.delete(rid);
+        this.emit('permissionResolved', rid);
+        p.resolve('deny');
+      }
       if (err) this.setStatus(sessionId, 'error');
       else if (this.store.getSession(sessionId)?.status === 'running') this.setStatus(sessionId, 'idle');
     };
