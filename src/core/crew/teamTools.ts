@@ -236,6 +236,7 @@ export const handlers: Record<keyof typeof shapes, Handler> = {
     return t && t.projectId === ctx.projectId ? ticketText(t) : `Error: no ticket #${id} in this project.`;
   },
   async update_ticket(ctx, { id, status, notes, what, how_tested, why, check, decisions, skip_checks, replies }: { id: number; status: 'in_review' | 'blocked'; notes?: string; what?: string; how_tested?: string; why?: string; check?: string; decisions?: string[]; skip_checks?: { script: string; why: string }[]; replies?: { comment: number; reply: string }[] }) {
+    if (ctx.role !== 'dev') return 'Error: only the dev of a ticket hands it in or blocks it. Give your verdict with your own tool.';
     if (ctx.ticketId !== id) return `Error: you can only update your own ticket${ctx.ticketId ? ` (#${ctx.ticketId})` : ''}.`;
     try {
       const t = await ctx.team.setTicketStatus(id, status, notes ?? what ?? '', ctx.character, what || how_tested || why || check || decisions || skip_checks || replies ? { what: what ?? '', howTested: how_tested ?? '', why, check, decisions, skipChecks: skip_checks, replies } : undefined);

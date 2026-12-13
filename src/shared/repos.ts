@@ -77,4 +77,7 @@ export const issueUrl = (r: Hosted, issue: number) => `${repoUrl(r)}${r.host ? '
 /** A PR named from another repo's text. */
 export const prRef = (r: Hosted, pr: number) => `${r.githubRepo}${r.host ? '!' : '#'}${pr}`;
 /** A file on a branch, as a link that shows the file itself. */
-export const rawUrl = (r: Hosted, branch: string, file: string) => (r.host ? `${repoUrl(r)}/-/raw/${branch}/${file}` : `${repoUrl(r)}/blob/${branch}/${file}?raw=true`);
+export const rawUrl = (r: Hosted, branch: string, file: string) => {
+  const f = file.split('/').map(encodeURIComponent).join('/'); // a name with spaces, # or ? stays one link
+  return r.host ? `${repoUrl(r)}/-/raw/${branch}/${f}` : `${repoUrl(r)}/blob/${branch}/${f}?raw=true`;
+};

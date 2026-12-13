@@ -845,12 +845,15 @@ export class Team extends EventEmitter implements TeamPort {
 
   /** Spec §25: from a chat, one planned ticket next to any pending plan (nothing planned is replaced). */
   proposeTicket(projectId: number, from: string, d: { title: string; spec: string; acceptance: string[]; assignee?: string; touches?: string[]; repo?: string }, origin: 'chat' | 'meeting' = 'chat'): Ticket {
+    if (!d.title?.trim()) throw new Error('give the ticket a title.');
+    const acceptance = (d.acceptance ?? []).map((a) => a.trim()).filter(Boolean);
+    if (!acceptance.length) throw new Error('list at least one acceptance criterion: how the user will know it works.');
     const devs = this.characters().filter((c) => c.roles.includes('dev') && !c.unsupported).map((c) => c.name);
     if (!devs.length) throw new Error('there is no dev to build it. Ask the user to add a character with the dev role.');
     const assignee = d.assignee && devs.includes(d.assignee) ? d.assignee : devs.includes(from) ? from : devs[0];
     // A meeting's outcome names no repo: its ticket lands in the first one, and the user can move it before approving.
     const repo = d.repo ?? (origin === 'meeting' ? this.project(projectId).repos[0].name : undefined);
-    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance: d.acceptance, dependsOn: [], assignee, touches: d.touches, repo }], origin);
+    const [t] = this.store.createTickets(projectId, [{ key: origin, title: d.title.trim(), spec: d.spec.trim(), acceptance, dependsOn: [], assignee, touches: d.touches, repo }], origin);
     this.emit('ticket', t);
     this.addItem({ projectId, kind: 'plan', text: `${from} proposed a ticket: ${t.title}` });
     return t;

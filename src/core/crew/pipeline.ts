@@ -268,6 +268,19 @@ export class Pipeline {
 
   /** A reviewer's or QA's verdict: posted on the PR, recorded, and the ticket moves on or goes back. */
   async verdict(ticketId: number, from: VerdictFrom, v: VerdictInput): Promise<Ticket> {
+    // One verdict at a time per ticket: a second sent while the first is still being posted is refused.
+    if (this.judging.has(ticketId)) throw new Error(`#${ticketId} already has a verdict on its way.`);
+    this.judging.add(ticketId);
+    try {
+      return await this.judge(ticketId, from, v);
+    } finally {
+      this.judging.delete(ticketId);
+    }
+  }
+
+  private judging = new Set<number>();
+
+  private async judge(ticketId: number, from: VerdictFrom, v: VerdictInput): Promise<Ticket> {
     const { team } = this;
     const t = team.store.getTicket(ticketId)!;
     const step = from.role === 'reviewer' ? 'review' : 'qa';
@@ -286,8 +299,11 @@ export class Pipeline {
     if (step === 'qa' && wantsProof(repo) && team.browser && !proofs.some((x) => x.kind === 'image')) {
       throw new Error('Attach proof: screenshots of key passes and every failure, with browser_take_screenshot (no filename).');
     }
+    if (step === 'qa' && v.results && !v.results.length && v.ok !== false) throw new Error('list the scenarios you tried, each with its result: an approval with none says nothing.');
     const published = await team.lock(p.id).run(() => publishProof({ home: this.o.home, projectId: p.id, projectPath: repo.path,
       repo, ticketId: t.id, round: t.round, role: step, proofs }));
+    // Abandoned (or moved on) while the proof was being published: this verdict no longer counts.
+    if (team.store.getTicket(t.id)?.status !== expected) throw new Error(`#${t.id} isn't waiting for ${step === 'review' ? 'a review' : 'QA'} any more.`);
     // Spec §29: errors the app logged while QA used it are reported whatever QA concluded, in either verdict form.
     const errors = step === 'qa' ? consoleErrorsWithSteps(evidenceDir(this.o.home, t, 'qa'), team.store.listEvents(from.sessionId)) : [];
     const errorsText = errors.length ? `\n\n**Errors in the app's console during QA**\n${consoleErrorLines(errors, from.character, { markdown: true })}` : '';
