@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { openDb } from '../src/core/data/db';
-import { Accounts, opencodeSignedIn } from '../src/core/accounts/accounts';
+import { Accounts, opencodeSignedIn, withTimeout } from '../src/core/accounts/accounts';
 
 export function accountsSetup(o: Partial<ConstructorParameters<typeof Accounts>[1]> = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acc-'));
@@ -303,4 +303,17 @@ test('a daily limit of 0 means no new work on the account; an empty box means no
   expect(accounts.update(a.id, { dailyUsd: 0 }).dailyUsd).toBe(0);
   expect(accounts.usable(a.id)).toBe(false);
   expect(accounts.update(a.id, { dailyUsd: null }).dailyUsd).toBeNull();
+});
+
+test('a call that never answers is given up after its time, and one that answers leaves no timer behind', async () => {
+  vi.useFakeTimers();
+  try {
+    const never = withTimeout(new Promise(() => {}), 10_000, 'login check timed out');
+    vi.advanceTimersByTime(10_000);
+    await expect(never).rejects.toThrow('login check timed out');
+    expect(await withTimeout(Promise.resolve('ok'), 10_000, 'x')).toBe('ok');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

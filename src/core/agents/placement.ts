@@ -18,6 +18,8 @@ function lastIndex<T>(xs: { event: T }[], f: (e: T) => boolean): number {
  */
 function settled(events: StoredEvent[]): StoredEvent[] {
   let end = events.length;
+  // What the failed turn left after the message (its error, a limit, a note) doesn't count: that message is resent.
+  while (end > 0 && ['turn_done', 'rate_limit', 'note', 'error', 'session_started'].includes(events[end - 1].event.kind)) end--;
   while (end > 0 && (events[end - 1].event.kind === 'user_text' || events[end - 1].event.kind === 'message_in')) end--;
   return events.slice(0, end);
 }

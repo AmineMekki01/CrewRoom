@@ -803,3 +803,17 @@ test("a dev can't hand in while its own question to the user is open; once answe
   c.team.answer(q, 'web');
   await expect(c.team.setTicketStatus(a.id, 'in_review', '', 'Amine')).rejects.toThrow(/commit your work first/);
 });
+
+test('a message to everyone reaches a dev whose session closed at its cap, with the next message that reopens it', async () => {
+  const c = await crew();
+  const { a, b, nora } = await c.twoDevs();
+  const noraSession = c.store.sessionForTicket(b.id)!;
+  nora.opts.onEvent({ kind: 'turn_done', isError: false, costUsd: 0, inputTokens: 1, outputTokens: 1 });
+  c.mgr.close(noraSession.id); // closed at its cap between turns; its ticket is still in progress
+  c.team.sendMessage(c.projectId, 'Amine', 'all', 'I renamed the shared helper to formatDate.', a.id);
+  expect(nora.send).not.toHaveBeenCalledWith(expect.stringContaining('formatDate'));
+  c.mgr.send(noraSession.id, 'Carry on.');
+  const sent = c.opened.at(-1)!.send.mock.calls.flat().join('\n');
+  expect(sent).toContain('Message from Amine: I renamed the shared helper to formatDate.');
+  expect(sent).toContain('Carry on.');
+});
